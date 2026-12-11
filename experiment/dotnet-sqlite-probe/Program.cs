@@ -33,11 +33,39 @@ static void ExpectSqliteFailure(SqliteConnection connection, string sql, string 
     throw new InvalidOperationException($"{label} unexpectedly succeeded");
 }
 
+static async Task WriteWorkerAsync(string connectionString, int worker)
+{
+    await using var connection = new SqliteConnection(connectionString);
+    await connection.OpenAsync();
+    Execute(connection, "PRAGMA recursive_triggers=ON");
+    Assert(Convert.ToInt64(Scalar(connection, "PRAGMA recursive_triggers")) == 1,
+        $"worker {worker} recursive_triggers readback failed");
+    Execute(connection, "PRAGMA busy_timeout=10000");
+
+    for (var i = 0; i < 20; i++)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO events (
+              event_id,event_type,schema_version,occurred_at,recorded_at,
+              source_kind,source_id,correlation_id,action_id,payload
+            ) VALUES ($eventId,'ConcurrentProbe',1,'t','t','system',$source,$correlation,$actionId,$payload)
+            """;
+        command.Parameters.AddWithValue("$eventId", $"concurrent-{worker}-{i}");
+        command.Parameters.AddWithValue("$source", $"worker-{worker}");
+        command.Parameters.AddWithValue("$correlation", $"corr-worker-{worker}");
+        command.Parameters.AddWithValue("$actionId", $"action-worker-{worker}");
+        command.Parameters.AddWithValue("$payload", """{"worker":1}""");
+        await command.ExecuteNonQueryAsync();
+    }
+}
+
 var dbPath = Path.Combine(Path.GetTempPath(), $"pokke-dotnet-sqlite-{Guid.NewGuid():N}.db");
 var connectionString = new SqliteConnectionStringBuilder
 {
     DataSource = dbPath,
-    Pooling = false
+    Pooling = false,
+    DefaultTimeout = 30
 }.ToString();
 
 try
@@ -104,10 +132,8 @@ try
         var configuredRecursive = Convert.ToInt64(Scalar(second, "PRAGMA recursive_triggers"));
         Assert(configuredRecursive == 1, "second connection recursive_triggers readback failed");
 
-        ExpectSqliteFailure(second,
-            "UPDATE events SET event_type='Changed' WHERE event_id='evt-1'", "UPDATE");
-        ExpectSqliteFailure(second,
-            "DELETE FROM events WHERE event_id='evt-1'", "DELETE");
+        ExpectSqliteFailure(second, "UPDATE events SET event_type='Changed' WHERE event_id='evt-1'", "UPDATE");
+        ExpectSqliteFailure(second, "DELETE FROM events WHERE event_id='evt-1'", "DELETE");
         ExpectSqliteFailure(second, """
             INSERT OR REPLACE INTO events (
               event_id,event_type,schema_version,occurred_at,recorded_at,
@@ -127,8 +153,7 @@ try
             ) VALUES ('evt-invalid','Invalid',1,'t','t','system','test','corr-1','[]')
             """, "non-object JSON payload");
 
-        var retained = Convert.ToString(Scalar(second,
-            "SELECT event_type FROM events WHERE event_id='evt-1'"));
+        var retained = Convert.ToString(Scalar(second, "SELECT event_type FROM events WHERE event_id='evt-1'"));
         Assert(retained == "ActionDispatchRequested", "original event row was not preserved");
         var sequence = Convert.ToInt64(Scalar(second, "SELECT event_sequence FROM events WHERE event_id='evt-1'"));
         Assert(sequence == 1, "EventSequence was not generated as expected");
@@ -139,6 +164,27 @@ try
         Console.WriteLine($"Connection 2 recursive_triggers before configuration: {defaultRecursive}");
         Console.WriteLine($"Connection 2 recursive_triggers after configuration/readback: {configuredRecursive}");
         Console.WriteLine("PASS: DDL v2, JSON1, append-only triggers, REPLACE protection, duplicate rejection, payload object check, original row retention");
+    }
+
+    // Concurrent writer probe: 8 independent connections, 20 events each.
+    var workers = Enumerable.Range(0, 8)
+        .Select(worker => WriteWorkerAsync(connectionString, worker));
+    await Task.WhenAll(workers);
+
+    using (var verify = new SqliteConnection(connectionString))
+    {
+        verify.Open();
+        Execute(verify, "PRAGMA recursive_triggers=ON");
+        var total = Convert.ToInt64(Scalar(verify, "SELECT COUNT(*) FROM events"));
+        var distinctIds = Convert.ToInt64(Scalar(verify, "SELECT COUNT(DISTINCT event_id) FROM events"));
+        var minSequence = Convert.ToInt64(Scalar(verify, "SELECT MIN(event_sequence) FROM events"));
+        var maxSequence = Convert.ToInt64(Scalar(verify, "SELECT MAX(event_sequence) FROM events"));
+        var actionGroups = Convert.ToInt64(Scalar(verify, "SELECT COUNT(DISTINCT action_id) FROM events WHERE event_type='ConcurrentProbe'"));
+        Assert(total == 161, $"expected 161 events, got {total}");
+        Assert(distinctIds == 161, $"expected 161 distinct EventIds, got {distinctIds}");
+        Assert(minSequence == 1 && maxSequence == 161, $"unexpected sequence range {minSequence}..{maxSequence}");
+        Assert(actionGroups == 8, $"expected 8 distinct ActionIds, got {actionGroups}");
+        Console.WriteLine("PASS: 8 concurrent connections x 20 inserts; 160 concurrent events, no lost/duplicate IDs, contiguous EventSequence");
     }
 }
 finally
