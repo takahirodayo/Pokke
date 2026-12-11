@@ -254,7 +254,7 @@ app.addEventListener("submit", event => {
   store.addMessage(selectedThreadId, sender, body);
   render(); toast("メッセージを端末内に記録しました");
 });
-modal.addEventListener("click", event => { if (event.target === modal) modal.close(); });
+modal.addEventListener("click", event => { if (event.target.closest("[data-modal-cancel]") || event.target === modal) modal.close(); });
 modal.addEventListener("close", () => { modal.onsubmit = null; });
 render();
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
