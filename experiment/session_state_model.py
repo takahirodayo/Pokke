@@ -20,7 +20,9 @@ class Session:
     runtime_id: str
     capability_resume: bool | None = None
     dispatch_state: str = "not_requested"
-    observed_state: str = "unknown"
+    # not_checked is distinct from unknown: the former is initial absence of
+    # an observation; the latter is an unresolved state after an operation.
+    observed_state: str = "not_checked"
     resume_action_ids: set[str] = field(default_factory=set)
 
 
