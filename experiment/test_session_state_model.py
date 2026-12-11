@@ -37,6 +37,13 @@ class SessionStateModelTests(unittest.TestCase):
             self.model.dispatch_resume("session-1", action_id="action-1", process_run_id="run-2", result="accepted")
         self.assertEqual(len(self.model.events_of("ResumeDispatchResult")), 1)
 
+    def test_new_action_id_cannot_bypass_unresolved_accepted_dispatch(self):
+        self.model.record_capability("session-1", supports_resume=True)
+        self.model.dispatch_resume("session-1", action_id="action-1", process_run_id="run-1", result="accepted")
+        with self.assertRaises(StateConflict):
+            self.model.dispatch_resume("session-1", action_id="action-2", process_run_id="run-2", result="accepted")
+        self.assertEqual(len(self.model.events_of("ResumeDispatchResult")), 1)
+
     def test_stale_stopped_query_does_not_clear_unknown(self):
         self.model.record_capability("session-1", supports_resume=True)
         self.model.dispatch_resume("session-1", action_id="action-1", process_run_id="run-1", result="unknown")

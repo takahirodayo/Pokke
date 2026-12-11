@@ -23,12 +23,14 @@ jobs:
         run: python experiment/test_coordinator.py
       - name: Run Session state model tests
         run: python experiment/test_session_state_model.py
+      - name: Run Round and role assignment tests
+        run: python experiment/test_round_model.py
       - name: Run real dispatch crash-window probe
         run: python experiment/test_dispatch_crash_window.py
       - name: Upload experiment results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fake-runtime-phase4-result
+          name: fake-runtime-phase5-result
           path: experiment/result.json
           if-no-files-found: warn
