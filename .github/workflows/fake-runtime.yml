@@ -19,12 +19,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run Fake Runtime phase 2 tests
+      - name: Run Fake Runtime coordination tests
         run: python experiment/test_coordinator.py
-      - name: Upload experiment result
+      - name: Run Session state model tests
+        run: python experiment/test_session_state_model.py
+      - name: Upload experiment results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fake-runtime-phase2-result
-          path: experiment/result.json
+          name: fake-runtime-phase3-result
+          path: |
+            experiment/result.json
           if-no-files-found: warn
