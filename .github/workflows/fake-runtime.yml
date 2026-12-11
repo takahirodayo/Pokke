@@ -1,8 +1,15 @@
 name: Fake Runtime Experiment
+
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - "experiment/**"
   workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   fake-runtime:
     runs-on: ubuntu-latest
@@ -11,9 +18,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - run: python experiment/coordinator.py
-      - uses: actions/upload-artifact@v4
+          python-version: "3.12"
+      - name: Run Fake Runtime phase 2 tests
+        run: python experiment/test_coordinator.py
+      - name: Upload experiment result
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: fake-runtime-result
+          name: fake-runtime-phase2-result
           path: experiment/result.json
+          if-no-files-found: warn
