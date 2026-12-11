@@ -19,7 +19,7 @@ class SessionStateModelTests(unittest.TestCase):
         s = self.model.sessions["session-1"]
         self.assertTrue(s.capability_resume)
         self.assertEqual(s.dispatch_state, "not_requested")
-        self.assertEqual(s.observed_state, "not_checked")
+        self.assertEqual(s.observed_state, "unknown")
         self.assertEqual(len(self.model.events_of("ResumeDispatchResult")), 0)
 
     def test_dispatch_unknown_is_not_success_and_blocks_new_session(self):
