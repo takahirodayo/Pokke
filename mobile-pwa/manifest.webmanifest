@@ -1,0 +1,5 @@
+{
+"name":"Pokke","short_name":"Pokke","description":"人とAIが協働するワークスペース（ローカル試作版）",
+"start_url":"./","scope":"./","display":"standalone","background_color":"#f6f5f2","theme_color":"#f6f5f2","lang":"ja",
+"icons":[{"src":"./icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]
+}
