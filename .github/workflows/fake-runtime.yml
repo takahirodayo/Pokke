@@ -13,7 +13,7 @@ permissions:
 jobs:
   fake-runtime:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,11 +29,16 @@ jobs:
         run: python experiment/test_dispatch_crash_window.py 2>&1 | tee experiment/crash-window-test.log
       - name: Run SQLite-backed crash recovery probe
         run: python experiment/test_sqlite_dispatch_crash.py 2>&1 | tee experiment/sqlite-crash-test.log
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Run disposable Microsoft.Data.Sqlite 10.0.0 provider probe
+        run: dotnet run --project experiment/dotnet-sqlite-probe --configuration Release 2>&1 | tee experiment/dotnet-sqlite-probe.log
       - name: Upload experiment results and test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fake-runtime-phase6-evidence
+          name: fake-runtime-phase7-evidence
           path: |
             experiment/result.json
             experiment/coordinator-test.log
@@ -41,4 +46,5 @@ jobs:
             experiment/round-test.log
             experiment/crash-window-test.log
             experiment/sqlite-crash-test.log
+            experiment/dotnet-sqlite-probe.log
           if-no-files-found: warn
