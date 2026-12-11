@@ -1,5 +1,7 @@
 name: Fake Runtime Experiment
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 jobs:
   fake-runtime:
