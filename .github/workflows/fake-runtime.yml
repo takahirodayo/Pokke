@@ -20,17 +20,22 @@ jobs:
         with:
           python-version: "3.12"
       - name: Run Fake Runtime coordination tests
-        run: python experiment/test_coordinator.py
+        run: python experiment/test_coordinator.py 2>&1 | tee experiment/coordinator-test.log
       - name: Run Session state model tests
-        run: python experiment/test_session_state_model.py
+        run: python experiment/test_session_state_model.py 2>&1 | tee experiment/session-state-test.log
       - name: Run Round and role assignment tests
-        run: python experiment/test_round_model.py
+        run: python experiment/test_round_model.py 2>&1 | tee experiment/round-test.log
       - name: Run real dispatch crash-window probe
-        run: python experiment/test_dispatch_crash_window.py
-      - name: Upload experiment results
+        run: python experiment/test_dispatch_crash_window.py 2>&1 | tee experiment/crash-window-test.log
+      - name: Upload experiment results and test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fake-runtime-phase5-result
-          path: experiment/result.json
+          name: fake-runtime-phase5-evidence
+          path: |
+            experiment/result.json
+            experiment/coordinator-test.log
+            experiment/session-state-test.log
+            experiment/round-test.log
+            experiment/crash-window-test.log
           if-no-files-found: warn
