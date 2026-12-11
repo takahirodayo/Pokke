@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" role="img" aria-labelledby="title desc">
+<title>Pokke mobile UI concept A - Inbox first</title>
+<desc>依頼と人間の確認待ちを最優先に見せる、受信箱中心のスマートフォンUI案。</desc>
+<rect width="390" height="844" rx="28" fill="#F6F7FB"/>
+<rect x="0" y="0" width="390" height="94" rx="28" fill="#FFFFFF"/>
+<text x="24" y="42" font-family="sans-serif" font-size="23" font-weight="700" fill="#24233A">Pokke</text>
+<circle cx="344" cy="38" r="17" fill="#E8E7FA"/><text x="344" y="44" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#5149A8">た</text>
+<text x="24" y="82" font-family="sans-serif" font-size="12" fill="#77758A">12月12日（土）</text>
+<text x="24" y="133" font-family="sans-serif" font-size="23" font-weight="700" fill="#24233A">おかえりなさい</text>
+<text x="24" y="158" font-family="sans-serif" font-size="13" fill="#77758A">確認が必要なものから片づけよう。</text>
+<rect x="20" y="181" width="350" height="104" rx="18" fill="#5149A8"/>
+<text x="40" y="211" font-family="sans-serif" font-size="12" font-weight="700" fill="#DCD9FF">あなたの確認待ち</text>
+<text x="40" y="250" font-family="sans-serif" font-size="30" font-weight="700" fill="#FFFFFF">2 件</text>
+<text x="40" y="270" font-family="sans-serif" font-size="12" fill="#E9E7FF">承認 1 ・ 判断 1</text>
+<text x="330" y="246" text-anchor="middle" font-family="sans-serif" font-size="26" fill="#FFFFFF">›</text>
+<text x="24" y="326" font-family="sans-serif" font-size="17" font-weight="700" fill="#24233A">優先して確認</text>
+<rect x="20" y="344" width="350" height="108" rx="16" fill="#FFFFFF"/>
+<rect x="34" y="360" width="5" height="74" rx="3" fill="#E39A4A"/>
+<text x="52" y="374" font-family="sans-serif" font-size="11" font-weight="700" fill="#B66B24">承認待ち · みゅーちゃん</text>
+<text x="52" y="399" font-family="sans-serif" font-size="15" font-weight="700" fill="#29283B">画面構成案 v0.3</text>
+<text x="52" y="423" font-family="sans-serif" font-size="12" fill="#77758A">受入条件 4項目 / 差分あり</text>
+<rect x="278" y="408" width="74" height="28" rx="14" fill="#F0EFFB"/><text x="315" y="427" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#5149A8">確認する</text>
+<rect x="20" y="463" width="350" height="91" rx="16" fill="#FFFFFF"/>
+<rect x="34" y="478" width="5" height="61" rx="3" fill="#4D9B83"/>
+<text x="52" y="492" font-family="sans-serif" font-size="11" font-weight="700" fill="#39816B">判断待ち · クロちゃん</text>
+<text x="52" y="517" font-family="sans-serif" font-size="15" font-weight="700" fill="#29283B">CLI接続方式の比較</text>
+<text x="52" y="539" font-family="sans-serif" font-size="12" fill="#77758A">候補 3 件 / 推奨理由あり</text>
+<text x="24" y="596" font-family="sans-serif" font-size="17" font-weight="700" fill="#24233A">最近の動き</text>
+<circle cx="32" cy="625" r="5" fill="#5149A8"/><text x="48" y="630" font-family="sans-serif" font-size="12" fill="#4A485D">みゅーちゃんが設計案を提出</text><text x="344" y="630" text-anchor="end" font-family="sans-serif" font-size="10" fill="#9997A8">10分前</text>
+<circle cx="32" cy="660" r="5" fill="#4D9B83"/><text x="48" y="665" font-family="sans-serif" font-size="12" fill="#4A485D">クロちゃんが独立レビューを開始</text><text x="344" y="665" text-anchor="end" font-family="sans-serif" font-size="10" fill="#9997A8">32分前</text>
+<rect x="0" y="764" width="390" height="80" fill="#FFFFFF"/>
+<path d="M0 764H390" stroke="#E8E7EF"/>
+<g font-family="sans-serif" font-size="10" text-anchor="middle">
+<text x="48" y="797" font-size="20" fill="#5149A8">⌂</text><text x="48" y="819" fill="#5149A8" font-weight="700">受信箱</text>
+<text x="146" y="797" font-size="20" fill="#9B99A8">▤</text><text x="146" y="819" fill="#77758A">スレッド</text>
+<text x="244" y="797" font-size="20" fill="#9B99A8">◷</text><text x="244" y="819" fill="#77758A">作業</text>
+<text x="342" y="797" font-size="20" fill="#9B99A8">▧</text><text x="342" y="819" fill="#77758A">資料</text>
+</g>
+</svg>
