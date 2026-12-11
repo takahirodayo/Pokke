@@ -1,0 +1,21 @@
+name: Fake Runtime Negative Control
+
+on:
+  push:
+    branches:
+      - "experiment/thr-0006-negative-control"
+
+permissions:
+  contents: read
+
+jobs:
+  expected-failure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Deliberately fail child process (expected red run)
+        run: python experiment/ci_failure_probe.py
