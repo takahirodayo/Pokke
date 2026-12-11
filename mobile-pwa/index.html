@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f6f5f2"><meta name="description" content="人とAIが協働するワークスペース Pokke">
+<title>Pokke</title><link rel="manifest" href="./manifest.webmanifest"><link rel="icon" href="./icon.svg" type="image/svg+xml"><link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<div class="app-shell">
+<header class="topbar"><a class="brand" href="#" aria-label="Pokke ホーム"><span class="brand-mark">p</span><span>pokke</span></a><div class="topbar-right"><span class="local-chip"><span class="status-dot"></span>この端末に保存</span><button class="avatar-button" id="profile-button" aria-label="設定を開く">た</button></div></header>
+<main id="app" class="main-content" tabindex="-1"><div class="loading-state">Pokke を準備しています…</div></main>
+<nav class="bottom-nav" aria-label="メインナビゲーション">
+<button class="nav-item active" data-view="inbox"><span class="nav-icon">⌂</span><span>受信箱</span><span class="nav-count" id="inbox-count"></span></button>
+<button class="nav-item" data-view="threads"><span class="nav-icon">▤</span><span>スレッド</span></button>
+<button class="nav-item" data-view="work"><span class="nav-icon">◷</span><span>作業</span></button>
+<button class="nav-item" data-view="docs"><span class="nav-icon">▧</span><span>資料</span></button>
+</nav></div>
+<dialog id="modal" class="modal"><form method="dialog" class="modal-card" id="modal-form"><div class="modal-heading"><h2 id="modal-title">新規作成</h2><button class="icon-button" value="cancel" aria-label="閉じる">×</button></div><div id="modal-body"></div><div class="modal-actions" id="modal-actions"></div></form></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script type="module" src="./app.js"></script>
+</body></html>
