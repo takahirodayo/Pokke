@@ -110,7 +110,7 @@ function renderThreadDetail(state, id) {
   return '<div class="thread-top"><button class="back-button" data-action="thread-back" aria-label="戻る">‹</button><div><div class="thread-title">' + esc(thread.title) + '</div><div class="meta-line">' + esc(thread.topic || "スレッド") + ' · ' + thread.messages.length + '件</div></div></div>' +
     '<div class="manual-note">AI接続は未実装です。ここで記録したメッセージは端末内に保存されるだけで、外部には送信されません。</div>' +
     '<div class="thread-messages">' + (messages || emptyState("✎","最初のメッセージを記録","下の入力欄から会話を追加できます。")) + '</div>' +
-    '<form class="composer" id="message-form"><textarea name="body" placeholder="メッセージを記録…" required maxlength="5000" aria-label="メッセージ"></textarea><button type="submit" aria-label="記録する">↑</button></form>' +
+    '<form class="composer" id="message-form"><select name="sender" aria-label="記録する発言者"><option>自分</option><option>みゅーちゃん（手動記録）</option><option>チャッピー（手動記録）</option><option>クロちゃん（手動記録）</option></select><textarea name="body" placeholder="メッセージを記録…" required maxlength="5000" aria-label="メッセージ"></textarea><button type="submit" aria-label="記録する">↑</button></form>' +
     '<div class="section-head"><h2>関連する作業</h2><button class="quiet-button small-button" data-action="new-work" data-thread-id="' + esc(thread.id) + '">＋ 作業を追加</button></div>' +
     '<div class="card-list">' + (related || '<p class="subcopy">関連する作業はありません。</p>') + '</div>';
 }
@@ -247,9 +247,11 @@ app.addEventListener("click", event => {
 app.addEventListener("submit", event => {
   if (event.target.id !== "message-form") return;
   event.preventDefault();
-  const body = new FormData(event.target).get("body")?.toString().trim();
+  const formData = new FormData(event.target);
+  const body = formData.get("body")?.toString().trim();
+  const sender = formData.get("sender")?.toString() || "自分";
   if (!body || !selectedThreadId) return;
-  store.addMessage(selectedThreadId, "自分", body);
+  store.addMessage(selectedThreadId, sender, body);
   render(); toast("メッセージを端末内に記録しました");
 });
 modal.addEventListener("click", event => { if (event.target === modal) modal.close(); });
