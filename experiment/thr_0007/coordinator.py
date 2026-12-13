@@ -12,6 +12,7 @@ Fake Runtimeの応答は固定であり、R2独立性の証拠にはならない
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -34,6 +35,27 @@ def _hash_obj(obj: object) -> str:
     """Why: 入力スナップショット・成果物の同一性を内容ハッシュで追跡する。"""
     text = json.dumps(obj, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _atomic(fn):
+    """Why: 状態変更→emitの順ではappend失敗時にメモリと永続化が乖離し、
+    再起動でActionId再利用可能に戻る（PR-03）。失敗時は変更前へ戻し、
+    永続化成功を遷移成立条件にする（Fail Closed）。実験モデルの提案。"""
+    def wrapper(self, *args, **kwargs):
+        snapshot = copy.deepcopy((
+            self.members, self.contexts, self.shared_workspace, self.requests,
+            self.works, self.deliverables, self.rounds, self.acceptances,
+            self.messages, self.trace, self.used_action_ids,
+            self._event_seq, self._process_seq))
+        try:
+            return fn(self, *args, **kwargs)
+        except Exception:
+            (self.members, self.contexts, self.shared_workspace, self.requests,
+             self.works, self.deliverables, self.rounds, self.acceptances,
+             self.messages, self.trace, self.used_action_ids,
+             self._event_seq, self._process_seq) = snapshot
+            raise
+    return wrapper
 
 
 @dataclass
@@ -187,6 +209,7 @@ class Coordinator:
         return event_id
 
     # --- メンバー -----------------------------------------------------
+    @_atomic
     def register_member(self, member: Member) -> None:
         if member.member_id in self.members:
             raise ValueError("duplicate member")
@@ -195,14 +218,44 @@ class Coordinator:
         self.members[member.member_id] = member
         self.contexts[member.member_id] = MemberContext(member_id=member.member_id)
 
+    @_atomic
     def swap_model(self, member_id: str, new_model_id: str) -> None:
         """Why: モデル交換でMemberId・履歴・成果物が失われないことを検証する。"""
         member = self.members[member_id]
         if not new_model_id.strip():
             raise ValueError("model required")
+        old = member.model_id
         member.model_id = new_model_id
+        self._emit("MemberModelSwapped", None,
+                   {"member_id": member_id, "old_model_id": old, "new_model_id": new_model_id},
+                   correlation_id=member_id)
+
+    @_atomic
+    def add_private_history(self, member_id: str, text: str) -> None:
+        """Why: Context本文の永続化範囲は未合意。実験モデルでは復元対象に
+        含め、ハッシュだけでなく入力内容を事後照合できる範囲を明示する。"""
+        if not text.strip():
+            raise ValueError("history text required")
+        self.contexts[member_id].private_history.append(text)
+        self._emit("MemberHistoryAdded", None, {"member_id": member_id, "text": text},
+                   correlation_id=member_id)
+
+    @_atomic
+    def share_workspace(self, key: str, value: str, shared_ref_for: list[str] | None = None) -> None:
+        if not key.strip():
+            raise ValueError("workspace key required")
+        self.shared_workspace[key] = value
+        for m in shared_ref_for or []:
+            if m not in self.contexts:
+                raise ValueError(f"unknown member {m}")
+            if key not in self.contexts[m].shared_refs:
+                self.contexts[m].shared_refs.append(key)
+        self._emit("WorkspaceShared", None,
+                   {"key": key, "value": value, "shared_ref_for": list(shared_ref_for or [])},
+                   correlation_id=key)
 
     # --- 依頼・メッセージ ---------------------------------------------
+    @_atomic
     def create_request(self, request_id: str, message_id: str, recipient: str,
                        body: str) -> dict:
         """Why: 1通1宛先とMessageId冪等性。同一MessageIdの再送は
@@ -222,6 +275,7 @@ class Coordinator:
         self._emit("RequestCreated", None, dict(request), correlation_id=request_id)
         return request
 
+    @_atomic
     def send_correction(self, message_id: str, original_message_id: str,
                         recipient: str, body: str) -> dict:
         """Why: 訂正は元Messageを参照する新規Message。受信だけで作業を
@@ -239,6 +293,7 @@ class Coordinator:
         return msg
 
     # --- Work・成果物 -------------------------------------------------
+    @_atomic
     def create_work(self, work_id: str, assignee: str, instruction: str) -> Work:
         if assignee not in self.members:
             raise ValueError("unknown assignee")
@@ -251,12 +306,14 @@ class Coordinator:
                    correlation_id=work_id)
         return work
 
+    @_atomic
     def set_work_state(self, work_id: str, to: WorkState) -> None:
         work = self.works[work_id]
         work.transition(to)
         self._emit("WorkStateChanged", work_id, {"to": to.value},
                    correlation_id=work_id)
 
+    @_atomic
     def submit_deliverable(self, deliverable_id: str, work_id: str,
                            author: str, content: str) -> int:
         """Why: 提出はWork完了・受入と分離する。Versionごとにハッシュを残す。"""
@@ -275,6 +332,7 @@ class Coordinator:
         return version
 
     # --- Round・独立初期見解 ------------------------------------------
+    @_atomic
     def start_round(self, round_id: str, deliverable_id: str,
                     required_reviewers: list[str]) -> Round:
         if deliverable_id not in self.deliverables:
@@ -309,6 +367,7 @@ class Coordinator:
         snapshot["snapshot_sha256"] = _hash_obj(snapshot)
         return snapshot
 
+    @_atomic
     def submit_opinion(self, round_id: str, member_id: str, opinion: str) -> None:
         rnd = self.rounds[round_id]
         snapshot = self.reviewer_snapshot(round_id, member_id)
@@ -318,6 +377,7 @@ class Coordinator:
                     "snapshot_sha256": snapshot["snapshot_sha256"]},
                    correlation_id=round_id)
 
+    @_atomic
     def complete_round_with_revision(self, round_id: str, content: str) -> int:
         rnd = self.rounds[round_id]
         if not rnd.all_required_submitted:
@@ -331,6 +391,7 @@ class Coordinator:
                    correlation_id=round_id)
         return version
 
+    @_atomic
     def complete_round_no_revision(self, round_id: str, reason: str) -> None:
         rnd = self.rounds[round_id]
         if not rnd.all_required_submitted:
@@ -344,6 +405,7 @@ class Coordinator:
                    correlation_id=round_id)
 
     # --- 順次実行（Fake Runtime） --------------------------------------
+    @_atomic
     def run_member_sequentially(self, member_id: str, runtime: FakeRuntime,
                                 case: dict, forbidden_fragments: list[str],
                                 prior_conclusion: str | None = None) -> dict:
@@ -374,25 +436,30 @@ class Coordinator:
 
 
     # --- 人間介入・Dispatch（永続化） ----------------------------------
+    @_atomic
     def request_stop(self, work_id: str, by: str) -> None:
         """Why: 停止要求は確認・中断判断と分離し、要求者と共に永続化する。"""
         if not by.strip(): raise ValueError("requester required")
         self.works[work_id].request_stop()
         self._emit("StopRequested", work_id, {"by": by}, correlation_id=work_id)
 
+    @_atomic
     def confirm_stop(self, work_id: str, by: str) -> None:
         if not by.strip(): raise ValueError("confirmer required")
         self.works[work_id].confirm_stop()
         self._emit("StopConfirmed", work_id, {"by": by}, correlation_id=work_id)
 
+    @_atomic
     def approve_work(self, work_id: str, by: str) -> None:
         self.works[work_id].approve(by)
         self._emit("WorkApproved", work_id, {"by": by}, correlation_id=work_id)
 
+    @_atomic
     def reject_work(self, work_id: str, by: str, reason: str) -> None:
         self.works[work_id].reject(by, reason)
         self._emit("WorkRejected", work_id, {"by": by, "reason": reason}, correlation_id=work_id)
 
+    @_atomic
     def change_instruction(self, work_id: str, instruction: str, by: str) -> int:
         version = self.works[work_id].change_instruction(instruction, by)
         self._emit("InstructionChanged", work_id,
@@ -400,6 +467,7 @@ class Coordinator:
                    correlation_id=work_id)
         return version
 
+    @_atomic
     def begin_dispatch(self, work_id: str, action_id: str) -> None:
         """Why: ActionId一意性はWork単体では担保できず、Coordinator全体で
         管理する。再利用は解消後も含め永久に拒否する。Dispatch前記録。"""
@@ -409,15 +477,18 @@ class Coordinator:
         self.used_action_ids.add(action_id)
         self._emit("DispatchStarted", work_id, {"action_id": action_id}, correlation_id=work_id)
 
+    @_atomic
     def mark_dispatch_unknown(self, work_id: str) -> None:
         work = self.works[work_id]; work.mark_dispatch_unknown()
         self._emit("DispatchUnknown", work_id, {"action_id": work.action_id}, correlation_id=work_id)
 
+    @_atomic
     def mark_dispatch_result(self, work_id: str, succeeded: bool) -> None:
         work = self.works[work_id]; action_id = work.action_id
         work.mark_dispatch_result(succeeded)
         self._emit("DispatchResult", work_id, {"action_id": action_id, "succeeded": succeeded}, correlation_id=work_id)
 
+    @_atomic
     def resolve_unknown(self, work_id: str, outcome: str, evidence: str, resolved_by: str) -> None:
         work = self.works[work_id]; action_id = work.action_id
         work.resolve_unknown(outcome, evidence, resolved_by)
@@ -440,15 +511,30 @@ class Coordinator:
     def import_manifest(cls, manifest: dict, members: list[Member]) -> "Coordinator":
         """Why: マニフェスト検証（形式・件数・連番・ハッシュ・重複）を
         全て通った場合のみ新規Storeへ取り込む。部分取り込みしない。"""
+        if not isinstance(manifest, dict):
+            raise ValueError("manifest must be an object")
         if manifest.get("format") != "pokke-thr0007-manifest-v1":
             raise ValueError("unknown manifest format")
         entries = manifest.get("entries")
-        if not isinstance(entries, list) or manifest.get("count") != len(entries):
+        count = manifest.get("count")
+        # Why: count=True等の型すり抜けを拒否する（PR-06）。
+        if not isinstance(entries, list) or type(count) is not int or count != len(entries):
             raise ValueError("manifest count mismatch")
         if manifest.get("manifest_sha256") != _hash_obj(entries):
             raise ValueError("manifest hash mismatch")
         seen = set()
         for i, e in enumerate(entries, start=1):
+            # Why: 必須キー欠落をKeyErrorでなく検証エラーとして拒否する（PR-06）。
+            if not isinstance(e, dict) or not {"seq","event_id","event_type","work_id","payload","sha256"} <= set(e):
+                raise ValueError("manifest entry missing required keys")
+            if type(e["seq"]) is not int or not isinstance(e["event_id"], str) or not e["event_id"].strip():
+                raise ValueError("manifest entry seq/event_id invalid")
+            if not isinstance(e["event_type"], str) or not e["event_type"].strip():
+                raise ValueError("manifest entry event_type invalid")
+            if e["work_id"] is not None and not isinstance(e["work_id"], str):
+                raise ValueError("manifest entry work_id invalid")
+            if not isinstance(e["payload"], dict):
+                raise ValueError("manifest entry payload must be an object")
             if e.get("seq") != i: raise ValueError("manifest sequence gap")
             if e.get("event_id") in seen: raise ValueError("duplicate event_id in manifest")
             seen.add(e.get("event_id"))
@@ -460,6 +546,7 @@ class Coordinator:
         return cls.reconstruct(store, members)
 
     # --- 検証・受入 -----------------------------------------------------
+    @_atomic
     def verify_and_accept(self, deliverable_id: str, required_fragments: list[str],
                           human_by: str) -> Acceptance:
         """Why: 形式検証（ハッシュ）・内容検証・人間受入を分離し、
@@ -491,78 +578,179 @@ class Coordinator:
         for member in members:
             coord.register_member(Member(member.member_id, member.role,
                                          member.runtime_id, member.model_id))
+        known = {"RequestCreated","CorrectionSent","WorkCreated","WorkStateChanged",
+                 "DeliverableSubmitted","RoundStarted","OpinionSubmitted","RoundCompleted",
+                 "MemberRunCompleted","MemberModelSwapped","MemberHistoryAdded","WorkspaceShared",
+                 "StopRequested","StopConfirmed","WorkApproved","WorkRejected","InstructionChanged",
+                 "DispatchStarted","DispatchUnknown","DispatchResult","DispatchUnknownResolved",
+                 "AcceptanceRecorded"}
+        def req(payload, keys, etype):
+            # Why: 復元時の必須項目欠落をKeyErrorでなく整合性異常として拒否（PR-01）。
+            missing = [k for k in keys if k not in payload]
+            if missing:
+                raise ValueError(f"{etype} missing required payload keys: {missing}")
+        def work_of(event):
+            if event["work_id"] not in coord.works:
+                raise ValueError(f"{event['event_type']} for unknown work {event['work_id']}")
+            return coord.works[event["work_id"]]
         for event in store.load():
             payload = event["payload"]
             etype = event["event_type"]
+            # Why: 未知イベントを黙殺せず、部分状態を正常として返さない（PR-07）。
+            if etype not in known:
+                raise ValueError(f"unknown event type in restore: {etype}")
+            if not isinstance(payload, dict):
+                raise ValueError(f"{etype} payload must be an object")
             coord._event_seq = max(coord._event_seq, event["seq"])
             if etype == "RequestCreated":
+                req(payload, ("request_id","recipient","body","message_id"), etype)
+                if payload["message_id"] in coord.messages or payload["request_id"] in coord.requests:
+                    raise ValueError("duplicate request/message in events")
                 coord.requests[payload["request_id"]] = {
                     k: payload[k] for k in ("request_id", "recipient", "body", "message_id")}
                 coord.messages[payload["message_id"]] = {
                     "request_id": payload["request_id"], "recipient": payload["recipient"],
                     "body": payload["body"], "kind": "request"}
+            elif etype == "CorrectionSent":
+                req(payload, ("message_id","original_message_id","recipient","body","request_id"), etype)
+                if payload["original_message_id"] not in coord.messages:
+                    raise ValueError("correction for unknown original message")
+                if payload["message_id"] in coord.messages:
+                    raise ValueError("duplicate correction message_id")
+                coord.messages[payload["message_id"]] = {
+                    "request_id": payload["request_id"], "recipient": payload["recipient"],
+                    "body": payload["body"], "kind": "correction",
+                    "original_message_id": payload["original_message_id"]}
+            elif etype == "MemberModelSwapped":
+                req(payload, ("member_id","new_model_id"), etype)
+                if payload["member_id"] not in coord.members:
+                    raise ValueError("model swap for unknown member")
+                coord.members[payload["member_id"]].model_id = payload["new_model_id"]
+            elif etype == "MemberHistoryAdded":
+                req(payload, ("member_id","text"), etype)
+                if payload["member_id"] not in coord.contexts:
+                    raise ValueError("history for unknown member")
+                coord.contexts[payload["member_id"]].private_history.append(payload["text"])
+            elif etype == "WorkspaceShared":
+                req(payload, ("key","value"), etype)
+                coord.shared_workspace[payload["key"]] = payload["value"]
+                for m in payload.get("shared_ref_for") or []:
+                    if m not in coord.contexts:
+                        raise ValueError("workspace share for unknown member")
+                    if payload["key"] not in coord.contexts[m].shared_refs:
+                        coord.contexts[m].shared_refs.append(payload["key"])
+            elif etype == "MemberRunCompleted":
+                req(payload, ("member_id","model_id","runtime_id","process_run_id","snapshot_sha256","result"), etype)
+                # Why: ProcessRunId連番も復元し、再起動後の再利用を防ぐ。
+                try:
+                    seq = int(str(payload["process_run_id"]).rsplit("-",1)[1])
+                except Exception:
+                    raise ValueError("invalid process_run_id in events")
+                coord._process_seq = max(coord._process_seq, seq)
             elif etype == "WorkCreated":
+                req(payload, ("assignee","instruction"), etype)
+                if event["work_id"] in coord.works:
+                    raise ValueError("duplicate work in events")
                 coord.works[event["work_id"]] = Work(
                     work_id=event["work_id"], assignee=payload["assignee"],
                     instruction=payload["instruction"])
             elif etype == "WorkStateChanged":
-                coord.works[event["work_id"]].state = WorkState(payload["to"])
+                req(payload, ("to",), etype)
+                # Why: 復元でも遷移検証を通し、completed->in_progress等を拒否（PR-01）。
+                work_of(event).transition(WorkState(payload["to"]))
             elif etype == "DeliverableSubmitted":
+                req(payload, ("deliverable_id","author","version","content","sha256"), etype)
+                work_of(event)
+                # Why: 内容とsha256の不一致を復元時に照合する（PR-05）。
+                if hashlib.sha256(payload["content"].encode("utf-8")).hexdigest() != payload["sha256"]:
+                    raise ValueError("deliverable content/sha256 mismatch in events")
                 deliverable = coord.deliverables.get(payload["deliverable_id"])
                 if deliverable is None:
                     deliverable = Deliverable(payload["deliverable_id"],
                                               event["work_id"], payload["author"])
                     coord.deliverables[payload["deliverable_id"]] = deliverable
-                # Why: Version欠落・重複は整合性異常として検出する。
+                if deliverable.work_id != event["work_id"] or deliverable.author != payload["author"]:
+                    raise ValueError("deliverable work/author mismatch in events")
                 if payload["version"] != len(deliverable.versions) + 1:
                     raise ValueError("deliverable version gap or duplicate")
                 deliverable.versions.append({
                     "version": payload["version"], "content": payload["content"],
                     "sha256": payload["sha256"]})
             elif etype == "RoundStarted":
+                req(payload, ("round_id","deliverable_id","required_reviewers"), etype)
+                if payload["round_id"] in coord.rounds:
+                    raise ValueError("duplicate round in events")
+                if payload["deliverable_id"] not in coord.deliverables:
+                    raise ValueError("round for unknown deliverable")
                 coord.rounds[payload["round_id"]] = Round(
                     payload["round_id"], payload["deliverable_id"],
                     list(payload["required_reviewers"]))
             elif etype == "OpinionSubmitted":
-                coord.rounds[payload["round_id"]].opinions[payload["member_id"]] = {
-                    "opinion": payload["opinion"], "sha256": _hash_obj(payload["opinion"])}
+                req(payload, ("round_id","member_id","opinion"), etype)
+                if payload["round_id"] not in coord.rounds:
+                    raise ValueError("opinion for unknown round")
+                # Why: 必須レビュアー・初期見解不変も復元時に検証する。
+                coord.rounds[payload["round_id"]].submit_opinion(payload["member_id"], payload["opinion"])
             elif etype == "RoundCompleted":
+                req(payload, ("round_id",), etype)
+                if payload["round_id"] not in coord.rounds:
+                    raise ValueError("completion for unknown round")
                 rnd = coord.rounds[payload["round_id"]]
+                if not rnd.all_required_submitted:
+                    raise ValueError("round completed without all required opinions")
+                if payload.get("revision_version") is None and not payload.get("no_revision_reason"):
+                    raise ValueError("round completion requires revision or reason")
                 rnd.revision_version = payload.get("revision_version")
                 rnd.no_revision_reason = payload.get("no_revision_reason")
-
             elif etype == "StopRequested":
-                coord.works[event["work_id"]].stop_requested = True
+                req(payload, ("by",), etype); work_of(event).request_stop()
             elif etype == "StopConfirmed":
-                w = coord.works[event["work_id"]]; w.stop_confirmed = True
-                if w.state == WorkState.IN_PROGRESS: w.state = WorkState.INTERRUPTED
+                req(payload, ("by",), etype); work_of(event).confirm_stop()
             elif etype == "WorkApproved":
-                w = coord.works[event["work_id"]]; w.approval_state = "approved"; w.approval_by = payload["by"]
+                req(payload, ("by",), etype); work_of(event).approve(payload["by"])
             elif etype == "WorkRejected":
-                w = coord.works[event["work_id"]]; w.approval_state = "rejected"; w.approval_by = payload["by"]; w.rejection_reason = payload["reason"]
+                req(payload, ("by","reason"), etype); work_of(event).reject(payload["by"], payload["reason"])
             elif etype == "InstructionChanged":
-                w = coord.works[event["work_id"]]; w.instruction = payload["instruction"]
-                w.instruction_version = payload["instruction_version"]; w.approval_state = "pending"; w.approval_by = None
+                req(payload, ("instruction","by","instruction_version"), etype)
+                w = work_of(event)
+                version = w.change_instruction(payload["instruction"], payload["by"])
+                if version != payload["instruction_version"]:
+                    raise ValueError("instruction version mismatch in events")
             elif etype == "DispatchStarted":
-                if payload["action_id"] in coord.used_action_ids: raise ValueError("duplicate action_id in events")
+                req(payload, ("action_id",), etype)
+                if payload["action_id"] in coord.used_action_ids:
+                    raise ValueError("duplicate action_id in events")
+                work_of(event).begin_dispatch(payload["action_id"])
                 coord.used_action_ids.add(payload["action_id"])
-                w = coord.works[event["work_id"]]; w.action_id = payload["action_id"]; w.dispatch_state = DispatchState.DISPATCH_STARTED
             elif etype == "DispatchUnknown":
-                coord.works[event["work_id"]].dispatch_state = DispatchState.UNKNOWN
+                req(payload, ("action_id",), etype)
+                w = work_of(event)
+                if w.action_id != payload["action_id"]:
+                    raise ValueError("dispatch unknown action_id mismatch")
+                w.mark_dispatch_unknown()
             elif etype == "DispatchResult":
-                coord.works[event["work_id"]].dispatch_state = DispatchState.SUCCEEDED if payload["succeeded"] else DispatchState.FAILED
+                req(payload, ("action_id","succeeded"), etype)
+                w = work_of(event)
+                if w.action_id != payload["action_id"]:
+                    raise ValueError("dispatch result action_id mismatch")
+                w.mark_dispatch_result(bool(payload["succeeded"]))
             elif etype == "DispatchUnknownResolved":
-                w = coord.works[event["work_id"]]
-                w.unknown_resolution = {"outcome": payload["outcome"], "evidence": payload["evidence"],
-                                        "resolved_by": payload["resolved_by"], "action_id": payload["action_id"]}
-                w.dispatch_state = {"succeeded": DispatchState.SUCCEEDED, "failed": DispatchState.FAILED,
-                                    "not_executed": DispatchState.NOT_DISPATCHED}[payload["outcome"]]
-                if payload["outcome"] == "not_executed": w.action_id = None
+                req(payload, ("action_id","outcome","evidence","resolved_by"), etype)
+                w = work_of(event)
+                # Why: 照合対象ActionIdの不一致を受理しない（PR-02）。
+                if w.action_id != payload["action_id"]:
+                    raise ValueError("unknown resolution action_id mismatch")
+                w.resolve_unknown(payload["outcome"], payload["evidence"], payload["resolved_by"])
             elif etype == "AcceptanceRecorded":
-                acceptance = Acceptance(
+                req(payload, ("deliverable_id","version","format_ok","content_ok","human_decision","human_by"), etype)
+                if payload["deliverable_id"] not in coord.deliverables:
+                    raise ValueError("acceptance for unknown deliverable")
+                d = coord.deliverables[payload["deliverable_id"]]
+                if payload["version"] not in [v["version"] for v in d.versions]:
+                    raise ValueError("acceptance version not found")
+                coord.acceptances[payload["deliverable_id"]] = Acceptance(
                     format_ok=payload["format_ok"], content_ok=payload["content_ok"],
                     human_decision=payload["human_decision"], human_by=payload["human_by"])
-                coord.acceptances[payload["deliverable_id"]] = acceptance
             coord.trace.append({"event_id": event["event_id"], "event_type": etype,
                                 "work_id": event["work_id"], "payload": payload})
         return coord

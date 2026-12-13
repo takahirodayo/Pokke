@@ -97,3 +97,28 @@ CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）�
 実RAM・時間、発熱・電池・背景制約、意味的漏えい検出、署名付き
 バックアップの鍵管理。CIは未確認（workflowはmain pushのみで
 本ブランチはCI対象外）。
+
+## 原子性・復元検証強化追加（2026-12-13）
+
+たかひろ指示により、整理の間もみゅーちゃん検証ブランチ実装を進めた。
+重点レビューPR-01〜PR-07の穴を実験モデルで塞ぐ追加で、
+仕様Fix・技術選定Fix・製品実装GOではない。
+
+追加対象（coordinator.py拡張、test_atomicity_restore.py 16件。合計81件）:
+- PR-03原子性: append失敗時にメモリ状態を変更前へ戻し、永続化成功を
+  遷移成立条件にする（Dispatch/Work状態/成果物提出で検証）
+- PR-01復元遷移検証: completed->in_progress、DispatchStartedなしUnknown、
+  必須payload欠落、必須見解なしRound完了を復元時に拒否
+- PR-02照合対象照合: DispatchUnknown解消・結果・UnknownのActionId不一致拒否
+- PR-05成果物照合: 復元時に内容とsha256を照合。鍵なしハッシュ再計算型
+  改ざんは検出できないことを明示テストで残し、真正性を主張しない
+- PR-06/PR-07マニフェスト厳密化: count=True、必須キー欠落、payload非
+  オブジェクトを検証エラーとして拒否。未知イベントは黙殺せず拒否
+- 復元範囲拡大: CorrectionSent、MemberRunCompleted（ProcessRunId連番）、
+  モデル交換、メンバー履歴・共有ワークスペースをイベントから復元
+  （Context本文永続化範囲は未合意の実験モデル提案）
+
+未証明のまま: 実機、実モデル品質、判断独立性、ロード/切替/解放の
+実RAM・時間、発熱・電池・背景制約、意味的漏えい検出、署名付き
+バックアップの鍵管理・真正性。CIは未確認（workflowはmain pushのみで
+本ブランチはCI対象外）。
