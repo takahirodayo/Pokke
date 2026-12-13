@@ -52,7 +52,7 @@ THR-0004（概念）・DDL v2（構造レビュー通過、実ランタイム未
 | バックアップ | 鍵なし=破損検出のみ、HMAC=改ざん検出 | 再計算型改ざんは鍵なしで検出不可をテスト固定 | 真正性保証、署名鍵管理、完全削除 |
 | 時刻・主体・因果 | 正本ではない | OccurredAt/SourceKind未保持 | いつ・誰が・何が原因かの証明 |
 
-## 3. イベントカタログ（実験モデル28種、提案・未合意）
+## 3. イベントカタログ（実験モデル31種、提案・未合意）
 
 分類: Canonical=状態再構築に必須、Observational=観測記録、
 （Ephemeral=永続化しないものは現状なし。Chunk等は未決）
@@ -74,6 +74,9 @@ THR-0004（概念）・DDL v2（構造レビュー通過、実ランタイム未
 | StopRequested / StopConfirmed | Canonical | by | 要求→確認の順序、未開始確認拒否（提案） |
 | WorkApproved / WorkRejected | Canonical | by/reason | 終端Work拒否 |
 | InstructionChanged | Canonical | instruction/version/by | 承認リセット（提案・未合意） |
+| ActionRequested | Canonical | action_id/tool/args_hash/instruction_version/instruction_hash | 対象Actionと指示Versionの固定 |
+| ApprovalGranted | Canonical | approval_id/tool/args_hash/approved_by/expires_at_tick/instruction_hash | 人間承認・期限・指示Hashの追跡 |
+| ApprovalConsumed | Canonical | approval_id/action_id/tool/args_hash/instruction_hash | ApprovalGranted後の一回消費を検証 |
 | DispatchStarted | Canonical | action_id | 全体一意、開始前記録 |
 | DispatchUnknown | Canonical | action_id | 開始済みであること |
 | DispatchResult | Canonical | action_id/succeeded | ActionId照合 |
@@ -193,7 +196,7 @@ P0/P1判断材料:
 
 ### 7.4 イベントカタログ自動照合
 
-- coordinator.py の EVENT_CATALOG（26種、分類と必須payloadキー）を
+- coordinator.py の EVENT_CATALOG（31種、分類と必須payloadキー）を
   コード側の候補正本とし、復元のknown集合とemit入口検証がこれを使う。
 - test_envelope_acceptance.py が本書第3節の表を解析し、コード側カタログと
   集合一致を検証する。文書だけ・コードだけの追加はテストで落ちる。
@@ -258,7 +261,7 @@ create_request/send_correctionの複数宛先型拒否。
 - Work承認（WorkApproved/approval_state）: 作業を進めてよいかの人間判断。
   指示変更でリセットされる（提案）。
 - ツール承認（PolicyGate Approval）: 副作用ツールの個別実行可否。
-  引数ハッシュ束縛・一回限り・期限付き。
+  引数ハッシュ・指示Hash束縛、一回限り、期限付き。ApprovalGranted / ApprovalConsumedをTraceへ永続化し、再起動後はTraceから状態を再構築する。
 - 成果物受入（AcceptanceRecorded）: Deliverable Versionへの人間判断。
   形式検証・内容検証と分離し、置換連鎖で履歴を残す。
 
