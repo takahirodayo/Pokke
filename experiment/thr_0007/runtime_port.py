@@ -158,6 +158,11 @@ def plan_switch(from_model: str | None, to_model: str, *,
                 unload_ticks: int = 0, release_confirmed: bool = True) -> SwitchMeasurement:
     """Why: 解放未確認時は旧モデル分もピークに含める保守的見積りとし、
     予算超過の切替をロード前に止める判定を検証する（提案）。"""
+    if any(type(v) is not int or v < 0 for v in
+           (resident_mb, to_model_mb, kv_cache_mb, budget_mb, load_ticks, unload_ticks)):
+        raise ValueError("switch sizes/ticks must be non-negative int")
+    if not to_model.strip():
+        raise ValueError("to_model required")
     peak = to_model_mb + kv_cache_mb + (0 if release_confirmed else resident_mb)
     return SwitchMeasurement(
         from_model=from_model, to_model=to_model, load_ticks=load_ticks,

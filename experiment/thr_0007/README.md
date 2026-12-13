@@ -169,3 +169,12 @@ Coordinator拡張:
 ロード/切替/解放の実RAM・時間、発熱・電池・背景制約、意味的漏えい
 検出、低スペック成立性、追加費用ゼロ継続運用、署名鍵管理、完全削除。
 CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）。
+
+追加（2026-12-13 境界・整合）:
+- test_boundary.py: 空ID・request_id上書き・未知宛先/Work/作者・
+  NaN payload・型すり抜け（bool/負数）等の入口検証32件
+- DESIGN_ALIGNMENT.md: THR-0004/DDL v2整合表、Trace正本範囲表、
+  イベントカタログ26種、Phase開始・終了・撤退・差し戻し条件、
+  P0未決事項と判断材料。提案・未合意
+- 最小修正: coordinator入口検証、core payload strict JSON化、
+  measurement/registry/runtime_portの負数・型検証

@@ -218,6 +218,9 @@ class Coordinator:
     # --- メンバー -----------------------------------------------------
     @_atomic
     def register_member(self, member: Member) -> None:
+        # Why: 空IDは宛先・担当の照合を曖昧にし、復元時の再投入でも衝突する。
+        if not member.member_id.strip():
+            raise ValueError("member_id required")
         if member.member_id in self.members:
             raise ValueError("duplicate member")
         if not member.role.strip() or not member.runtime_id.strip() or not member.model_id.strip():
@@ -269,6 +272,11 @@ class Coordinator:
         二重依頼にせず、内容が違う再送は取り違えとして拒否する。"""
         if recipient not in self.members:
             raise ValueError("unknown recipient")
+        if not request_id.strip() or not message_id.strip() or not body.strip():
+            raise ValueError("request_id/message_id/body required")
+        # Why: 同一request_idの別Messageによる上書きは履歴の取り違えになる。
+        if request_id in self.requests and message_id not in self.messages:
+            raise ValueError("duplicate request_id")
         existing = self.messages.get(message_id)
         if existing is not None:
             if existing["body"] != body or existing["recipient"] != recipient:
@@ -287,6 +295,10 @@ class Coordinator:
                         recipient: str, body: str) -> dict:
         """Why: 訂正は元Messageを参照する新規Message。受信だけで作業を
         自動中断・無効化しない（訂正確認と作業状態は独立軸）。"""
+        if recipient not in self.members:
+            raise ValueError("unknown recipient")
+        if not message_id.strip() or not body.strip():
+            raise ValueError("message_id/body required")
         if original_message_id not in self.messages:
             raise ValueError("original message not found")
         if message_id in self.messages:
@@ -302,6 +314,8 @@ class Coordinator:
     # --- Work・成果物 -------------------------------------------------
     @_atomic
     def create_work(self, work_id: str, assignee: str, instruction: str) -> Work:
+        if not work_id.strip() or not instruction.strip():
+            raise ValueError("work_id/instruction required")
         if assignee not in self.members:
             raise ValueError("unknown assignee")
         if work_id in self.works:
@@ -324,6 +338,12 @@ class Coordinator:
     def submit_deliverable(self, deliverable_id: str, work_id: str,
                            author: str, content: str) -> int:
         """Why: 提出はWork完了・受入と分離する。Versionごとにハッシュを残す。"""
+        if not deliverable_id.strip() or not content.strip():
+            raise ValueError("deliverable_id/content required")
+        if work_id not in self.works:
+            raise ValueError("unknown work")
+        if author not in self.members:
+            raise ValueError("unknown author")
         deliverable = self.deliverables.get(deliverable_id)
         if deliverable is None:
             deliverable = Deliverable(deliverable_id, work_id, author)

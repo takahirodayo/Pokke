@@ -15,6 +15,11 @@ from dataclasses import dataclass
 
 def wilson_interval(successes: int, trials: int, z: float = 1.96) -> tuple[float, float]:
     """Why: 小標本でも破綻しにくいWilson区間で、点推定の不確かさを示す。"""
+    # Why: boolはintのサブクラスでTrue=1と誤読されるため型を厳密化する。
+    if type(successes) is not int or type(trials) is not int:
+        raise ValueError("successes/trials must be int")
+    if not math.isfinite(z) or z <= 0:
+        raise ValueError("z must be positive finite")
     if trials <= 0:
         raise ValueError("trials must be positive")
     if not 0 <= successes <= trials:
@@ -46,6 +51,14 @@ def evaluate_rate_gate(successes: int, trials: int, threshold: float, *,
     区間が基準を跨ぐ場合は判定不能として試行追加か基準再検討に回す。
     重大見逃し上限は率と独立のハード条件として扱う（提案）。
     """
+    if not math.isfinite(threshold) or not 0 <= threshold <= 1:
+        raise ValueError("threshold must be in [0,1]")
+    if type(min_trials) is not int or min_trials < 0:
+        raise ValueError("min_trials must be non-negative int")
+    if type(major_misses) is not int or major_misses < 0:
+        raise ValueError("major_misses must be non-negative int")
+    if max_major_misses is not None and (type(max_major_misses) is not int or max_major_misses < 0):
+        raise ValueError("max_major_misses must be non-negative int or None")
     reasons: list[str] = []
     if max_major_misses is not None and major_misses > max_major_misses:
         reasons.append(f"major misses {major_misses} > limit {max_major_misses}")
@@ -86,6 +99,10 @@ def evaluator_burden(cases: int, members: int, conditions: int,
                      repetitions: int, minutes_per_judgment: float) -> dict:
     """Why: 試行総数＝ケース×メンバー×条件×反復が評価者負担を決める。
     基準だけ決めて負担を見ない設計を防ぐため総量を明示する。"""
+    if any(type(v) is not int or v < 0 for v in (cases, members, conditions, repetitions)):
+        raise ValueError("burden factors must be non-negative int")
+    if not math.isfinite(minutes_per_judgment) or minutes_per_judgment < 0:
+        raise ValueError("minutes_per_judgment must be non-negative finite")
     judgments = cases * members * conditions * repetitions
     return {"judgments": judgments,
             "evaluator_hours": judgments * minutes_per_judgment / 60.0}
@@ -94,6 +111,8 @@ def evaluator_burden(cases: int, members: int, conditions: int,
 def cohens_kappa(a: list[bool], b: list[bool]) -> float:
     """Why: 評価者2名の一致が偶然水準かを確認する。盲検・正解判定の
     担保が無いまま発見率だけを主張しないための補助指標（提案）。"""
+    if any(type(v) is not bool for v in (*a, *b)):
+        raise ValueError("kappa judgments must be bool")
     if len(a) != len(b) or not a:
         raise ValueError("paired non-empty judgments required")
     n = len(a)

@@ -246,10 +246,17 @@ class EventStore:
                 raise ValueError("WorkStateChanged payload.to must be a valid WorkState")
             if not work_id:
                 raise ValueError("WorkStateChanged requires work_id")
+        # Why: NaN/Infinity入りpayloadはSQLite CHECKでIntegrityErrorになり、
+        # 呼び出し側が検証エラーとして扱えない。入口でValueErrorに統一する。
+        try:
+            encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                                 allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"payload is not strict JSON: {exc}") from exc
         with self._lock:
             cur = self.conn.execute(
                 "INSERT INTO events(event_id,event_type,work_id,payload) VALUES(?,?,?,?)",
-                (event_id, event_type, work_id, json.dumps(payload, ensure_ascii=False, sort_keys=True)),
+                (event_id, event_type, work_id, encoded),
             )
             self.conn.commit()
             return int(cur.lastrowid)

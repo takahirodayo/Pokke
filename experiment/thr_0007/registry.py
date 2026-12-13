@@ -37,7 +37,14 @@ class IndependenceAssessment:
     reasons: list[str] = field(default_factory=list)
 
 
+def _known(value: str | None) -> str | None:
+    # Why: 空白だけの系譜・教師を「同一」と誤判定せず、不明として扱う。
+    return value.strip() if value and value.strip() else None
+
+
 def assess_independence(a: ModelCard, b: ModelCard) -> IndependenceAssessment:
+    a = ModelCard(a.model_id, _known(a.lineage), _known(a.distillation_teacher))
+    b = ModelCard(b.model_id, _known(b.lineage), _known(b.distillation_teacher))
     reasons: list[str] = []
     if a.model_id == b.model_id:
         return IndependenceAssessment("correlated_suspect", ["same model_id"])
@@ -68,6 +75,10 @@ def storage_budget_check(cards: list[ModelCard], budget_mb: int,
                          reserve_mb: int = 0) -> dict:
     """Why: 複数モデル保持はストレージを圧迫する。ダウンロード前に
     合計と予備容量を判定し、端末を埋めてから気付く事態を防ぐ。"""
+    if any(type(c.size_mb) is not int or c.size_mb < 0 for c in cards):
+        raise ValueError("size_mb must be non-negative int")
+    if type(budget_mb) is not int or budget_mb < 0 or type(reserve_mb) is not int or reserve_mb < 0:
+        raise ValueError("budget/reserve must be non-negative int")
     total = sum(c.size_mb for c in cards)
     return {"total_mb": total, "budget_mb": budget_mb, "reserve_mb": reserve_mb,
             "within_budget": total + reserve_mb <= budget_mb}
@@ -76,6 +87,8 @@ def storage_budget_check(cards: list[ModelCard], budget_mb: int,
 def device_claim_scope(device_ram_mb: int, card: ModelCard) -> dict:
     """Why: 高性能端末での成功を低RAM端末へ一般化しないため、
     主張範囲を端末条件と結び付けて返す。"""
+    if type(device_ram_mb) is not int or device_ram_mb < 0 or type(card.min_ram_mb) is not int or card.min_ram_mb < 0:
+        raise ValueError("ram values must be non-negative int")
     return {"device_ram_mb": device_ram_mb, "model_min_ram_mb": card.min_ram_mb,
             "in_scope": device_ram_mb >= card.min_ram_mb,
             "claim": ("within declared device scope" if device_ram_mb >= card.min_ram_mb
