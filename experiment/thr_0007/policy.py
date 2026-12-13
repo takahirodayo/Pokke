@@ -105,6 +105,48 @@ class PolicyGate:
         self.approvals[approval_id] = approval
         return approval
 
+    def restore_approval(self, approval_id: str, tool: str,
+                         bound_args_hash: str, approved_by: str,
+                         expires_at_tick: int, consumed: bool = False) -> Approval:
+        """Restore a durable approval record from Trace after Coordinator rebuild."""
+        if tool not in self.tools:
+            raise ValueError("approval references an unregistered tool")
+        if not approval_id.strip() or not approved_by.strip():
+            raise ValueError("approval id and approver required")
+        if type(expires_at_tick) is not int:
+            raise ValueError("expires_at_tick must be int")
+        if approval_id in self.approvals:
+            raise ValueError("duplicate approval_id in Trace")
+        approval = Approval(approval_id, tool, bound_args_hash,
+                            approved_by, expires_at_tick, consumed)
+        self.approvals[approval_id] = approval
+        return approval
+
+    @classmethod
+    def from_events(cls, events: list[dict], tool_specs: list[ToolSpec]) -> "PolicyGate":
+        """Rebuild approval state from canonical Trace events and runtime tool policy."""
+        gate = cls()
+        for spec in tool_specs:
+            gate.register_tool(spec)
+        for event in events:
+            event_type = event.get("event_type")
+            payload = event.get("payload", {})
+            if event_type == "ApprovalGranted":
+                gate.restore_approval(
+                    payload["approval_id"], payload["tool"], payload["args_hash"],
+                    payload["approved_by"], payload["expires_at_tick"])
+            elif event_type == "ApprovalConsumed":
+                approval = gate.approvals.get(payload["approval_id"])
+                if approval is None:
+                    raise ValueError("ApprovalConsumed without ApprovalGranted")
+                if approval.consumed:
+                    raise ValueError("approval consumed more than once in Trace")
+                if (approval.tool != payload["tool"] or
+                        approval.bound_args_hash != payload["args_hash"]):
+                    raise ValueError("ApprovalConsumed binding mismatch")
+                approval.consumed = True
+        return gate
+
     def authorize(self, tool: str, args: dict,
                   approval_id: str | None = None) -> dict:
         """実行可否を判定し、承認を消費する。
