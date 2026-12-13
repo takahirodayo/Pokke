@@ -23,6 +23,7 @@ from policy import AmbiguousOutcome, DeterministicReject, PolicyGate, UnknownKin
 from governance import classify_restore_anomaly, validate_message_exception
 from core import (
     Acceptance,
+    CommitUnknown,
     DispatchState,
     EventStore,
     FakeRuntime,
@@ -125,10 +126,20 @@ def validate_event_envelope(payload: dict) -> int:
 
 
 def _atomic(fn):
-    """Why: 状態変更→emitの順ではappend失敗時にメモリと永続化が乖離し、
-    再起動でActionId再利用可能に戻る（PR-03）。失敗時は変更前へ戻し、
-    永続化成功を遷移成立条件にする（Fail Closed）。実験モデルの提案。"""
+    """Buffer nested events and commit the root command as one EventStore batch."""
+    def restore(self, snapshot):
+        (self.members, self.contexts, self.shared_workspace, self.requests,
+         self.works, self.deliverables, self.rounds, self.acceptances,
+         self.messages, self.trace, self.used_action_ids,
+         self.snapshots, self.deletion_requests, self.tool_calls,
+         self.acceptance_records, self._acceptance_seq,
+         self._event_seq, self._process_seq) = snapshot
+
     def wrapper(self, *args, **kwargs):
+        if getattr(self, "_halted", False):
+            raise RuntimeError("Coordinator halted; reconstruct from EventStore before continuing")
+        depth = getattr(self, "_atomic_depth", 0)
+        root = depth == 0
         snapshot = copy.deepcopy((
             self.members, self.contexts, self.shared_workspace, self.requests,
             self.works, self.deliverables, self.rounds, self.acceptances,
@@ -136,18 +147,35 @@ def _atomic(fn):
             self.snapshots, self.deletion_requests, self.tool_calls,
             self.acceptance_records, self._acceptance_seq,
             self._event_seq, self._process_seq))
+        if root:
+            self._pending_events = []
+        pending_start = len(self._pending_events)
+        self._atomic_depth = depth + 1
         try:
-            return fn(self, *args, **kwargs)
+            result = fn(self, *args, **kwargs)
         except Exception:
-            (self.members, self.contexts, self.shared_workspace, self.requests,
-             self.works, self.deliverables, self.rounds, self.acceptances,
-             self.messages, self.trace, self.used_action_ids,
-             self.snapshots, self.deletion_requests, self.tool_calls,
-             self.acceptance_records, self._acceptance_seq,
-             self._event_seq, self._process_seq) = snapshot
+            self._atomic_depth = depth
+            del self._pending_events[pending_start:]
+            if root:
+                restore(self, snapshot)
+                self._pending_events = None
             raise
-    return wrapper
 
+        self._atomic_depth = depth
+        if root:
+            pending = self._pending_events
+            self._pending_events = None
+            try:
+                self.store.append_many(pending)
+            except CommitUnknown:
+                self._halted = True
+                restore(self, snapshot)
+                raise
+            except Exception:
+                restore(self, snapshot)
+                raise
+        return result
+    return wrapper
 
 @dataclass
 class Member:
@@ -293,6 +321,9 @@ class Coordinator:
         self._acceptance_seq = 0
         self.legacy_event_count = 0
         self.clock_regressions: list[dict] = []
+        self._atomic_depth = 0
+        self._pending_events: list[dict] | None = None
+        self._halted = False
 
     # --- イベント記録 -------------------------------------------------
     def _emit(self, event_type: str, work_id: str | None, payload: dict,
@@ -333,7 +364,12 @@ class Coordinator:
         body["source_id"] = source_id
         body["schema_version"] = EVENT_SCHEMA_VERSION
         validate_event_envelope(body)
-        self.store.append(event_id, event_type, work_id, body)
+        event = {"event_id": event_id, "event_type": event_type,
+                 "work_id": work_id, "payload": body}
+        if self._atomic_depth > 0:
+            self._pending_events.append(event)
+        else:
+            self.store.append(event_id, event_type, work_id, body)
         self.trace.append({"event_id": event_id, "event_type": event_type,
                            "work_id": work_id, "payload": body})
         return event_id
