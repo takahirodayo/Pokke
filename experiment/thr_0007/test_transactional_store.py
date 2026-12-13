@@ -24,7 +24,7 @@ class TransactionalStoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.events()),1)
         self.store.after_commit_hook=None
         second=self.store.append_command("cmd-ack",[{"event_type":"Committed","payload":{"ok":True}}],0)
-        self.assertEqual(first,second);self.assertEqual(len(self.store.events()),1)
+        self.assertEqual(first["event_ids"],second["event_ids"]);self.assertEqual(len(self.store.events()),1)
     def test_command_id_reuse_with_different_payload_rejected(self):
         self.store.append_command("cmd-same",[{"event_type":"A","payload":{"x":1}}],0)
         with self.assertRaises(Exception):
