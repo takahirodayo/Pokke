@@ -178,3 +178,18 @@ CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）�
   P0未決事項と判断材料。提案・未合意
 - 最小修正: coordinator入口検証、core payload strict JSON化、
   measurement/registry/runtime_portの負数・型検証
+
+追加（2026-12-13 封筒・受入連鎖・R1測定）:
+- coordinator.py: 全イベントへ封筒（occurred_at/recorded_at UTC、
+  source_kind/source_id、schema_version=1）付与、注入可能時計、
+  EVENT_CATALOG 26種をコード側候補正本化、Acceptance置換連鎖
+  （initial/recheck_replacement/additional、有効判断導出、衝突可視化）
+- intervention.py: R1介入測定ハーネス（段階分離、未完了を成功に
+  数えない、p50/p95/max、予算超過件数。予算は提案）
+- test_envelope_acceptance.py: 封筒境界、カタログ文書↔コード自動照合、
+  受入連鎖、R1測定、決定的ファズ拡張34件
+- DESIGN_ALIGNMENT.md 第7節: 反映内容とP0/P1判断材料を追加
+- テスト: 合計195件成功（ローカル。既存161＋34）
+- CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）。
+  提案・未合意であり、設計合意・仕様Fix・技術選定Fix・実機検証・
+  製品実装GOではない

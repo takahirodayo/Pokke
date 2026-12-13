@@ -16,6 +16,7 @@ import copy
 import hashlib
 import hmac
 import json
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 
 from policy import AmbiguousOutcome, DeterministicReject, PolicyGate, UnknownKind
@@ -39,6 +40,87 @@ def _hash_obj(obj: object) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# Why: イベントカタログをコード側の正本候補として一箇所に置き、
+# DESIGN_ALIGNMENT.mdの表と自動照合できるようにする（提案・未合意）。
+# 分類はCanonical（状態再構築に必須）/Observational（観測記録）。
+EVENT_CATALOG: dict[str, tuple[str, tuple[str, ...]]] = {
+    "RequestCreated": ("Canonical", ("request_id", "recipient", "body", "message_id")),
+    "CorrectionSent": ("Canonical", ("message_id", "original_message_id", "recipient", "body", "request_id")),
+    "WorkCreated": ("Canonical", ("assignee", "instruction")),
+    "WorkStateChanged": ("Canonical", ("to",)),
+    "DeliverableSubmitted": ("Canonical", ("deliverable_id", "author", "version", "content", "sha256")),
+    "RoundStarted": ("Canonical", ("round_id", "deliverable_id", "required_reviewers")),
+    "OpinionSubmitted": ("Canonical", ("round_id", "member_id", "opinion")),
+    "RoundCompleted": ("Canonical", ("round_id",)),
+    "MemberRunCompleted": ("Observational", ("member_id", "model_id", "runtime_id", "process_run_id", "snapshot_sha256", "result")),
+    "MemberModelSwapped": ("Canonical", ("member_id", "new_model_id")),
+    "MemberHistoryAdded": ("Canonical", ("member_id", "text")),
+    "WorkspaceShared": ("Canonical", ("key", "value")),
+    "StopRequested": ("Canonical", ("by",)),
+    "StopConfirmed": ("Canonical", ("by",)),
+    "WorkApproved": ("Canonical", ("by",)),
+    "WorkRejected": ("Canonical", ("by", "reason")),
+    "InstructionChanged": ("Canonical", ("instruction", "by", "instruction_version")),
+    "DispatchStarted": ("Canonical", ("action_id",)),
+    "DispatchUnknown": ("Canonical", ("action_id",)),
+    "DispatchResult": ("Canonical", ("action_id", "succeeded")),
+    "DispatchUnknownResolved": ("Canonical", ("action_id", "outcome", "evidence", "resolved_by")),
+    "ToolCallDispatched": ("Canonical", ("work_id", "action_id", "tool", "args_hash")),
+    "ToolCallOutcome": ("Canonical", ("work_id", "action_id", "tool", "outcome")),
+    "ContextSnapshotRecorded": ("Observational", ("snapshot_id", "member_id", "snapshot_sha256", "body_persisted")),
+    "DeletionRequested": ("Canonical", ("target_kind", "target_id", "by", "reason")),
+    "AcceptanceRecorded": ("Canonical", ("deliverable_id", "version", "format_ok", "content_ok", "human_decision", "human_by")),
+}
+EVENT_SCHEMA_VERSION = 1
+SUPPORTED_SCHEMA_VERSIONS = {1}
+SOURCE_KINDS = {"human", "agent", "system"}
+ENVELOPE_KEYS = ("occurred_at", "recorded_at", "source_kind", "source_id", "schema_version")
+
+
+def _parse_utc(value: object, field_name: str) -> datetime:
+    """Why: 時刻はUTC ISO 8601（末尾Z）のみ受理し、naive/offset付きを
+    黙って解釈しない。端末時刻の真正性はこれでは証明できない。"""
+    if not isinstance(value, str) or not value.endswith("Z"):
+        raise ValueError(f"{field_name} must be UTC ISO 8601 ending with Z")
+    try:
+        parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError as exc:
+        raise ValueError(f"{field_name} is not valid ISO 8601: {value!r}") from exc
+    if parsed.tzinfo is None:
+        raise ValueError(f"{field_name} must carry timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def validate_event_envelope(payload: dict) -> int:
+    """封筒（時刻・主体・版）を検証しschema_versionを返す。
+
+    Why: 封筒が全く無い旧イベントはlegacy v0として区別して受理するが、
+    一部だけある・型が違う・未知の将来版は黙殺せず拒否する（Fail Closed）。
+    前方互換をどうするかはP0未決であり、これは実験モデルの提案。
+    順序の権威はEventSequenceであり、時刻逆転（時刻変更）自体は
+    拒否せず検出対象として残す。
+    """
+    present = [k for k in ENVELOPE_KEYS if k in payload]
+    if not present:
+        return 0
+    if len(present) != len(ENVELOPE_KEYS):
+        raise ValueError(f"partial event envelope: present={present}")
+    version = payload["schema_version"]
+    if type(version) is not int:
+        raise ValueError("schema_version must be int")
+    if version not in SUPPORTED_SCHEMA_VERSIONS:
+        raise ValueError(f"unsupported schema_version: {version}")
+    if payload["source_kind"] not in SOURCE_KINDS:
+        raise ValueError(f"invalid source_kind: {payload['source_kind']!r}")
+    if not isinstance(payload["source_id"], str) or not payload["source_id"].strip():
+        raise ValueError("source_id required")
+    occurred = _parse_utc(payload["occurred_at"], "occurred_at")
+    recorded = _parse_utc(payload["recorded_at"], "recorded_at")
+    if recorded < occurred:
+        raise ValueError("recorded_at must not precede occurred_at")
+    return version
+
+
 def _atomic(fn):
     """Why: 状態変更→emitの順ではappend失敗時にメモリと永続化が乖離し、
     再起動でActionId再利用可能に戻る（PR-03）。失敗時は変更前へ戻し、
@@ -49,6 +131,7 @@ def _atomic(fn):
             self.works, self.deliverables, self.rounds, self.acceptances,
             self.messages, self.trace, self.used_action_ids,
             self.snapshots, self.deletion_requests, self.tool_calls,
+            self.acceptance_records, self._acceptance_seq,
             self._event_seq, self._process_seq))
         try:
             return fn(self, *args, **kwargs)
@@ -57,6 +140,7 @@ def _atomic(fn):
              self.works, self.deliverables, self.rounds, self.acceptances,
              self.messages, self.trace, self.used_action_ids,
              self.snapshots, self.deletion_requests, self.tool_calls,
+             self.acceptance_records, self._acceptance_seq,
              self._event_seq, self._process_seq) = snapshot
             raise
     return wrapper
@@ -180,8 +264,11 @@ class Coordinator:
     Request/Work/Deliverable/Round/受入状態が戻ることを検証する。
     """
 
-    def __init__(self, store: EventStore) -> None:
+    def __init__(self, store: EventStore, clock=None) -> None:
         self.store = store
+        # Why: 時刻源を注入可能にし、時刻変更・逆転を決定的に検証する。
+        # 既定は端末UTC時刻であり、真正性・改ざん耐性は証明しない。
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.members: dict[str, Member] = {}
         self.contexts: dict[str, MemberContext] = {}
         self.shared_workspace: dict[str, str] = {}
@@ -199,17 +286,50 @@ class Coordinator:
         self.snapshots: dict[str, dict] = {}
         self.deletion_requests: list[dict] = []
         self.tool_calls: list[dict] = []
+        self.acceptance_records: list[dict] = []
+        self._acceptance_seq = 0
+        self.legacy_event_count = 0
+        self.clock_regressions: list[dict] = []
 
     # --- イベント記録 -------------------------------------------------
     def _emit(self, event_type: str, work_id: str | None, payload: dict,
-              correlation_id: str, causation_event_id: str | None = None) -> str:
-        """Why: Traceに相関ID・因果IDを残し、判断根拠を追跡可能にする。
-        CorrelationIdはRound識別子として再利用しない。"""
+              correlation_id: str, causation_event_id: str | None = None,
+              source_kind: str | None = None, source_id: str | None = None,
+              occurred_at: str | None = None) -> str:
+        """Why: Traceに相関ID・因果ID・発生/記録時刻・主体・版を残し、
+        判断根拠を追跡可能にする。CorrelationIdはRound識別子に再利用しない。
+        主体の推定は自己申告の記録であり、真正性の証明ではない。"""
+        if event_type not in EVENT_CATALOG:
+            raise ValueError(f"event type not in catalog: {event_type}")
+        missing = [k for k in EVENT_CATALOG[event_type][1] if k not in payload]
+        if missing:
+            raise ValueError(f"{event_type} missing required payload keys: {missing}")
+        if source_kind is None:
+            # Why: payloadの操作者項目から主体を明示する。by系は人間操作、
+            # author/member_id系はエージェント、それ以外はシステム観測。
+            if payload.get("by") or payload.get("human_by") or payload.get("resolved_by"):
+                source_kind = "human"
+                source_id = source_id or payload.get("by") or payload.get("human_by") or payload.get("resolved_by")
+            elif payload.get("author") or payload.get("member_id"):
+                source_kind = "agent"
+                source_id = source_id or payload.get("author") or payload.get("member_id")
+            else:
+                source_kind, source_id = "system", source_id or "coordinator"
+        recorded = self._clock()
+        if recorded.tzinfo is None:
+            raise ValueError("clock must return timezone-aware datetime")
+        recorded_iso = recorded.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         self._event_seq += 1
         event_id = f"evt-{self._event_seq:06d}"
         body = dict(payload)
         body["correlation_id"] = correlation_id
         body["causation_event_id"] = causation_event_id
+        body["occurred_at"] = occurred_at or recorded_iso
+        body["recorded_at"] = recorded_iso
+        body["source_kind"] = source_kind
+        body["source_id"] = source_id
+        body["schema_version"] = EVENT_SCHEMA_VERSION
+        validate_event_envelope(body)
         self.store.append(event_id, event_type, work_id, body)
         self.trace.append({"event_id": event_id, "event_type": event_type,
                            "work_id": work_id, "payload": body})
@@ -733,27 +853,143 @@ class Coordinator:
         return cls.reconstruct(store, members)
 
     # --- 検証・受入 -----------------------------------------------------
+    @staticmethod
+    def _validate_acceptance_record(records: list[dict], new: dict) -> None:
+        """受入置換連鎖の整合性（提案・未合意）。
+
+        Why: 初回確認／再確認置換／追加確認を区別し、置換は旧判断を
+        消さずに連鎖として残す。分岐・循環・別Versionへの置換・
+        既に置換済み判断の再置換を拒否し、有効判断の導出を一意にする。
+        追加確認は置換ではなく、参照先が後で置換されても履歴として残る。
+        """
+        kind = new.get("judgment_kind")
+        if kind not in ("initial", "recheck_replacement", "additional"):
+            raise ValueError(f"invalid judgment_kind: {kind!r}")
+        if new.get("human_decision") not in ("accepted", "rejected"):
+            raise ValueError("human_decision must be accepted/rejected")
+        if not isinstance(new.get("human_by"), str) or not new["human_by"].strip():
+            raise ValueError("human_by required")
+        if new["human_decision"] == "accepted" and not (new.get("format_ok") and new.get("content_ok")):
+            raise ValueError("accepted requires format and content verification")
+        if any(r["acceptance_id"] == new["acceptance_id"] for r in records):
+            raise ValueError("duplicate acceptance_id")
+        by_id = {r["acceptance_id"]: r for r in records}
+        same = [r for r in records if r["deliverable_id"] == new["deliverable_id"]
+                and r["version"] == new["version"]]
+        if kind == "initial":
+            if new.get("replaces_acceptance_id") or new.get("references_acceptance_id"):
+                raise ValueError("initial acceptance must not replace/reference")
+            if any(r["judgment_kind"] in ("initial", "recheck_replacement") for r in same):
+                raise ValueError("initial acceptance already exists for this version; use recheck_replacement")
+        elif kind == "recheck_replacement":
+            target_id = new.get("replaces_acceptance_id")
+            if not target_id or target_id not in by_id:
+                raise ValueError("recheck_replacement requires existing replaces_acceptance_id")
+            target = by_id[target_id]
+            if target["deliverable_id"] != new["deliverable_id"] or target["version"] != new["version"]:
+                raise ValueError("replacement target must be same deliverable and version")
+            if target["judgment_kind"] == "additional":
+                raise ValueError("additional confirmation cannot be replaced; replace the effective judgment")
+            if any(r.get("replaces_acceptance_id") == target_id for r in records):
+                raise ValueError("acceptance already replaced (branching not allowed)")
+            if not (new.get("reason") or "").strip():
+                raise ValueError("recheck_replacement requires reason")
+        else:  # additional
+            ref_id = new.get("references_acceptance_id")
+            if new.get("replaces_acceptance_id"):
+                raise ValueError("additional must not replace")
+            if not ref_id or ref_id not in by_id:
+                raise ValueError("additional requires existing references_acceptance_id")
+            target = by_id[ref_id]
+            if target["deliverable_id"] != new["deliverable_id"] or target["version"] != new["version"]:
+                raise ValueError("additional target must be same deliverable and version")
+            if not (new.get("reason") or "").strip():
+                raise ValueError("additional requires reason")
+
+    def effective_acceptance(self, deliverable_id: str, version: int | None = None) -> dict | None:
+        """有効受入判断の導出（提案）。
+
+        Why: 置換連鎖の先頭（未置換のinitial/recheck）が有効判断。
+        追加確認は有効判断を変えず、判断が食い違う場合はconflictとして
+        可視化する。参照先が置換済みの追加確認も消さず明示する。
+        """
+        records = [r for r in self.acceptance_records if r["deliverable_id"] == deliverable_id
+                   and (version is None or r["version"] == version)]
+        if not records:
+            return None
+        replaced = {r["replaces_acceptance_id"] for r in records if r.get("replaces_acceptance_id")}
+        heads = [r for r in records if r["judgment_kind"] in ("initial", "recheck_replacement")
+                 and r["acceptance_id"] not in replaced]
+        if not heads:
+            return None
+        head = heads[-1]
+        additionals = [r for r in records if r["judgment_kind"] == "additional"]
+        return {
+            "acceptance_id": head["acceptance_id"], "version": head["version"],
+            "human_decision": head["human_decision"], "human_by": head["human_by"],
+            "judgment_kind": head["judgment_kind"],
+            "chain_length": 1 + sum(1 for r in records if r["judgment_kind"] == "recheck_replacement"
+                                    and r["version"] == head["version"]),
+            "additional_count": len(additionals),
+            "additional_conflict": any(r["human_decision"] != head["human_decision"] for r in additionals),
+            "additional_references_superseded": any(
+                r.get("references_acceptance_id") in replaced for r in additionals),
+        }
+
+    @_atomic
+    def record_acceptance(self, deliverable_id: str, version: int, *,
+                          judgment_kind: str, human_decision: str, human_by: str,
+                          format_ok: bool, content_ok: bool, reason: str | None = None,
+                          replaces_acceptance_id: str | None = None,
+                          references_acceptance_id: str | None = None,
+                          acceptance_id: str | None = None) -> dict:
+        """Why: 受入判断をVersion指定・種別付きで記録し、旧判断を上書きしない。"""
+        deliverable = self.deliverables[deliverable_id]
+        if version not in [v["version"] for v in deliverable.versions]:
+            raise ValueError("acceptance version not found")
+        self._acceptance_seq += 1
+        record = {
+            "acceptance_id": acceptance_id or f"acc-{self._acceptance_seq:06d}",
+            "deliverable_id": deliverable_id, "version": version,
+            "judgment_kind": judgment_kind, "human_decision": human_decision,
+            "human_by": human_by, "format_ok": bool(format_ok),
+            "content_ok": bool(content_ok), "reason": reason,
+            "replaces_acceptance_id": replaces_acceptance_id,
+            "references_acceptance_id": references_acceptance_id,
+        }
+        self._validate_acceptance_record(self.acceptance_records, record)
+        self.acceptance_records.append(record)
+        self.acceptances[deliverable_id] = Acceptance(
+            format_ok=record["format_ok"], content_ok=record["content_ok"],
+            human_decision=human_decision, human_by=human_by,
+            human_reason=reason)
+        self._emit("AcceptanceRecorded", deliverable.work_id, dict(record),
+                   correlation_id=deliverable.work_id)
+        return dict(record)
+
     @_atomic
     def verify_and_accept(self, deliverable_id: str, required_fragments: list[str],
-                          human_by: str) -> Acceptance:
+                          human_by: str, *, judgment_kind: str = "initial",
+                          reason: str | None = None,
+                          replaces_acceptance_id: str | None = None,
+                          references_acceptance_id: str | None = None) -> Acceptance:
         """Why: 形式検証（ハッシュ）・内容検証・人間受入を分離し、
-        AI自己申告だけで受入済みにしない。"""
+        AI自己申告だけで受入済みにしない。再確認・追加確認も同じ経路で
+        種別と連鎖参照を付けて記録する。"""
         deliverable = self.deliverables[deliverable_id]
         latest = deliverable.latest()
-        acceptance = Acceptance()
         fmt = verify_deliverable(latest["content"], latest["sha256"])
-        acceptance.format_ok = fmt["format_ok"]
-        acceptance.verify_content(latest["content"], required_fragments)
-        acceptance.human_accept(human_by)
-        self.acceptances[deliverable_id] = acceptance
-        self._emit("AcceptanceRecorded", deliverable.work_id,
-                   {"deliverable_id": deliverable_id, "version": latest["version"],
-                    "format_ok": acceptance.format_ok,
-                    "content_ok": acceptance.content_ok,
-                    "human_decision": acceptance.human_decision,
-                    "human_by": human_by},
-                   correlation_id=deliverable.work_id)
-        return acceptance
+        probe = Acceptance(format_ok=fmt["format_ok"])
+        probe.verify_content(latest["content"], required_fragments)
+        # Why: 形式・内容が揃わない場合は受入記録自体を作らない（Fail Closed）。
+        probe.human_accept(human_by)
+        self.record_acceptance(
+            deliverable_id, latest["version"], judgment_kind=judgment_kind,
+            human_decision="accepted", human_by=human_by,
+            format_ok=probe.format_ok, content_ok=probe.content_ok,
+            reason=reason, replaces_acceptance_id=replaces_acceptance_id,
+            references_acceptance_id=references_acceptance_id)
+        return self.acceptances[deliverable_id]
 
     # --- 復元 -----------------------------------------------------------
     @classmethod
@@ -765,13 +1001,7 @@ class Coordinator:
         for member in members:
             coord.register_member(Member(member.member_id, member.role,
                                          member.runtime_id, member.model_id))
-        known = {"RequestCreated","CorrectionSent","WorkCreated","WorkStateChanged",
-                 "DeliverableSubmitted","RoundStarted","OpinionSubmitted","RoundCompleted",
-                 "MemberRunCompleted","MemberModelSwapped","MemberHistoryAdded","WorkspaceShared",
-                 "StopRequested","StopConfirmed","WorkApproved","WorkRejected","InstructionChanged",
-                 "DispatchStarted","DispatchUnknown","DispatchResult","DispatchUnknownResolved",
-                 "AcceptanceRecorded","ToolCallDispatched","ToolCallOutcome",
-                 "ContextSnapshotRecorded","DeletionRequested"}
+        known = set(EVENT_CATALOG)
         def req(payload, keys, etype):
             # Why: 復元時の必須項目欠落をKeyErrorでなく整合性異常として拒否（PR-01）。
             missing = [k for k in keys if k not in payload]
@@ -789,6 +1019,18 @@ class Coordinator:
                 raise ValueError(f"unknown event type in restore: {etype}")
             if not isinstance(payload, dict):
                 raise ValueError(f"{etype} payload must be an object")
+            # Why: 封筒検証（時刻・主体・版）。legacy v0は件数を数えて区別し、
+            # 部分封筒・未知将来版は拒否する。時刻逆転は順序権威がseqのため
+            # 拒否せず、clock_regressionsとして可視化する。
+            if validate_event_envelope(payload) == 0:
+                coord.legacy_event_count += 1
+            elif coord.trace and coord.trace[-1]["payload"].get("recorded_at") \
+                    and payload["recorded_at"] < coord.trace[-1]["payload"]["recorded_at"]:
+                coord.clock_regressions.append({
+                    "event_id": event["event_id"],
+                    "previous_recorded_at": coord.trace[-1]["payload"]["recorded_at"],
+                    "recorded_at": payload["recorded_at"]})
+            req(payload, EVENT_CATALOG[etype][1], etype)
             coord._event_seq = max(coord._event_seq, event["seq"])
             if etype == "RequestCreated":
                 req(payload, ("request_id","recipient","body","message_id"), etype)
@@ -948,15 +1190,30 @@ class Coordinator:
                 coord.deletion_requests.append(
                     {k: payload[k] for k in ("target_kind","target_id","by","reason")})
             elif etype == "AcceptanceRecorded":
-                req(payload, ("deliverable_id","version","format_ok","content_ok","human_decision","human_by"), etype)
                 if payload["deliverable_id"] not in coord.deliverables:
                     raise ValueError("acceptance for unknown deliverable")
                 d = coord.deliverables[payload["deliverable_id"]]
                 if payload["version"] not in [v["version"] for v in d.versions]:
                     raise ValueError("acceptance version not found")
+                # Why: 旧形式（種別なし）はinitialとして連鎖へ取り込み、
+                # 新形式は置換連鎖の整合性まで復元時に検証する。
+                record = {
+                    "acceptance_id": payload.get("acceptance_id") or f"legacy-{event['seq']:06d}",
+                    "deliverable_id": payload["deliverable_id"], "version": payload["version"],
+                    "judgment_kind": payload.get("judgment_kind") or "initial",
+                    "human_decision": payload["human_decision"], "human_by": payload["human_by"],
+                    "format_ok": payload["format_ok"], "content_ok": payload["content_ok"],
+                    "reason": payload.get("reason"),
+                    "replaces_acceptance_id": payload.get("replaces_acceptance_id"),
+                    "references_acceptance_id": payload.get("references_acceptance_id"),
+                }
+                cls._validate_acceptance_record(coord.acceptance_records, record)
+                coord.acceptance_records.append(record)
+                coord._acceptance_seq = max(coord._acceptance_seq, len(coord.acceptance_records))
                 coord.acceptances[payload["deliverable_id"]] = Acceptance(
                     format_ok=payload["format_ok"], content_ok=payload["content_ok"],
-                    human_decision=payload["human_decision"], human_by=payload["human_by"])
+                    human_decision=payload["human_decision"], human_by=payload["human_by"],
+                    human_reason=payload.get("reason"))
             coord.trace.append({"event_id": event["event_id"], "event_type": etype,
                                 "work_id": event["work_id"], "payload": payload})
         return coord

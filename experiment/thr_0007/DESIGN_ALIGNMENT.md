@@ -126,3 +126,99 @@ MessageProcessingStarted/Completed（処理開始・完了の明示記録なし�
 ゲート閾値範囲・負のmin_trials/重大見逃し、負担負数、kappa非bool、
 空白系譜の不明扱い、負のサイズ/RAM/切替見積り、予算ちょうどの境界。
 詳細はtest_boundary.py。意味論は提案であり仕様Fixではない。
+
+## 7. 追加整理（封筒・受入連鎖・R1測定・カタログ自動照合・ファズ）
+
+状態: 提案・未合意。第1節の「OccurredAt/RecordedAt・SourceKind/SourceId・
+SchemaVersionは不整合」という判定は、本節の実験モデル反映により
+「実験モデルでは反映済み、製品契約としては未合意」へ更新される。
+旧判定を消さず、更新理由をここに残す。
+
+### 7.1 イベント封筒（OccurredAt/RecordedAt・SourceKind/SourceId・SchemaVersion）
+
+実験モデル反映内容:
+- 全emitイベントに occurred_at / recorded_at（UTC ISO 8601、末尾Z）、
+  source_kind（human/agent/system）、source_id、schema_version=1 を付与。
+- 時刻源は注入可能。naiveな時計は拒否し、原子性により状態も戻る。
+- source推定: by/human_by/resolved_by は human、author/member_id は
+  agent、それ以外は system/coordinator。これは自己申告の記録であり、
+  主体の真正性・なりすまし耐性の証明ではない。
+- 復元検証: 封筒が全く無い旧イベントは legacy v0 として件数を数えて
+  区別する。部分封筒、bool/float/strのschema_version、未知の将来版、
+  不正source_kind、空source_id、naive/offset付き時刻、
+  recorded_at < occurred_at は拒否する（Fail Closed）。
+- 時刻逆転（端末時刻変更）は順序権威がEventSequenceのため拒否せず、
+  clock_regressionsとして可視化する。時刻で順序を決めない。
+
+P0/P1判断材料:
+| 論点 | 選択肢 | トレードオフ |
+|---|---|---|
+| 未知将来版イベント | A 復元拒否（現実験） / B 読み飛ばし＋隔離＋警告 / C 移行関数で変換 | Aは黙殺防止だが前方互換なし。Bは可用性と引き換えに状態欠落の見落としリスク。Cは移行関数の正しさ検証が別途必要 |
+| legacy v0の扱い | 期限付き受理 / 即時拒否 / 一括移行 | 受理は移行容易だが封筒なし履歴が残る。拒否は既存バックアップを切る |
+| 主体の真正性 | 自己申告記録のみ / 端末内署名 / OS認証連携 | 署名は鍵管理未検証と衝突。自己申告では「誰が」の証明にならない |
+| 時刻の信頼 | 端末時刻 / 単調時計併記 / 外部時刻 | スマホ完結・オフライン前提では外部時刻は必須経路にできない |
+| 列化 | payload内封筒（現実験） / DDL列化＋NOT NULL・部分インデックス | 列化は照合性能と制約が強いがRoom/SQLite実ランタイム未検証 |
+
+### 7.2 Acceptance置換連鎖
+
+実験モデル反映内容:
+- judgment_kind を initial（初回確認）/ recheck_replacement（再確認置換）/
+  additional（追加確認）に分離し、acceptance_id、replaces_acceptance_id、
+  references_acceptance_id、reasonを記録する。旧判断は上書き・削除しない。
+- 同一Deliverable+Versionへのinitial二重記録、分岐置換、別Versionへの
+  置換、additionalの置換、置換先・参照先の不在、理由なし再確認/追加確認、
+  形式・内容未検証でのacceptedを拒否する。復元時も同じ検証を通す。
+- 有効判断は置換連鎖の先頭から導出する。additionalは有効判断を変えず、
+  判断の食い違い（additional_conflict）と、参照先が後で置換されたこと
+  （additional_references_superseded）を可視化する。
+- 旧形式AcceptanceRecorded（種別なし）はinitialとして連鎖へ取り込む。
+
+未決: additionalが有効判断と食い違う場合に人間へどう提示するか、
+再確認でVersionが上がった場合の旧受入の扱い、受入者と提出者の
+同一性制限（自己受入禁止の要否）。いずれも実験モデルで固定しない。
+
+### 7.3 R1介入測定ハーネス
+
+- intervention.py: 介入種別（stop/instruction_change/reject/approve）ごとに
+  requested→acknowledged→reflected→confirmed の段階時刻を分離記録する。
+- 未完了・失敗試行は成功統計へ入れず、分母（total/complete/failed/
+  incomplete）を分けて返す。段階順序違反・時刻逆転は拒否する。
+- 集計はack/reflect/confirm遅延のp50/p95/max（最近順位方式と明示）と、
+  予算超過件数。予算値は提案であり、実機応答時間の証明ではない。
+- P0判断材料: 予算値そのもの、測定区間の開始・終了定義（タップ時点か
+  受付記録時点か）、試行数、失敗試行の扱いをGate0で固定する必要がある。
+  ハーネスが動くことと、実機で予算を満たすことは別である。
+
+### 7.4 イベントカタログ自動照合
+
+- coordinator.py の EVENT_CATALOG（26種、分類と必須payloadキー）を
+  コード側の候補正本とし、復元のknown集合とemit入口検証がこれを使う。
+- test_envelope_acceptance.py が本書第3節の表を解析し、コード側カタログと
+  集合一致を検証する。文書だけ・コードだけの追加はテストで落ちる。
+- emitリテラルがカタログ外であることも静的に検出する。
+- 限界: 表の「主なpayload」列の網羅性までは照合していない。必須キーの
+  意味的正しさはレビュー対象のままである。
+
+### 7.5 追加境界・ファズ拡張
+
+- 決定的シードファズ: 状態遷移・停止・Dispatch・Unknown解消・指示変更・
+  成果物提出のランダム列（60試行×40操作）で、自動再試行禁止、Unknown時
+  再開不可、seq連番、カタログ外イベント不在、封筒妥当性、復元等価性
+  （Work状態・Dispatch状態・使用済みActionId・成果物Version数）を検証。
+- 受入連鎖ファズ: ランダムな種別・置換先で分岐が起きないことと、
+  復元後の記録数一致を検証（30試行×12操作）。
+- 境界: 封筒の型すり抜け（bool/float/str版）、部分封筒、将来版、
+  naive/offset時刻、時刻逆転、百分位の定義と範囲、介入段階順序。
+- 限界: ファズは実験モデルの不変条件確認であり、実機・実モデル・
+  判断独立性の証拠ではない。カバレッジ網羅も主張しない。
+
+### 7.6 P0判断材料の追加
+
+上記に加え、次をP0/P1の判断材料として保持する（採否は未決）:
+- 封筒導入により「いつ・誰が」は記録されるが証明はされないことの
+  主張範囲の明示（Trace正本範囲表の時刻・主体行の更新要否）。
+- SchemaVersion移行（マイグレーション）は依然未着手。版上げ時の
+  復元可否、トリガー扱い、Room選定とセットで判断する。
+- R1予算と測定定義、受入連鎖の提示方法、additional衝突時の扱い。
+- 製品AIメンバー数は3者固定にしない（確定）、ゼロ費用不成立時の
+  撤退範囲は未決（その時点で判断）という前提は本節でも維持する。
