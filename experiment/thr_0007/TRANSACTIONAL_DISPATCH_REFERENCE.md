@@ -27,3 +27,5 @@ Limits:
   integration is a separate reviewed change.
 
 Run: python -m unittest discover -s experiment/thr_0007 -p test_transactional_store.py -v
+
+CI scope: the branch workflow runs the full experiment unittest discovery under Python 3.12.
