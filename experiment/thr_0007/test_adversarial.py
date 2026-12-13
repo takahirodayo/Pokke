@@ -7,6 +7,7 @@ These tests intentionally distinguish:
 
 This is test-only experiment code, not production Core or a design decision.
 """
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -98,6 +99,28 @@ class TestR4DurabilityAndPayloadBoundaries(unittest.TestCase):
         store = EventStore()
         with self.assertRaises(ValueError):
             store.append("event-array", "Observed", "w1", ["not", "an", "object"])
+
+    @unittest.expectedFailure
+    def test_insert_or_replace_cannot_bypass_append_only(self):
+        # SQLite REPLACE can delete a conflicting row without firing DELETE
+        # triggers unless recursive_triggers is enabled.
+        store = EventStore()
+        store.append("event-1", "Observed", "w1", {"value": "original"})
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.conn.execute(
+                "INSERT OR REPLACE INTO events(event_id,event_type,work_id,payload) "
+                "VALUES(?,?,?,?)",
+                ("event-1", "Observed", "w1", '{"value":"replaced"}'),
+            )
+        self.assertEqual(store.load()[0]["payload"], {"value": "original"})
+
+    @unittest.expectedFailure
+    def test_reconstruction_rejects_missing_required_state_field_cleanly(self):
+        # A malformed but valid JSON object currently leaks a raw KeyError.
+        store = EventStore()
+        store.append("event-1", "WorkStateChanged", "w1", {})
+        with self.assertRaises(ValueError):
+            store.reconstruct_work_states()
 
 
 class TestStrictJsonGaps(unittest.TestCase):
