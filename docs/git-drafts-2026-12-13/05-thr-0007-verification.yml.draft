@@ -1,0 +1,40 @@
+# 下書き（未反映）: THR-0007検証ブランチ用workflow案
+# 反映にはユーザー明示承認＋たかひろ自身のpushが必要（みゅーちゃんはworkflowをpushできない）。
+# CI成功はそのSHA・ジョブ範囲の成功であり、製品成立・実機成立の証明ではない。
+name: THR-0007 Verification (draft)
+on:
+  push:
+    branches:
+      - experiment/thr-0007-myuchan-feasible-tests
+      - experiment/thr-0007-chappy-verification
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: thr-0007-verification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  thr-0007-python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run THR-0007 experiment tests (local-success claim re-check)
+        run: python -m unittest discover -s experiment/thr_0007 -v
+  # mobile-pwaジョブは対象ブランチにmobile-pwaが存在する場合のみ有効。
+  # ブランチ条件・Nodeバージョン・実行コマンドは反映時に要検討のためコメントアウト。
+  # mobile-pwa-node:
+  #   runs-on: ubuntu-latest
+  #   timeout-minutes: 10
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-node@v4
+  #       with:
+  #         node-version: '22'
+  #     - run: npm test
+  #       working-directory: mobile-pwa
