@@ -740,7 +740,8 @@ class Coordinator:
             "approved_by": approval.approved_by,
             "expires_at_tick": approval.expires_at_tick,
             "instruction_hash": approval.instruction_hash,
-        }, correlation_id=approval.approval_id)
+        }, correlation_id=approval.approval_id,
+           source_kind="human", source_id=approval.approved_by)
 
     @_atomic
     def reject_work(self, work_id: str, by: str, reason: str) -> None:
