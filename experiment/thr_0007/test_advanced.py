@@ -97,7 +97,7 @@ class ToolDispatchTest(unittest.TestCase):
     def test_tool_success_under_dispatch(self):
         coord, _, _ = make_coord()
         gate = make_gate()
-        gate.approve("ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        coord.grant_tool_approval("w1", gate, "ap1", "send_mail", {"to": "x"}, "takahiro", 10)
         rec = coord.dispatch_tool_call("w1", "act-1", "send_mail", {"to": "x"},
                                        gate, lambda a: {"sent": True}, "ap1")
         self.assertEqual(rec["outcome"], "succeeded")
@@ -115,7 +115,7 @@ class ToolDispatchTest(unittest.TestCase):
     def test_deterministic_reject_is_failed(self):
         coord, _, _ = make_coord()
         gate = make_gate()
-        gate.approve("ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        coord.grant_tool_approval("w1", gate, "ap1", "send_mail", {"to": "x"}, "takahiro", 10)
         def reject(args):
             raise DeterministicReject("recipient invalid")
         rec = coord.dispatch_tool_call("w1", "act-1", "send_mail", {"to": "x"},
@@ -125,7 +125,7 @@ class ToolDispatchTest(unittest.TestCase):
     def test_ambiguous_is_side_effect_unknown_no_retry(self):
         coord, _, _ = make_coord()
         gate = make_gate()
-        gate.approve("ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        coord.grant_tool_approval("w1", gate, "ap1", "send_mail", {"to": "x"}, "takahiro", 10)
         def ambiguous(args):
             raise AmbiguousOutcome("connection lost after send?")
         rec = coord.dispatch_tool_call("w1", "act-1", "send_mail", {"to": "x"},
@@ -141,7 +141,7 @@ class ToolDispatchTest(unittest.TestCase):
         coord.begin_dispatch("w1", "act-1")
         coord.mark_dispatch_result("w1", True)
         coord.create_work("w2", "designer", "別作業")
-        gate.approve("ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        coord.grant_tool_approval("w1", gate, "ap1", "send_mail", {"to": "x"}, "takahiro", 10)
         with self.assertRaises(ValueError):
             coord.dispatch_tool_call("w2", "act-1", "send_mail", {"to": "x"},
                                      gate, lambda a: {}, "ap1")
@@ -150,7 +150,7 @@ class ToolDispatchTest(unittest.TestCase):
     def test_tool_calls_survive_reconstruct(self):
         coord, store, members = make_coord()
         gate = make_gate()
-        gate.approve("ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        coord.grant_tool_approval("w1", gate, "ap1", "send_mail", {"to": "x"}, "takahiro", 10)
         coord.dispatch_tool_call("w1", "act-1", "send_mail", {"to": "x"},
                                  gate, lambda a: {"sent": True}, "ap1")
         rebuilt = Coordinator.reconstruct(store, members)
@@ -161,7 +161,7 @@ class ToolDispatchTest(unittest.TestCase):
     def test_unclassified_executor_exception_is_unknown(self):
         coord, _, _ = make_coord()
         gate = make_gate()
-        gate.approve("ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        coord.grant_tool_approval("w1", gate, "ap1", "send_mail", {"to": "x"}, "takahiro", 10)
         def unexpected(args):
             raise RuntimeError("executor transport failed")
         rec = coord.dispatch_tool_call("w1", "act-1", "send_mail", {"to": "x"},
@@ -174,7 +174,7 @@ class ToolDispatchTest(unittest.TestCase):
     def test_tool_outcome_emit_failure_does_not_roll_back_dispatch_result(self):
         coord, _, _ = make_coord()
         gate = make_gate()
-        gate.approve("ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        coord.grant_tool_approval("w1", gate, "ap1", "send_mail", {"to": "x"}, "takahiro", 10)
         original_emit = coord._emit
         def fail_outcome(event_type, *args, **kwargs):
             if event_type == "ToolCallOutcome":
@@ -184,14 +184,16 @@ class ToolDispatchTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             coord.dispatch_tool_call("w1", "act-1", "send_mail", {"to": "x"},
                                      gate, lambda a: {"sent": True}, "ap1")
-        self.assertEqual(coord.works["w1"].dispatch_state, DispatchState.SUCCEEDED)
+        self.assertEqual(coord.works["w1"].dispatch_state, DispatchState.DISPATCH_STARTED)
         self.assertEqual(coord.works["w1"].action_id, "act-1")
-        self.assertEqual(coord.tool_calls[0]["outcome"], "succeeded")
+        self.assertTrue(coord._halted)
+        rebuilt = Coordinator.reconstruct(coord.store, list(coord.members.values()))
+        self.assertEqual(rebuilt.recover_inflight_dispatches("takahiro"), ["w1"])
 
     def test_tool_dispatched_record_failure_prevents_executor_and_keeps_started(self):
         coord, _, _ = make_coord()
         gate = make_gate()
-        gate.approve("ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        coord.grant_tool_approval("w1", gate, "ap1", "send_mail", {"to": "x"}, "takahiro", 10)
         calls = []
         original_emit = coord._emit
         def fail_dispatched(event_type, *args, **kwargs):
@@ -203,9 +205,9 @@ class ToolDispatchTest(unittest.TestCase):
             coord.dispatch_tool_call("w1", "act-1", "send_mail", {"to": "x"},
                                      gate, lambda a: calls.append(a), "ap1")
         self.assertEqual(calls, [])
-        self.assertEqual(coord.works["w1"].dispatch_state, DispatchState.DISPATCH_STARTED)
-        self.assertEqual(coord.recover_inflight_dispatches("takahiro"), ["w1"])
-        self.assertEqual(coord.works["w1"].dispatch_state, DispatchState.UNKNOWN)
+        self.assertEqual(coord.works["w1"].dispatch_state, DispatchState.NOT_DISPATCHED)
+        self.assertNotIn("act-1", coord.used_action_ids)
+        self.assertFalse(gate.approvals["ap1"].consumed)
 
 
 class CrashRecoveryTest(unittest.TestCase):
