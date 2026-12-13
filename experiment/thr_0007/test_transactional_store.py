@@ -101,4 +101,35 @@ class TransactionalStoreTests(unittest.TestCase):
         first=self.store.append_command("cmd-stable",events,0);again=self.store.append_command("cmd-stable",events,0)
         self.assertEqual(first["event_ids"],again["event_ids"]);self.assertEqual(first["event_ids"],["cmd-stable:0001","cmd-stable:0002"])
 
+
+    def test_same_dispatch_command_replay_never_calls_executor_twice(self):
+        args,_,ih=self.create_approved_action();co=DispatchCoordinator(self.store);calls=[]
+        first=co.dispatch("a1","send_message",args,ih,"p1",lambda _:calls.append("first") or "ok",
+                          "dispatch-same",self.store.latest_sequence(),now=iso(self.now))
+        replay=co.dispatch("a1","send_message",args,ih,"p1",lambda _:calls.append("duplicate"),
+                           "dispatch-same",self.store.latest_sequence(),now=iso(self.now))
+        self.assertEqual(first["outcome"],"succeeded")
+        self.assertTrue(replay["replayed"]);self.assertFalse(replay["executor_called"])
+        self.assertEqual(calls,["first"])
+
+    def test_dispatch_commit_ack_loss_is_reconciled_before_single_executor_call(self):
+        args,_,ih=self.create_approved_action();co=DispatchCoordinator(self.store);calls=[]
+        self.store.after_commit_hook=lambda:(_ for _ in ()).throw(OSError("lost commit acknowledgement"))
+        result=co.dispatch("a1","send_message",args,ih,"p1",lambda _:calls.append("called") or "ok",
+                           "dispatch-ack",self.store.latest_sequence(),now=iso(self.now))
+        self.assertEqual(result["outcome"],"succeeded")
+        self.assertEqual(calls,["called"])
+        self.assertEqual(self.store.dispatch_state("a1"),"succeeded")
+
+    def test_stale_writer_is_rejected_before_external_executor(self):
+        args,_,ih=self.create_approved_action();calls=[]
+        stale=self.store.latest_sequence()
+        self.store.append_command("intervening-command",[{"event_type":"Other","payload":{}}],stale)
+        with self.assertRaises(StaleWriter):
+            DispatchCoordinator(self.store).dispatch(
+                "a1","send_message",args,ih,"p1",lambda _:calls.append("called"),
+                "dispatch-stale",stale,now=iso(self.now))
+        self.assertEqual(calls,[])
+        self.assertEqual(self.store.dispatch_state("a1"),"not_dispatched")
+
 if __name__=="__main__":unittest.main()
