@@ -69,9 +69,43 @@ export function projectEvents(events) {
   return state;
 }
 
+// ID生成は通常 crypto.randomUUID() を使うが、LAN内HTTPのような
+// 非セキュアコンテキストでは randomUUID が存在せず、初期データ登録
+// （seedStore）で例外となり画面が「準備しています…」のまま止まる。
+// そのため、利用できない環境でも同じUUID形式の文字列を返せる
+// フォールバックを用意し、既存イベントのID形式との互換性を保つ。
+let fallbackCounter = 0;
+
+export function createId(cryptoLike = globalThis.crypto) {
+  if (typeof cryptoLike?.randomUUID === "function") {
+    return cryptoLike.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof cryptoLike?.getRandomValues === "function") {
+    cryptoLike.getRandomValues(bytes);
+  } else {
+    // getRandomValues も使えない環境向けの最終手段。
+    // 時刻と単調増加カウンタを混ぜ、同一セッション内での重複を避ける。
+    fallbackCounter = (fallbackCounter + 1) >>> 0;
+    const seed = Date.now() ^ (fallbackCounter * 0x9e3779b9);
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256) ^ ((seed >>> ((i % 4) * 8)) & 0xff);
+    }
+    bytes[12] = (fallbackCounter >>> 24) & 0xff;
+    bytes[13] = (fallbackCounter >>> 16) & 0xff;
+    bytes[14] = (fallbackCounter >>> 8) & 0xff;
+    bytes[15] = fallbackCounter & 0xff;
+  }
+  // UUID version 4 / variant ビットを設定し、randomUUID と同じ形式にする。
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map(b => b.toString(16).padStart(2, "0")).join("");
+  return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+}
+
 export function createStore(storage, options = {}) {
   const now = options.now ?? (() => new Date().toISOString());
-  const idFactory = options.idFactory ?? (() => globalThis.crypto.randomUUID());
+  const idFactory = options.idFactory ?? (() => createId());
 
   function readEvents() {
     const raw = storage.getItem(STORAGE_KEY);

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createStore, projectEvents, STORAGE_KEY } from "../store.js";
+import { createId, createStore, projectEvents, seedStore, STORAGE_KEY } from "../store.js";
 
 function makeStore() {
   const values = new Map();
@@ -81,4 +81,58 @@ test("イベント投影は入力配列を変更しない", () => {
   const original = JSON.stringify(events);
   projectEvents(events);
   assert.equal(JSON.stringify(events), original);
+});
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+test("randomUUID が無い環境（LAN内HTTP等）でもUUID形式のIDを生成する", () => {
+  // 非セキュアコンテキストでは crypto はあっても randomUUID が無い。
+  const insecureCrypto = {
+    getRandomValues: array => { for (let i = 0; i < array.length; i++) array[i] = (i * 37 + 11) % 256; return array; }
+  };
+  assert.match(createId(insecureCrypto), UUID_PATTERN);
+});
+
+test("crypto 自体が使えない環境でもIDが重複しない", () => {
+  const ids = new Set(Array.from({ length: 1000 }, () => createId(undefined)));
+  assert.equal(ids.size, 1000);
+  for (const id of ids) assert.match(id, UUID_PATTERN);
+});
+
+test("randomUUID が無い環境でも初期データ登録が完了する", () => {
+  const original = globalThis.crypto;
+  Object.defineProperty(globalThis, "crypto", {
+    value: { getRandomValues: array => { for (let i = 0; i < array.length; i++) array[i] = Math.floor(Math.random() * 256); return array; } },
+    configurable: true
+  });
+  try {
+    const values = new Map();
+    const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) };
+    const store = createStore(storage);
+    seedStore(store);
+    const events = store.readEvents();
+    assert.ok(events.length > 0);
+    const ids = events.map(e => e.eventId);
+    assert.equal(new Set(ids).size, ids.length);
+    for (const id of ids) assert.match(id, UUID_PATTERN);
+    assert.ok(store.getState().threads.length > 0);
+  } finally {
+    Object.defineProperty(globalThis, "crypto", { value: original, configurable: true });
+  }
+});
+
+test("既存イベントは変更せず、新規IDも既存IDと重複しない", () => {
+  const { store, storage } = makeStore();
+  const existing = [{
+    eventId: "11111111-1111-4111-8111-111111111111", sequence: 1, type: "THREAD_CREATED",
+    occurredAt: "2026-12-13T00:00:00.000Z",
+    payload: { threadId: "22222222-2222-4222-8222-222222222222", title: "既存", topic: "" }
+  }];
+  storage.setItem(STORAGE_KEY, JSON.stringify(existing));
+  const created = store.createThread("新規");
+  const events = store.readEvents();
+  assert.deepEqual(events[0], existing[0]);
+  assert.notEqual(created.eventId, existing[0].eventId);
+  assert.notEqual(created.payload.threadId, existing[0].payload.threadId);
+  assert.equal(store.getState().threads.length, 2);
 });
