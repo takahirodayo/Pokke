@@ -122,3 +122,50 @@ CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）�
 実RAM・時間、発熱・電池・背景制約、意味的漏えい検出、署名付き
 バックアップの鍵管理・真正性。CIは未確認（workflowはmain pushのみで
 本ブランチはCI対象外）。
+
+## 限界まで追加（2026-12-13）
+
+たかひろ指示「もっと進めよっか、みゅーちゃんの限界まで」により、
+実機・実モデル・追加費用なしで検証可能な契約を可能な限り追加した。
+実験モデルの提案であり、仕様Fix・技術選定Fix・製品実装GOではない。
+
+追加モジュール:
+- policy.py: Policy/Approval分離、デフォルト拒否、副作用は承認必須を
+  強制、承認の引数ハッシュ束縛・一回限り・期限、推論の不明と
+  副作用の不明（UnknownKind）の分離、決定的拒否と曖昧失敗の区別
+- runtime_port.py: 成功／確定失敗／不明の3値、タイムアウトは不明、
+  キャンセル要求・確認・不明の分離とキャンセル後Session破棄、
+  closeとメモリ解放確認の分離、切替時ピークRAM保守的見積り
+- measurement.py: Wilson信頼区間、合格／不合格／判定不能の3判定
+  （点推定80%でも小標本は判定不能）、重大見逃しハード条件、
+  必要試行数見積り、評価者負担総量、Cohen's kappa
+- registry.py: 系譜・蒸留教師による相関疑い、系譜不明は未証明、
+  重みライセンス不明では配布可と主張しない、ストレージ予算、
+  端末RAMと主張範囲の結び付け
+
+Coordinator拡張:
+- dispatch_tool_call: Policy/Approval→Action→Dispatch管理経路。
+  承認なし・引数差し替え・未登録はDispatch前に停止し実行しない。
+  決定的拒否=failed、曖昧失敗=副作用Unknown＋自動再試行禁止。
+  ActionId重複時は承認を消費しない
+- recover_inflight_dispatches: Dispatch開始Commit後・確認前クラッシュを
+  再起動時にUnknownへ移し人間照合キューへ。冪等。unknown_queueで可視化
+- record_context_snapshot / verify_snapshot: 本文永続化時のみ再現可能と
+  明示し、ハッシュのみは照合不能として返す
+- request_deletion / export_redacted_manifest: append-onlyと削除要求の
+  衝突を明示し、削除要求をイベント化、エクスポート本文だけ伏せる
+  （完全削除の証明ではない）
+- export_signed_manifest / import_signed_manifest: HMAC署名で
+  ハッシュ再計算型改ざんも検出。鍵管理自体は未検証
+- EventStore並行append直列化（4スレッド×50件で連番一意性確認）
+- 決定的シードファズ（200試行×30操作）でUnknown自動再試行禁止と
+  再開不可保持が崩れないことを確認
+- test_scenario.py: 依頼→設計→独立見解→人間介入→ツールUnknown照合→
+  改訂→検証・受入→署名バックアップ→復元の一続きシナリオ
+
+テスト: 合計129件成功（ローカル。既存81＋advanced44＋scenario4）。
+
+未証明のまま: 実機、実モデル品質・日本語品質、判断独立性そのもの、
+ロード/切替/解放の実RAM・時間、発熱・電池・背景制約、意味的漏えい
+検出、低スペック成立性、追加費用ゼロ継続運用、署名鍵管理、完全削除。
+CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）。

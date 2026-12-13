@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
 from dataclasses import dataclass, field
 
+from policy import AmbiguousOutcome, DeterministicReject, PolicyGate, UnknownKind
 from core import (
     Acceptance,
     DispatchState,
@@ -46,6 +48,7 @@ def _atomic(fn):
             self.members, self.contexts, self.shared_workspace, self.requests,
             self.works, self.deliverables, self.rounds, self.acceptances,
             self.messages, self.trace, self.used_action_ids,
+            self.snapshots, self.deletion_requests, self.tool_calls,
             self._event_seq, self._process_seq))
         try:
             return fn(self, *args, **kwargs)
@@ -53,6 +56,7 @@ def _atomic(fn):
             (self.members, self.contexts, self.shared_workspace, self.requests,
              self.works, self.deliverables, self.rounds, self.acceptances,
              self.messages, self.trace, self.used_action_ids,
+             self.snapshots, self.deletion_requests, self.tool_calls,
              self._event_seq, self._process_seq) = snapshot
             raise
     return wrapper
@@ -192,6 +196,9 @@ class Coordinator:
         self._event_seq = 0
         self._process_seq = 0
         self.used_action_ids: set[str] = set()
+        self.snapshots: dict[str, dict] = {}
+        self.deletion_requests: list[dict] = []
+        self.tool_calls: list[dict] = []
 
     # --- イベント記録 -------------------------------------------------
     def _emit(self, event_type: str, work_id: str | None, payload: dict,
@@ -496,6 +503,166 @@ class Coordinator:
                    {"action_id": action_id, "outcome": outcome, "evidence": evidence, "resolved_by": resolved_by},
                    correlation_id=work_id)
 
+    # --- ツール呼び出し・クラッシュ復旧・スナップショット・削除 ---------
+    @_atomic
+    def dispatch_tool_call(self, work_id: str, action_id: str, tool: str,
+                           args: dict, gate: PolicyGate, executor,
+                           approval_id: str | None = None) -> dict:
+        """Why: ツール呼び出しをPolicy/Approval→Action→Dispatchの管理経路に
+        置く。承認なし・引数差し替え・未登録ツールはDispatch前に止め、
+        決定的拒否はfailed、曖昧な失敗は副作用Unknownとして人間照合に回す。
+        推論の不明と副作用の不明を混同しないための分離（提案）。"""
+        # Why: ActionId重複で失敗する呼び出しに承認を消費させない。
+        if action_id in self.used_action_ids:
+            raise ValueError("action_id already used")
+        if work_id not in self.works:
+            raise ValueError("unknown work")
+        authorization = gate.authorize(tool, args, approval_id)
+        self.begin_dispatch(work_id, action_id)
+        record = {"work_id": work_id, "action_id": action_id, "tool": tool,
+                  "args_hash": authorization["args_hash"],
+                  "side_effect": authorization["side_effect"],
+                  "approval_id": authorization["approval_id"]}
+        self._emit("ToolCallDispatched", work_id, dict(record), correlation_id=work_id)
+        try:
+            output = executor(args)
+        except DeterministicReject as exc:
+            self.mark_dispatch_result(work_id, succeeded=False)
+            record.update({"outcome": "failed", "detail": str(exc)})
+        except AmbiguousOutcome as exc:
+            self.mark_dispatch_unknown(work_id)
+            record.update({"outcome": "unknown",
+                           "unknown_kind": UnknownKind.SIDE_EFFECT.value,
+                           "detail": str(exc), "auto_retry_allowed": False})
+        else:
+            self.mark_dispatch_result(work_id, succeeded=True)
+            record.update({"outcome": "succeeded", "output": output})
+        self.tool_calls.append(dict(record))
+        self._emit("ToolCallOutcome", work_id, dict(record), correlation_id=work_id)
+        return record
+
+    @_atomic
+    def recover_inflight_dispatches(self, recovered_by: str) -> list[str]:
+        """Why: Dispatch開始Commit後・外部実行確認前にクラッシュした場合、
+        再起動時にdispatch_startedのまま残る。実行されたか分からないため
+        Unknownへ移し人間照合キューに入れる。自動再試行はしない。
+        冪等: 二回目の呼び出しでは新規に移すものが無い（提案）。"""
+        if not recovered_by.strip():
+            raise ValueError("recoverer required")
+        recovered = []
+        for work_id, work in list(self.works.items()):
+            if work.dispatch_state is DispatchState.DISPATCH_STARTED:
+                action_id = work.action_id
+                work.mark_dispatch_unknown()
+                self._emit("DispatchUnknown", work_id,
+                           {"action_id": action_id, "reason": "crash_recovery",
+                            "recovered_by": recovered_by,
+                            "unknown_kind": UnknownKind.SIDE_EFFECT.value},
+                           correlation_id=work_id)
+                recovered.append(work_id)
+        return recovered
+
+    def unknown_queue(self) -> list[dict]:
+        """Why: Unknownを通常状態に埋もれさせず、人間照合待ちとして
+        一覧できるようにする（Unknown可視化の後付け禁止）。"""
+        return [{"work_id": w.work_id, "action_id": w.action_id,
+                 "assignee": w.assignee}
+                for w in self.works.values()
+                if w.dispatch_state is DispatchState.UNKNOWN]
+
+    @_atomic
+    def record_context_snapshot(self, snapshot_id: str, member_id: str,
+                                persist_body: bool) -> dict:
+        """Why: Context本文を永続化しない場合、ハッシュだけでは入力内容を
+        事後検証できない。再現可能かどうかを明示して記録し、検証できない
+        ものを検証済みと主張しない（提案）。"""
+        if snapshot_id in self.snapshots:
+            raise ValueError("duplicate snapshot_id")
+        snapshot = self.contexts[member_id].build_snapshot(self.shared_workspace)
+        record = {"snapshot_id": snapshot_id, "member_id": member_id,
+                  "snapshot_sha256": _hash_obj(snapshot),
+                  "body_persisted": persist_body,
+                  "reproducible": persist_body,
+                  "body": snapshot if persist_body else None}
+        self.snapshots[snapshot_id] = record
+        self._emit("ContextSnapshotRecorded", None, dict(record),
+                   correlation_id=snapshot_id)
+        return record
+
+    def verify_snapshot(self, snapshot_id: str) -> dict:
+        """Why: 本文永続化済みスナップショットだけ内容照合でき、未永続化は
+        照合不能として返す。検出ゼロ＝漏えいゼロとは主張しない。"""
+        record = self.snapshots[snapshot_id]
+        if not record["body_persisted"]:
+            return {"verifiable": False, "reason": "body not persisted; hash only"}
+        return {"verifiable": True,
+                "hash_matches": _hash_obj(record["body"]) == record["snapshot_sha256"]}
+
+    @_atomic
+    def request_deletion(self, target_kind: str, target_id: str,
+                         by: str, reason: str) -> dict:
+        """Why: append-onlyと削除要求は衝突する。履歴を黙って書き換えず、
+        削除要求自体をイベントとして残し、エクスポート時に本文を伏せる
+        方式を実験モデルとして検証する。完全削除の証明ではない（提案）。"""
+        if target_kind not in ("deliverable", "history", "message"):
+            raise ValueError("unknown deletion target kind")
+        if not by.strip() or not reason.strip():
+            raise ValueError("requester and reason required")
+        record = {"target_kind": target_kind, "target_id": target_id,
+                  "by": by, "reason": reason}
+        self.deletion_requests.append(record)
+        self._emit("DeletionRequested", None, dict(record), correlation_id=target_id)
+        return record
+
+    def export_redacted_manifest(self) -> dict:
+        """Why: 削除対象の本文を伏せたマニフェストを出し、ハッシュだけ残す。
+        元Storeはappend-onlyのまま変更しない。"""
+        tombstoned = {d["target_id"] for d in self.deletion_requests}
+        manifest = self.export_manifest()
+        for entry in manifest["entries"]:
+            payload = entry["payload"]
+            target = payload.get("deliverable_id") or payload.get("message_id")
+            if target in tombstoned and "content" in payload:
+                payload["content"] = None
+                payload["redacted"] = True
+            if payload.get("member_id") in tombstoned and "text" in payload:
+                payload["text"] = None
+                payload["redacted"] = True
+            entry["sha256"] = _hash_obj([entry["seq"], entry["event_id"],
+                                          entry["event_type"], entry["work_id"], payload])
+        manifest["manifest_sha256"] = _hash_obj(manifest["entries"])
+        manifest["redacted_targets"] = sorted(tombstoned)
+        return manifest
+
+    def export_signed_manifest(self, key: bytes) -> dict:
+        """Why: 鍵なしハッシュは再計算型改ざんを検出できない。HMAC署名で
+        改ざん検出範囲を広げる実験。鍵管理自体は未検証で含めない。"""
+        if not key:
+            raise ValueError("signing key required")
+        manifest = self.export_manifest()
+        mac = hmac.new(key, manifest["manifest_sha256"].encode(), hashlib.sha256)
+        manifest["signature_hmac_sha256"] = mac.hexdigest()
+        return manifest
+
+    @classmethod
+    def import_signed_manifest(cls, manifest: dict, members: list[Member],
+                               key: bytes) -> "Coordinator":
+        """Why: 署名検証を通らないマニフェストは取り込まない。鍵が違う・
+        署名欠落・本文改ざん（ハッシュ再計算含む）を拒否する。"""
+        signature = manifest.get("signature_hmac_sha256") if isinstance(manifest, dict) else None
+        if not signature:
+            raise ValueError("signed manifest requires signature")
+        unsigned = {k: v for k, v in manifest.items() if k != "signature_hmac_sha256"}
+        # Why: 本文改ざん後にmanifest_sha256だけ再計算されても、署名は
+        # 元の値に束縛されているため不一致になる。まず内部整合も検証する。
+        entries = unsigned.get("entries")
+        if not isinstance(entries, list) or unsigned.get("manifest_sha256") != _hash_obj(entries):
+            raise ValueError("manifest hash mismatch")
+        expect = hmac.new(key, unsigned["manifest_sha256"].encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expect, signature):
+            raise ValueError("manifest signature mismatch")
+        return cls.import_manifest(unsigned, members)
+
     def export_manifest(self) -> dict:
         """Why: バックアップは件数・連番・内容ハッシュ付きマニフェストとし、
         改ざん・欠落を復元前に検出する。署名鍵管理は未検証で含めない。"""
@@ -583,7 +750,8 @@ class Coordinator:
                  "MemberRunCompleted","MemberModelSwapped","MemberHistoryAdded","WorkspaceShared",
                  "StopRequested","StopConfirmed","WorkApproved","WorkRejected","InstructionChanged",
                  "DispatchStarted","DispatchUnknown","DispatchResult","DispatchUnknownResolved",
-                 "AcceptanceRecorded"}
+                 "AcceptanceRecorded","ToolCallDispatched","ToolCallOutcome",
+                 "ContextSnapshotRecorded","DeletionRequested"}
         def req(payload, keys, etype):
             # Why: 復元時の必須項目欠落をKeyErrorでなく整合性異常として拒否（PR-01）。
             missing = [k for k in keys if k not in payload]
@@ -741,6 +909,24 @@ class Coordinator:
                 if w.action_id != payload["action_id"]:
                     raise ValueError("unknown resolution action_id mismatch")
                 w.resolve_unknown(payload["outcome"], payload["evidence"], payload["resolved_by"])
+            elif etype == "ToolCallDispatched":
+                req(payload, ("work_id","action_id","tool","args_hash"), etype)
+                work_of(event)
+            elif etype == "ToolCallOutcome":
+                req(payload, ("work_id","action_id","tool","outcome"), etype)
+                coord.tool_calls.append({k: payload[k] for k in payload
+                                         if k not in ("correlation_id","causation_event_id")})
+            elif etype == "ContextSnapshotRecorded":
+                req(payload, ("snapshot_id","member_id","snapshot_sha256","body_persisted"), etype)
+                if payload["snapshot_id"] in coord.snapshots:
+                    raise ValueError("duplicate snapshot in events")
+                coord.snapshots[payload["snapshot_id"]] = {
+                    k: payload.get(k) for k in ("snapshot_id","member_id","snapshot_sha256",
+                                                 "body_persisted","reproducible","body")}
+            elif etype == "DeletionRequested":
+                req(payload, ("target_kind","target_id","by","reason"), etype)
+                coord.deletion_requests.append(
+                    {k: payload[k] for k in ("target_kind","target_id","by","reason")})
             elif etype == "AcceptanceRecorded":
                 req(payload, ("deliverable_id","version","format_ok","content_ok","human_decision","human_by"), etype)
                 if payload["deliverable_id"] not in coord.deliverables:

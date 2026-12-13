@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
 import unicodedata
 import uuid
 from dataclasses import dataclass, field
@@ -210,7 +211,10 @@ class EventStore:
     """
 
     def __init__(self, path: str = ":memory:"):
-        self.conn = sqlite3.connect(path)
+        # Why: 複数メンバー並行実行でもappendが競合して連番・一意性が
+        # 壊れないよう、接続共有とロックで直列化する実験モデル。
+        self._lock = threading.Lock()
+        self.conn = sqlite3.connect(path, check_same_thread=False)
         # Why: INSERT OR REPLACE がDELETEトリガーを迂回する穴を塞ぐ。
         self.conn.execute("PRAGMA recursive_triggers = ON")
         self.conn.execute(
@@ -242,12 +246,13 @@ class EventStore:
                 raise ValueError("WorkStateChanged payload.to must be a valid WorkState")
             if not work_id:
                 raise ValueError("WorkStateChanged requires work_id")
-        cur = self.conn.execute(
-            "INSERT INTO events(event_id,event_type,work_id,payload) VALUES(?,?,?,?)",
-            (event_id, event_type, work_id, json.dumps(payload, ensure_ascii=False, sort_keys=True)),
-        )
-        self.conn.commit()
-        return int(cur.lastrowid)
+        with self._lock:
+            cur = self.conn.execute(
+                "INSERT INTO events(event_id,event_type,work_id,payload) VALUES(?,?,?,?)",
+                (event_id, event_type, work_id, json.dumps(payload, ensure_ascii=False, sort_keys=True)),
+            )
+            self.conn.commit()
+            return int(cur.lastrowid)
 
     def load(self) -> list[dict]:
         rows = self.conn.execute(
