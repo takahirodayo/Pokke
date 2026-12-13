@@ -844,7 +844,7 @@ class Coordinator:
                 "reason": record.get("detail", "executor outcome unknown"),
             }, correlation_id=action_id)
         else:
-            work.mark_dispatch_result(work_id=work_id, succeeded=record["outcome"] == "succeeded")
+            work.mark_dispatch_result(succeeded=record["outcome"] == "succeeded")
             self._emit("DispatchResult", work_id, {
                 "action_id": action_id,
                 "succeeded": record["outcome"] == "succeeded",
@@ -1390,6 +1390,22 @@ class Coordinator:
                 version = w.change_instruction(payload["instruction"], payload["by"])
                 if version != payload["instruction_version"]:
                     raise ValueError("instruction version mismatch in events")
+            elif etype == "ActionRequested":
+                req(payload, ("action_id", "tool", "args_hash", "instruction_version", "instruction_hash"), etype)
+                w = work_of(event)
+                expected_hash = _hash_obj({"instruction": w.instruction,
+                                           "instruction_version": w.instruction_version})
+                if (payload["instruction_version"] != w.instruction_version or
+                        payload["instruction_hash"] != expected_hash):
+                    raise ValueError("ActionRequested instruction binding mismatch")
+            elif etype == "ApprovalGranted":
+                req(payload, ("approval_id", "tool", "args_hash", "approved_by",
+                              "expires_at_tick", "instruction_hash"), etype)
+                if type(payload["expires_at_tick"]) is not int:
+                    raise ValueError("ApprovalGranted expires_at_tick must be int")
+            elif etype == "ApprovalConsumed":
+                req(payload, ("approval_id", "action_id", "tool", "args_hash",
+                              "instruction_hash"), etype)
             elif etype == "DispatchStarted":
                 req(payload, ("action_id",), etype)
                 if payload["action_id"] in coord.used_action_ids:
