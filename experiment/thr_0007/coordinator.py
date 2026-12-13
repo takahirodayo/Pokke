@@ -715,7 +715,6 @@ class Coordinator:
                    correlation_id=work_id)
 
     # --- ツール呼び出し・クラッシュ復旧・スナップショット・削除 ---------
-    @_atomic
     def dispatch_tool_call(self, work_id: str, action_id: str, tool: str,
                            args: dict, gate: PolicyGate, executor,
                            approval_id: str | None = None) -> dict:
@@ -745,6 +744,14 @@ class Coordinator:
             record.update({"outcome": "unknown",
                            "unknown_kind": UnknownKind.SIDE_EFFECT.value,
                            "detail": str(exc), "auto_retry_allowed": False})
+        except Exception as exc:
+            # Unclassified Executor exceptions do not prove non-execution.
+            # Keep the durable DispatchStarted and conservatively resolve to Unknown.
+            self.mark_dispatch_unknown(work_id)
+            record.update({"outcome": "unknown",
+                           "unknown_kind": UnknownKind.SIDE_EFFECT.value,
+                           "detail": f"{type(exc).__name__}: {exc}",
+                           "auto_retry_allowed": False})
         else:
             self.mark_dispatch_result(work_id, succeeded=True)
             record.update({"outcome": "succeeded", "output": output})
