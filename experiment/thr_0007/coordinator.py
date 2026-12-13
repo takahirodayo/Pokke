@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field
 
 from policy import AmbiguousOutcome, DeterministicReject, PolicyGate, UnknownKind
+from governance import classify_restore_anomaly, validate_message_exception
 from core import (
     Acceptance,
     DispatchState,
@@ -70,6 +71,8 @@ EVENT_CATALOG: dict[str, tuple[str, tuple[str, ...]]] = {
     "ContextSnapshotRecorded": ("Observational", ("snapshot_id", "member_id", "snapshot_sha256", "body_persisted")),
     "DeletionRequested": ("Canonical", ("target_kind", "target_id", "by", "reason")),
     "AcceptanceRecorded": ("Canonical", ("deliverable_id", "version", "format_ok", "content_ok", "human_decision", "human_by")),
+    "SystemNoticeRecorded": ("Observational", ("message_id", "body", "reason")),
+    "BroadcastInstructionRecorded": ("Canonical", ("broadcast_id", "message_id", "recipient", "body", "reason")),
 }
 EVENT_SCHEMA_VERSION = 1
 SUPPORTED_SCHEMA_VERSIONS = {1}
@@ -385,13 +388,22 @@ class Coordinator:
                    correlation_id=key)
 
     # --- 依頼・メッセージ ---------------------------------------------
+    def _check_single_recipient(self, recipient: object) -> str:
+        """Why: 1通1宛先。複数宛先を1通に詰める経路を作らず、一斉指示は
+        broadcast例外として宛先ごとに分解する（governance.py、提案）。"""
+        if not isinstance(recipient, str):
+            raise ValueError("recipient must be a single member (1通1宛先); "
+                             "use broadcast_instruction exception for multiple")
+        if recipient not in self.members:
+            raise ValueError("unknown recipient")
+        return recipient
+
     @_atomic
     def create_request(self, request_id: str, message_id: str, recipient: str,
                        body: str) -> dict:
         """Why: 1通1宛先とMessageId冪等性。同一MessageIdの再送は
         二重依頼にせず、内容が違う再送は取り違えとして拒否する。"""
-        if recipient not in self.members:
-            raise ValueError("unknown recipient")
+        self._check_single_recipient(recipient)
         if not request_id.strip() or not message_id.strip() or not body.strip():
             raise ValueError("request_id/message_id/body required")
         # Why: 同一request_idの別Messageによる上書きは履歴の取り違えになる。
@@ -415,12 +427,14 @@ class Coordinator:
                         recipient: str, body: str) -> dict:
         """Why: 訂正は元Messageを参照する新規Message。受信だけで作業を
         自動中断・無効化しない（訂正確認と作業状態は独立軸）。"""
-        if recipient not in self.members:
-            raise ValueError("unknown recipient")
+        self._check_single_recipient(recipient)
         if not message_id.strip() or not body.strip():
             raise ValueError("message_id/body required")
         if original_message_id not in self.messages:
             raise ValueError("original message not found")
+        # Why: システム通知は人間表示専用で、依頼の訂正対象にしない。
+        if self.messages[original_message_id].get("kind") == "system_notice":
+            raise ValueError("system notice cannot be correction target")
         if message_id in self.messages:
             raise ValueError("duplicate message_id")
         msg = {"request_id": self.messages[original_message_id]["request_id"],
@@ -430,6 +444,63 @@ class Coordinator:
         self._emit("CorrectionSent", None, dict(msg, message_id=message_id),
                    correlation_id=msg["request_id"])
         return msg
+
+    @_atomic
+    def send_system_notice(self, message_id: str, body: str, reason: str) -> dict:
+        """システム通知（Message原則の例外、提案）。
+
+        Why: 人間への表示専用とし、メンバー宛指示・依頼・承認・受入の
+        代替にしない。理由必須。Work/Dispatchは自動発生しない。"""
+        validate_message_exception("system_notice", reason=reason)
+        if not message_id.strip() or not body.strip():
+            raise ValueError("message_id/body required")
+        if message_id in self.messages:
+            raise ValueError("duplicate message_id")
+        msg = {"request_id": None, "recipient": None, "body": body,
+               "kind": "system_notice", "reason": reason}
+        self.messages[message_id] = msg
+        self._emit("SystemNoticeRecorded", None,
+                   {"message_id": message_id, "body": body, "reason": reason},
+                   correlation_id=message_id, source_kind="system",
+                   source_id="coordinator")
+        return msg
+
+    @_atomic
+    def send_broadcast_instruction(self, broadcast_id: str,
+                                   recipients: list[str], body: str,
+                                   reason: str) -> list[dict]:
+        """一斉指示（Message原則の例外、提案）。
+
+        Why: UI上1操作でも記録は宛先ごとに分解し、各Messageは1宛先を
+        維持する。共通broadcast_idで関連を追跡する。Workは自動作成
+        せず、受信だけで作業を開始・中断しない。"""
+        validate_message_exception("broadcast_instruction", reason=reason)
+        if not broadcast_id.strip() or not body.strip():
+            raise ValueError("broadcast_id/body required")
+        if not recipients:
+            raise ValueError("broadcast recipients required")
+        if len(set(recipients)) != len(recipients):
+            raise ValueError("broadcast recipients must be unique")
+        for recipient in recipients:
+            self._check_single_recipient(recipient)
+        if any(m.get("broadcast_id") == broadcast_id
+               for m in self.messages.values()):
+            raise ValueError("duplicate broadcast_id")
+        sent = []
+        for recipient in recipients:
+            message_id = f"{broadcast_id}:{recipient}"
+            if message_id in self.messages:
+                raise ValueError("duplicate message_id")
+            msg = {"request_id": None, "recipient": recipient, "body": body,
+                   "kind": "broadcast_instruction", "broadcast_id": broadcast_id,
+                   "reason": reason}
+            self.messages[message_id] = msg
+            self._emit("BroadcastInstructionRecorded", None,
+                       {"broadcast_id": broadcast_id, "message_id": message_id,
+                        "recipient": recipient, "body": body, "reason": reason},
+                       correlation_id=broadcast_id)
+            sent.append(dict(msg, message_id=message_id))
+        return sent
 
     # --- Work・成果物 -------------------------------------------------
     @_atomic
@@ -967,6 +1038,25 @@ class Coordinator:
                    correlation_id=deliverable.work_id)
         return dict(record)
 
+    def approval_acceptance_status(self, work_id: str,
+                                   deliverable_id: str | None = None) -> dict:
+        """ApprovalとAcceptanceの分離表示（混同防止、提案）。
+
+        Why: Work承認（進めてよいか）・ツール承認（副作用実行可否）・
+        成果物受入（Versionの人間判断）は別物であり、どれか1つの
+        成立を他方の成立として表示・推論しない。"""
+        work = self.works[work_id]
+        effective = (self.effective_acceptance(deliverable_id)
+                     if deliverable_id else None)
+        return {
+            "work_approval_state": work.approval_state,
+            "work_approval_by": work.approval_by,
+            "tool_approval": "separate PolicyGate approval; not shown as acceptance",
+            "effective_acceptance": effective,
+            "approval_implies_acceptance": False,
+            "acceptance_implies_approval": False,
+        }
+
     @_atomic
     def verify_and_accept(self, deliverable_id: str, required_fragments: list[str],
                           human_by: str, *, judgment_kind: str = "initial",
@@ -1014,11 +1104,19 @@ class Coordinator:
         for event in store.load():
             payload = event["payload"]
             etype = event["event_type"]
-            # Why: 未知イベントを黙殺せず、部分状態を正常として返さない（PR-07）。
-            if etype not in known:
-                raise ValueError(f"unknown event type in restore: {etype}")
             if not isinstance(payload, dict):
                 raise ValueError(f"{etype} payload must be an object")
+            # Why: 未知イベント型と未知SchemaVersionを区別して拒否する。
+            # 前者は意味不明で変換不能、後者は既知型ならupcast候補に
+            # なり得る（governance.classify_restore_anomaly、提案）。
+            # どちらも黙殺せず、部分状態を正常として返さない（PR-07）。
+            raw_version = payload.get("schema_version", 0)
+            anomaly = classify_restore_anomaly(etype, raw_version, known)
+            if anomaly["action"] == "reject":
+                raise ValueError(
+                    f"restore rejected: {anomaly['classification']} "
+                    f"(event_type={etype}, schema_version={raw_version!r}, "
+                    f"upcast_candidate={anomaly['upcast_candidate']})")
             # Why: 封筒検証（時刻・主体・版）。legacy v0は件数を数えて区別し、
             # 部分封筒・未知将来版は拒否する。時刻逆転は順序権威がseqのため
             # 拒否せず、clock_regressionsとして可視化する。
@@ -1189,6 +1287,24 @@ class Coordinator:
                 req(payload, ("target_kind","target_id","by","reason"), etype)
                 coord.deletion_requests.append(
                     {k: payload[k] for k in ("target_kind","target_id","by","reason")})
+            elif etype == "SystemNoticeRecorded":
+                req(payload, ("message_id","body","reason"), etype)
+                if payload["message_id"] in coord.messages:
+                    raise ValueError("duplicate system notice message_id")
+                coord.messages[payload["message_id"]] = {
+                    "request_id": None, "recipient": None, "body": payload["body"],
+                    "kind": "system_notice", "reason": payload["reason"]}
+            elif etype == "BroadcastInstructionRecorded":
+                req(payload, ("broadcast_id","message_id","recipient","body","reason"), etype)
+                if payload["recipient"] not in coord.members:
+                    raise ValueError("broadcast instruction for unknown recipient")
+                if payload["message_id"] in coord.messages:
+                    raise ValueError("duplicate broadcast message_id")
+                coord.messages[payload["message_id"]] = {
+                    "request_id": None, "recipient": payload["recipient"],
+                    "body": payload["body"], "kind": "broadcast_instruction",
+                    "broadcast_id": payload["broadcast_id"],
+                    "reason": payload["reason"]}
             elif etype == "AcceptanceRecorded":
                 if payload["deliverable_id"] not in coord.deliverables:
                     raise ValueError("acceptance for unknown deliverable")

@@ -193,3 +193,24 @@ CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）�
 - CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）。
   提案・未合意であり、設計合意・仕様Fix・技術選定Fix・実機検証・
   製品実装GOではない
+
+追加（2026-12-13 Message例外・分離・互換性・前提条件）:
+- governance.py: Message原則例外定義（一斉指示は宛先ごと分解、
+  システム通知は人間表示専用、理由必須）、未知イベント型と
+  未知SchemaVersionの分類・upcast候補（封筒捏造禁止）、
+  オフライン局面分割（初回取得/運用/更新）、ストレージ開始前
+  前提条件（内訳＋予備、不足時は開始せず不足分可視化）、
+  P0-1〜P0-12ごとの停止範囲・継続範囲・判断者
+- coordinator.py: send_broadcast_instruction /
+  send_system_notice、イベント2種追加（カタログ28種）、
+  複数宛先型拒否、approval_acceptance_status分離表示、
+  復元拒否理由への分類明示
+- intervention.py: R1測定区間定義（ui_tap別区間、requested=
+  Core受付永続化が開始点、confirmed=確認表示可能が終了点、
+  種別別confirmed意味）
+- test_governance.py: 上記25件
+- DESIGN_ALIGNMENT.md 第8節に全文整理
+- テスト: 合計220件成功（ローカル。既存195＋25）
+- CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）。
+  提案・未合意であり、設計合意・仕様Fix・技術選定Fix・実機検証・
+  製品実装GOではない

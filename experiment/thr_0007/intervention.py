@@ -15,6 +15,38 @@ from dataclasses import dataclass, field
 PHASES = ("requested", "acknowledged", "reflected", "confirmed")
 KINDS = ("stop", "instruction_change", "reject", "approve")
 
+# Why: 測定区間の開始・終了点を固定しないと、タップ時点から数えるか
+# Core受付から数えるかで遅延が変わり、予算判定が事後調整可能になる。
+# 下記は実験モデルの提案であり、予算値と合わせてGate0で承認される
+# までは合否基準にしない。UIタップ→Core受付は別区間として分ける。
+PHASE_DEFINITIONS = {
+    "ui_tap": "人間がUIで介入操作を確定した時点。requestedとは別区間"
+              "（ui_to_core）として記録し、ack/confirm遅延には含めない",
+    "requested": "Coreが介入要求を永続記録し受付を返した時点"
+                 "（測定区間の開始点。タップ時点ではない）",
+    "acknowledged": "対象Member/Runtimeが介入要求の受付を返した時点。"
+                    "受付は反映・停止の完了を意味しない",
+    "reflected": "介入が作業状態・指示版・承認状態へ反映され、その"
+                 "反映が永続化された時点",
+    "confirmed": "反映結果が人間へ確認表示可能になった時点"
+                 "（測定区間の終了点。種別ごとの意味は下記）",
+}
+MEASUREMENT_INTERVALS = {
+    "ui_to_core": ("ui_tap", "requested"),
+    "ack": ("requested", "acknowledged"),
+    "reflect": ("acknowledged", "reflected"),
+    "confirm_total": ("requested", "confirmed"),
+}
+# Why: confirmedの意味は介入種別で違う。「確認できた」の中身を
+# 種別ごとに固定し、停止未確認を承認反映で代用しない。
+KIND_CONFIRMED_MEANING = {
+    "stop": "停止が確認され、再開不可/再開可の状態が人間へ表示可能",
+    "instruction_change": "新指示版が反映され、旧指示での継続有無が表示可能",
+    "reject": "差し戻しが反映され、対象成果物Versionと理由が表示可能",
+    "approve": "承認が反映され、承認対象と承認者が表示可能"
+                 "（成果物受入の成立を意味しない）",
+}
+
 
 def _check_time(value: float, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -37,12 +69,15 @@ class InterventionTrial:
     kind: str
     marks: dict[str, float] = field(default_factory=dict)
     failed_reason: str | None = None
+    ui_tap_at: float | None = None
 
     def __post_init__(self) -> None:
         if not self.trial_id.strip():
             raise ValueError("trial_id required")
         if self.kind not in KINDS:
             raise ValueError(f"invalid intervention kind: {self.kind!r}")
+        if self.ui_tap_at is not None:
+            self.ui_tap_at = _check_time(self.ui_tap_at, "ui_tap_at")
 
     def mark(self, phase: str, at: float) -> None:
         if phase not in PHASES:
@@ -53,6 +88,9 @@ class InterventionTrial:
             raise ValueError(f"phase out of order: expected {expected}, got {phase}")
         if self.marks and at < max(self.marks.values()):
             raise ValueError("phase timestamps must be non-decreasing")
+        if phase == "requested" and self.ui_tap_at is not None \
+                and at < self.ui_tap_at:
+            raise ValueError("requested must not precede ui_tap")
         self.marks[phase] = at
 
     def fail(self, reason: str) -> None:
@@ -101,10 +139,12 @@ class InterventionHarness:
         self.confirm_budget_s = None if confirm_budget_s is None else _check_time(confirm_budget_s, "confirm_budget_s")
         self.trials: dict[str, InterventionTrial] = {}
 
-    def start(self, trial_id: str, kind: str, at: float) -> InterventionTrial:
+    def start(self, trial_id: str, kind: str, at: float,
+              ui_tap_at: float | None = None) -> InterventionTrial:
+        """atはrequested（Core受付永続化）時点。ui_tap_atは別区間。"""
         if trial_id in self.trials:
             raise ValueError("duplicate trial_id")
-        trial = InterventionTrial(trial_id, kind)
+        trial = InterventionTrial(trial_id, kind, ui_tap_at=ui_tap_at)
         trial.mark("requested", at)
         self.trials[trial_id] = trial
         return trial
@@ -116,6 +156,8 @@ class InterventionHarness:
         complete = [t for t in trials if t.is_complete]
         failed = [t for t in trials if t.is_failed]
         incomplete = [t for t in trials if not t.is_complete and not t.is_failed]
+        ui_to_core = [t.marks["requested"] - t.ui_tap_at for t in complete
+                      if t.ui_tap_at is not None]
         ack = [t.latency("requested", "acknowledged") for t in complete]
         confirm = [t.latency("requested", "confirmed") for t in complete]
         reflect = [t.latency("acknowledged", "reflected") for t in complete]
@@ -132,6 +174,11 @@ class InterventionHarness:
             "ack_latency_s": stats([v for v in ack if v is not None]),
             "reflect_latency_s": stats([v for v in reflect if v is not None]),
             "confirm_latency_s": stats([v for v in confirm if v is not None]),
+            "ui_to_core_latency_s": stats(ui_to_core),
+            "phase_definitions": dict(PHASE_DEFINITIONS),
+            "measurement_intervals": {k: list(v) for k, v in
+                                      MEASUREMENT_INTERVALS.items()},
+            "kind_confirmed_meaning": dict(KIND_CONFIRMED_MEANING),
             "ack_budget_breaches": None if self.ack_budget_s is None else
                 sum(1 for v in ack if v is not None and v > self.ack_budget_s),
             "confirm_budget_breaches": None if self.confirm_budget_s is None else

@@ -52,7 +52,7 @@ THR-0004（概念）・DDL v2（構造レビュー通過、実ランタイム未
 | バックアップ | 鍵なし=破損検出のみ、HMAC=改ざん検出 | 再計算型改ざんは鍵なしで検出不可をテスト固定 | 真正性保証、署名鍵管理、完全削除 |
 | 時刻・主体・因果 | 正本ではない | OccurredAt/SourceKind未保持 | いつ・誰が・何が原因かの証明 |
 
-## 3. イベントカタログ（実験モデル26種、提案・未合意）
+## 3. イベントカタログ（実験モデル28種、提案・未合意）
 
 分類: Canonical=状態再構築に必須、Observational=観測記録、
 （Ephemeral=永続化しないものは現状なし。Chunk等は未決）
@@ -82,6 +82,8 @@ THR-0004（概念）・DDL v2（構造レビュー通過、実ランタイム未
 | ContextSnapshotRecorded | Observational | snapshot_id/member_id/sha256/body_persisted | 重複拒否 |
 | DeletionRequested | Canonical | target_kind/target_id/by/reason | 伏せ字対象の記録（完全削除ではない） |
 | AcceptanceRecorded | Canonical | deliverable_id/version/format_ok/content_ok/human_decision/human_by | Version存在 |
+| SystemNoticeRecorded | Observational | message_id/body/reason | 重複拒否、人間表示専用 |
+| BroadcastInstructionRecorded | Canonical | broadcast_id/message_id/recipient/body/reason | 宛先存在、1通1宛先へ分解 |
 
 未対応のTHR-0004候補: MessageReceived（RequestCreatedで代替）、
 MessageProcessingStarted/Completed（処理開始・完了の明示記録なし）。
@@ -222,3 +224,142 @@ P0/P1判断材料:
 - R1予算と測定定義、受入連鎖の提示方法、additional衝突時の扱い。
 - 製品AIメンバー数は3者固定にしない（確定）、ゼロ費用不成立時の
   撤退範囲は未決（その時点で判断）という前提は本節でも維持する。
+
+
+## 8. 追加整理（Message例外・承認/受入分離・互換性・オフライン/容量・R1区間・P0停止範囲）
+
+状態: 提案・未合意。設計合意・仕様Fix・技術選定Fix・実機検証許可・
+モデル取得・製品実装GOではない。最終判断はユーザー。
+前提維持: 製品AIメンバー数は3者固定にしない（確定）。ゼロ費用
+不成立時の撤退範囲は未決（その時点で判断）であり先取りしない。
+
+### 8.1 Message原則の例外定義と実験モデル反映
+
+原則: 1通1宛先、送信済みMessage不変、訂正は元Messageを参照する
+新規Message、受信だけで作業を自動中断・無効化しない。
+例外は次の2種だけを実験モデルに置き、理由必須とする
+（governance.MESSAGE_EXCEPTIONS）。
+
+| 例外 | 定義 | 条件 | 禁止 | 効果 |
+|---|---|---|---|---|
+| broadcast_instruction（一斉指示） | UI上1操作でも記録は宛先ごとに分解した個別Message（各1宛先、共通broadcast_id） | 宛先非空・重複なし・全員登録メンバー・理由必須 | 複数宛先を1通に詰める、Work自動作成、宛先一覧を人間から隠す | 指示Message記録のみ。受信だけで作業を開始・中断しない |
+| system_notice（システム通知） | 人間への表示専用でメンバー宛指示ではない | 理由・本文必須 | メンバーへ指示として宛てる、Work/Dispatch発生、依頼の訂正対象化 | 人間表示とTrace記録のみ。依頼・訂正・承認・受入の代替にならない |
+
+反映: Coordinator.send_broadcast_instruction /
+send_system_notice、イベントBroadcastInstructionRecorded /
+SystemNoticeRecorded（カタログ28種へ更新）、復元検証、
+create_request/send_correctionの複数宛先型拒否。
+未決: 例外の製品確定、通知の表示優先度・頻度上限、一斉指示への
+返信集約方法。実験モデルで固定しない。
+
+### 8.2 Approval / Acceptance 混同防止
+
+区別する3つ:
+- Work承認（WorkApproved/approval_state）: 作業を進めてよいかの人間判断。
+  指示変更でリセットされる（提案）。
+- ツール承認（PolicyGate Approval）: 副作用ツールの個別実行可否。
+  引数ハッシュ束縛・一回限り・期限付き。
+- 成果物受入（AcceptanceRecorded）: Deliverable Versionへの人間判断。
+  形式検証・内容検証と分離し、置換連鎖で履歴を残す。
+
+反映: Coordinator.approval_acceptance_status が分離表示し、
+approval_implies_acceptance / acceptance_implies_approval を
+常にFalseとして返す。テストで、Work承認しても受入は未成立、
+受入してもWork承認はpendingのまま、ツール承認消費は受入にも
+Work承認にもならない、指示変更は承認だけリセットし受入履歴を
+消さないことを固定した。
+未決: UI文言（「承認」「受入」の表示名）、自己受入禁止の要否。
+
+### 8.3 未知イベント型と未知SchemaVersionの区別・upcast候補
+
+| 分類 | 意味 | upcast候補 | 実験モデルの扱い |
+|---|---|---|---|
+| ok | 既知型・対応版 | - | 受理 |
+| legacy_v0 | 既知型・封筒なし旧形式 | 可（条件付き） | 件数を数えて区別し受理 |
+| unknown_future_schema_version | 既知型・将来版 | 不可（downcast不能） | 拒否。分類を明示 |
+| unknown_past_schema_version | 既知型・未知の過去版 | 候補 | 拒否し、移行関数検討対象として明示 |
+| unknown_event_type | 未知型・対応版 | 不可（意味不明） | 拒否 |
+| unknown_event_type_and_schema_version | 未知型・未知版 | 不可 | 拒否。両方を明示 |
+| unknown_event_type_legacy | 未知型・封筒なし | 不可 | 拒否 |
+| invalid_schema_version_type | 版がintでない（bool含む） | 不可 | 拒否 |
+
+反映: governance.classify_restore_anomaly を復元入口で使い、
+拒否理由に分類・event_type・schema_version・upcast候補可否を
+含める。upcast_legacy_v0 は、呼び出し側が出所
+（envelope_provenance）明示の封筒を供給した場合だけv1化し、
+upcast_from_schema_versionを残す。時刻・主体の捏造はしない。
+未知型・将来版・封筒ありpayloadは変換拒否。
+未決: 前方互換（読み飛ばし＋隔離）の採否、移行関数の検証方法、
+マイグレーション実施時期。いずれもP0-10として停止範囲を分ける。
+
+### 8.4 オフライン定義の分割とストレージ不足の前提条件
+
+オフラインは局面で分ける（governance.OFFLINE_PHASES）:
+- initial_acquisition（初回取得）: アプリ・モデル重みの初回取得。
+  通信が要り得る。オフライン主張をしない。取得経路・通信量・
+  費用は配布形態のP0判断に依存し、主張から隠さない。
+- operation（運用）: 取得済みモデルでの協議・記録・受入。
+  通信なしでCore記録・順次推論が回ることがスマホ完結の主張範囲
+  （実機未証明）。無料API・PC補助を必須経路に入れない。
+- update（更新）: アプリ・モデル・基準データの更新とロールバック。
+  通信が要り得る。オフライン主張をしない。更新失敗時に旧版で
+  運用継続できるかは別途検証項目とし、更新必須化で旧版を即時
+  使用不能にしないことを提案として置く。
+
+ストレージ前提条件（governance.check_storage_precondition）:
+開始前に内訳（モデル/イベント/成果物/バックアップ等）と予備容量を
+明示し、空き容量が内訳合計＋予備以上でのみ開始可とする。
+不足時は開始せず、不足バイト数を可視化して人間へ通知する。
+ちょうど足りる境界、1バイト不足、bool/負数/空内訳の拒否を
+テスト固定した。実機の空き容量取得・他アプリ競合・容量劣化は
+未検証であり、判定関数の成立は実機成立の証明ではない。
+
+### 8.5 R1測定の開始・終了点定義
+
+区間定義（intervention.PHASE_DEFINITIONS、提案・未合意）:
+- ui_tap: 人間がUIで介入操作を確定した時点。requestedとは別区間
+  （ui_to_core）として記録し、ack/confirm遅延に含めない。
+- requested: Coreが介入要求を永続記録し受付を返した時点。
+  測定区間の開始点であり、タップ時点ではない。
+- acknowledged: 対象Member/Runtimeが受付を返した時点。
+  受付は反映・停止完了を意味しない。
+- reflected: 介入が作業状態・指示版・承認状態へ反映され、
+  その反映が永続化された時点。
+- confirmed: 反映結果が人間へ確認表示可能になった時点。
+  測定区間の終了点。
+区間: ui_to_core=ui_tap→requested、ack=requested→acknowledged、
+reflect=acknowledged→reflected、confirm_total=requested→confirmed。
+confirmedの種別別意味: stop=停止確認と再開可否表示、
+instruction_change=新指示版反映と旧指示継続有無表示、
+reject=差し戻し反映と対象Version・理由表示、
+approve=承認反映と承認対象・承認者表示（受入成立を意味しない）。
+反映: InterventionTrial.ui_tap_at、summaryへの
+ui_to_core遅延・区間定義・種別別意味の同梱、
+requested<ui_tapの拒否。予算値そのものは未決（P0-12）であり、
+ハーネスの成立は実機応答時間の証明ではない。
+
+### 8.6 P0ごとの停止範囲明示
+
+governance.P0_STOP_SCOPES にP0-1〜P0-12の「止める範囲」
+「続けてよい範囲」「判断者」を明示した。要点:
+- P0-1 条件付き合格・ハードゲート: 合否主張を止め、測定・整理は継続。
+- P0-2 評価者・負担・盲検: 試行数確定と評価実施を止め、見積り・設計案は継続。
+- P0-3 対象端末・主張範囲: 一般化主張を止め、計測項目定義は継続。
+- P0-4 系譜不明: 系譜不明モデルでのR2判定を止め、確認方法調査は継続。
+- P0-5 配布・費用境界: 配布・モデル取得・費用ゼロ最終主張を止め、
+  ライセンス切り分け・容量前提は継続。
+- P0-6 ゼロ費用撤退範囲: 全体中止・継続の先取り確定を止める
+  （未決、その時点でユーザー判断）。
+- P0-7 製品AIメンバー数: 停止なし。3者固定にしないことが確定済み。
+- P0-8 脅威・削除・署名鍵: 真正性・完全削除の主張を止め、
+  破損検出限定・削除要求記録は継続。
+- P0-9 Context本文永続化: 製品確定と事後検証主張を止め、
+  ハッシュ記録・再現可否明示は継続。
+- P0-10 未知イベント互換・移行: 版上げ復元可否確定と
+  マイグレーション実施を止め、分類・upcast候補・拒否は継続。
+- P0-11 Message例外範囲: 例外の製品確定と本番運用を止め、
+  実験モデル反映とテストは継続。
+- P0-12 R1区間・予算: 合否判定と予算基準化を止め、
+  区間定義とハーネスは継続。
+判断待ちを全体停止にせず、未決事項の先取りもしないための整理であり、
+採否・合意・Fixではない。
