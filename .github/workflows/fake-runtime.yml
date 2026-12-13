@@ -1,7 +1,9 @@
 name: Fake Runtime Experiment
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - experiment/thr-0007-atomic-dispatch-reference
   workflow_dispatch:
 jobs:
   fake-runtime:
@@ -13,6 +15,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python experiment/coordinator.py
+      - run: python -m unittest discover -s experiment/thr_0007 -p 'test_*.py' -v
       - uses: actions/upload-artifact@v4
         with:
           name: fake-runtime-result
