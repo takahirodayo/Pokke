@@ -76,7 +76,7 @@ class TransactionalEventStore:
             encoded=json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False)
             cursor.execute("INSERT INTO events(event_id,command_id,ordinal,event_type,action_id,payload) VALUES(?,?,?,?,?,?)",
               (eid,command_id,ordinal,event["event_type"],event.get("action_id"),encoded))
-            ids.append(eid);seqs.append(int(cursor.lastrowid))
+            ids.append(eid);seqs.append(int(cursor.execute("SELECT last_insert_rowid()").fetchone()[0]))
         first=min(seqs) if seqs else None;last=max(seqs) if seqs else None
         cursor.execute("INSERT INTO command_receipts(command_id,request_hash,first_seq,last_seq,event_ids) VALUES(?,?,?,?,?)",
           (command_id,request_hash,first,last,json.dumps(ids)))
