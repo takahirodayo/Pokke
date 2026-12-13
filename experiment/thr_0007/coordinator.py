@@ -169,6 +169,7 @@ class Coordinator:
         self.model_slot = ModelSlot()
         self._event_seq = 0
         self._process_seq = 0
+        self.used_action_ids: set[str] = set()
 
     # --- イベント記録 -------------------------------------------------
     def _emit(self, event_type: str, work_id: str | None, payload: dict,
@@ -371,6 +372,93 @@ class Coordinator:
                    correlation_id=process_run_id)
         return record
 
+
+    # --- 人間介入・Dispatch（永続化） ----------------------------------
+    def request_stop(self, work_id: str, by: str) -> None:
+        """Why: 停止要求は確認・中断判断と分離し、要求者と共に永続化する。"""
+        if not by.strip(): raise ValueError("requester required")
+        self.works[work_id].request_stop()
+        self._emit("StopRequested", work_id, {"by": by}, correlation_id=work_id)
+
+    def confirm_stop(self, work_id: str, by: str) -> None:
+        if not by.strip(): raise ValueError("confirmer required")
+        self.works[work_id].confirm_stop()
+        self._emit("StopConfirmed", work_id, {"by": by}, correlation_id=work_id)
+
+    def approve_work(self, work_id: str, by: str) -> None:
+        self.works[work_id].approve(by)
+        self._emit("WorkApproved", work_id, {"by": by}, correlation_id=work_id)
+
+    def reject_work(self, work_id: str, by: str, reason: str) -> None:
+        self.works[work_id].reject(by, reason)
+        self._emit("WorkRejected", work_id, {"by": by, "reason": reason}, correlation_id=work_id)
+
+    def change_instruction(self, work_id: str, instruction: str, by: str) -> int:
+        version = self.works[work_id].change_instruction(instruction, by)
+        self._emit("InstructionChanged", work_id,
+                   {"instruction": instruction, "by": by, "instruction_version": version},
+                   correlation_id=work_id)
+        return version
+
+    def begin_dispatch(self, work_id: str, action_id: str) -> None:
+        """Why: ActionId一意性はWork単体では担保できず、Coordinator全体で
+        管理する。再利用は解消後も含め永久に拒否する。Dispatch前記録。"""
+        if action_id in self.used_action_ids:
+            raise ValueError("action_id already used")
+        self.works[work_id].begin_dispatch(action_id)
+        self.used_action_ids.add(action_id)
+        self._emit("DispatchStarted", work_id, {"action_id": action_id}, correlation_id=work_id)
+
+    def mark_dispatch_unknown(self, work_id: str) -> None:
+        work = self.works[work_id]; work.mark_dispatch_unknown()
+        self._emit("DispatchUnknown", work_id, {"action_id": work.action_id}, correlation_id=work_id)
+
+    def mark_dispatch_result(self, work_id: str, succeeded: bool) -> None:
+        work = self.works[work_id]; action_id = work.action_id
+        work.mark_dispatch_result(succeeded)
+        self._emit("DispatchResult", work_id, {"action_id": action_id, "succeeded": succeeded}, correlation_id=work_id)
+
+    def resolve_unknown(self, work_id: str, outcome: str, evidence: str, resolved_by: str) -> None:
+        work = self.works[work_id]; action_id = work.action_id
+        work.resolve_unknown(outcome, evidence, resolved_by)
+        self._emit("DispatchUnknownResolved", work_id,
+                   {"action_id": action_id, "outcome": outcome, "evidence": evidence, "resolved_by": resolved_by},
+                   correlation_id=work_id)
+
+    def export_manifest(self) -> dict:
+        """Why: バックアップは件数・連番・内容ハッシュ付きマニフェストとし、
+        改ざん・欠落を復元前に検出する。署名鍵管理は未検証で含めない。"""
+        events = self.store.load()
+        entries = [{"seq": e["seq"], "event_id": e["event_id"], "event_type": e["event_type"],
+                    "work_id": e["work_id"], "payload": e["payload"],
+                    "sha256": _hash_obj([e["seq"], e["event_id"], e["event_type"], e["work_id"], e["payload"]])}
+                   for e in events]
+        return {"format": "pokke-thr0007-manifest-v1", "count": len(entries),
+                "entries": entries, "manifest_sha256": _hash_obj(entries)}
+
+    @classmethod
+    def import_manifest(cls, manifest: dict, members: list[Member]) -> "Coordinator":
+        """Why: マニフェスト検証（形式・件数・連番・ハッシュ・重複）を
+        全て通った場合のみ新規Storeへ取り込む。部分取り込みしない。"""
+        if manifest.get("format") != "pokke-thr0007-manifest-v1":
+            raise ValueError("unknown manifest format")
+        entries = manifest.get("entries")
+        if not isinstance(entries, list) or manifest.get("count") != len(entries):
+            raise ValueError("manifest count mismatch")
+        if manifest.get("manifest_sha256") != _hash_obj(entries):
+            raise ValueError("manifest hash mismatch")
+        seen = set()
+        for i, e in enumerate(entries, start=1):
+            if e.get("seq") != i: raise ValueError("manifest sequence gap")
+            if e.get("event_id") in seen: raise ValueError("duplicate event_id in manifest")
+            seen.add(e.get("event_id"))
+            expect = _hash_obj([e["seq"], e["event_id"], e["event_type"], e["work_id"], e["payload"]])
+            if e.get("sha256") != expect: raise ValueError("entry hash mismatch")
+        store = EventStore()
+        for e in entries:
+            store.append(e["event_id"], e["event_type"], e["work_id"], e["payload"])
+        return cls.reconstruct(store, members)
+
     # --- 検証・受入 -----------------------------------------------------
     def verify_and_accept(self, deliverable_id: str, required_fragments: list[str],
                           human_by: str) -> Acceptance:
@@ -442,6 +530,34 @@ class Coordinator:
                 rnd = coord.rounds[payload["round_id"]]
                 rnd.revision_version = payload.get("revision_version")
                 rnd.no_revision_reason = payload.get("no_revision_reason")
+
+            elif etype == "StopRequested":
+                coord.works[event["work_id"]].stop_requested = True
+            elif etype == "StopConfirmed":
+                w = coord.works[event["work_id"]]; w.stop_confirmed = True
+                if w.state == WorkState.IN_PROGRESS: w.state = WorkState.INTERRUPTED
+            elif etype == "WorkApproved":
+                w = coord.works[event["work_id"]]; w.approval_state = "approved"; w.approval_by = payload["by"]
+            elif etype == "WorkRejected":
+                w = coord.works[event["work_id"]]; w.approval_state = "rejected"; w.approval_by = payload["by"]; w.rejection_reason = payload["reason"]
+            elif etype == "InstructionChanged":
+                w = coord.works[event["work_id"]]; w.instruction = payload["instruction"]
+                w.instruction_version = payload["instruction_version"]; w.approval_state = "pending"; w.approval_by = None
+            elif etype == "DispatchStarted":
+                if payload["action_id"] in coord.used_action_ids: raise ValueError("duplicate action_id in events")
+                coord.used_action_ids.add(payload["action_id"])
+                w = coord.works[event["work_id"]]; w.action_id = payload["action_id"]; w.dispatch_state = DispatchState.DISPATCH_STARTED
+            elif etype == "DispatchUnknown":
+                coord.works[event["work_id"]].dispatch_state = DispatchState.UNKNOWN
+            elif etype == "DispatchResult":
+                coord.works[event["work_id"]].dispatch_state = DispatchState.SUCCEEDED if payload["succeeded"] else DispatchState.FAILED
+            elif etype == "DispatchUnknownResolved":
+                w = coord.works[event["work_id"]]
+                w.unknown_resolution = {"outcome": payload["outcome"], "evidence": payload["evidence"],
+                                        "resolved_by": payload["resolved_by"], "action_id": payload["action_id"]}
+                w.dispatch_state = {"succeeded": DispatchState.SUCCEEDED, "failed": DispatchState.FAILED,
+                                    "not_executed": DispatchState.NOT_DISPATCHED}[payload["outcome"]]
+                if payload["outcome"] == "not_executed": w.action_id = None
             elif etype == "AcceptanceRecorded":
                 acceptance = Acceptance(
                     format_ok=payload["format_ok"], content_ok=payload["content_ok"],
