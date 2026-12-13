@@ -1,0 +1,458 @@
+"""Pokke Core骨格のCoordinatorモデル（THR-0007検証ブランチ）。
+
+Why: core.py の個別契約（R1介入、DispatchUnknown、R3分離、R4復元、
+R5受入分離）が、一連のワークフローとしてつながるかを実機・実モデル
+なしで検証する。依頼→担当作成→独立初期見解→人間途中介入→改訂→
+検証→人間受入、途中での停止・再開、アプリ終了を模した再構築までを
+決定的にモデル化する。
+
+ここで定義する意味論は実験モデルの提案であり、仕様Fix・技術選定Fix・
+製品実装GOではない。実モデル品質、判断独立性、スマホ性能は証明しない。
+Fake Runtimeの応答は固定であり、R2独立性の証拠にはならない。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+
+from core import (
+    Acceptance,
+    DispatchState,
+    EventStore,
+    FakeRuntime,
+    MemberContext,
+    Work,
+    WorkState,
+    detect_leak_normalized,
+    strict_json_object,
+    verify_deliverable,
+)
+
+
+def _hash_obj(obj: object) -> str:
+    """Why: 入力スナップショット・成果物の同一性を内容ハッシュで追跡する。"""
+    text = json.dumps(obj, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@dataclass
+class Member:
+    """Why: MemberId（役割）とRuntimeId（実行基盤）を分離し、モデル交換後も
+    履歴・成果物・タスク状態をPokke側に保持できることを検証する。"""
+
+    member_id: str
+    role: str
+    runtime_id: str
+    model_id: str
+
+
+@dataclass
+class Deliverable:
+    """Why: DeliverableId（論理成果物）とVersion（提出ごと）を分離する。
+    提出＝受入ではなく、AcceptanceはVersionを指定して別に記録する。"""
+
+    deliverable_id: str
+    work_id: str
+    author: str
+    versions: list[dict] = field(default_factory=list)
+
+    def submit(self, content: str) -> int:
+        version = len(self.versions) + 1
+        self.versions.append({
+            "version": version,
+            "content": content,
+            "sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        })
+        return version
+
+    def latest(self) -> dict:
+        if not self.versions:
+            raise ValueError("no version submitted")
+        return self.versions[-1]
+
+
+@dataclass
+class Round:
+    """Why: Round正常完了（必須レビュー全提出＋改訂版提出または理由記録付き
+    改訂不要判断）と未完了終了を区別する。未提出を提出扱いしない。"""
+
+    round_id: str
+    deliverable_id: str
+    required_reviewers: list[str]
+    opinions: dict[str, dict] = field(default_factory=dict)
+    revision_version: int | None = None
+    no_revision_reason: str | None = None
+    ended_incomplete_reason: str | None = None
+
+    def submit_opinion(self, member_id: str, opinion: str) -> None:
+        if member_id not in self.required_reviewers:
+            raise ValueError("not a required reviewer")
+        if member_id in self.opinions:
+            # Why: 初期見解は不変Version。追加コメントは別Messageとして扱う。
+            raise ValueError("initial opinion is immutable; use a new message")
+        if not opinion.strip():
+            raise ValueError("opinion required")
+        self.opinions[member_id] = {"opinion": opinion, "sha256": _hash_obj(opinion)}
+
+    @property
+    def all_required_submitted(self) -> bool:
+        return all(m in self.opinions for m in self.required_reviewers)
+
+    @property
+    def is_complete(self) -> bool:
+        # Why: 必須未提出＋改訂不要は正常完了ではなく未完了終了。
+        return self.all_required_submitted and (
+            self.revision_version is not None or bool(self.no_revision_reason)
+        )
+
+    def end_incomplete(self, reason: str) -> None:
+        if not reason.strip():
+            raise ValueError("reason required")
+        if self.is_complete:
+            raise ValueError("round already complete")
+        self.ended_incomplete_reason = reason
+
+
+class ModelSlot:
+    """単一モデル順次ロード・実行・解放の模擬。
+
+    Why: スマホ内では複数モデル同時常駐ではなく順次実行が第一候補。
+    同時に1つだけロードされていること、解放失敗時に次を起動しないこと、
+    切替回数を記録できることを、実モデルなしで契約として検証する。
+    実RAM・ロード時間・発熱は証明しない。
+    """
+
+    def __init__(self) -> None:
+        self.loaded_model: str | None = None
+        self.load_count = 0
+        self.unload_count = 0
+        self.fail_next_unload = False
+
+    def load(self, model_id: str) -> None:
+        if self.loaded_model is not None:
+            raise ValueError(f"model already loaded: {self.loaded_model}")
+        self.loaded_model = model_id
+        self.load_count += 1
+
+    def unload(self) -> None:
+        if self.loaded_model is None:
+            raise ValueError("no model loaded")
+        if self.fail_next_unload:
+            self.fail_next_unload = False
+            # Why: 解放失敗を成功扱いせず、ロード状態を保持して次起動を止める。
+            raise RuntimeError("model unload failed (simulated)")
+        self.loaded_model = None
+        self.unload_count += 1
+
+
+class Coordinator:
+    """Pokke Core骨格。状態の正本はEventStoreのappend-onlyイベント。
+
+    Why: アプリ終了・端末再起動後の復元はモデル内部状態ではなく
+    Pokke側永続イベントから行う。Coordinatorを捨てて再構築しても
+    Request/Work/Deliverable/Round/受入状態が戻ることを検証する。
+    """
+
+    def __init__(self, store: EventStore) -> None:
+        self.store = store
+        self.members: dict[str, Member] = {}
+        self.contexts: dict[str, MemberContext] = {}
+        self.shared_workspace: dict[str, str] = {}
+        self.requests: dict[str, dict] = {}
+        self.works: dict[str, Work] = {}
+        self.deliverables: dict[str, Deliverable] = {}
+        self.rounds: dict[str, Round] = {}
+        self.acceptances: dict[str, Acceptance] = {}
+        self.messages: dict[str, dict] = {}
+        self.trace: list[dict] = []
+        self.model_slot = ModelSlot()
+        self._event_seq = 0
+        self._process_seq = 0
+
+    # --- イベント記録 -------------------------------------------------
+    def _emit(self, event_type: str, work_id: str | None, payload: dict,
+              correlation_id: str, causation_event_id: str | None = None) -> str:
+        """Why: Traceに相関ID・因果IDを残し、判断根拠を追跡可能にする。
+        CorrelationIdはRound識別子として再利用しない。"""
+        self._event_seq += 1
+        event_id = f"evt-{self._event_seq:06d}"
+        body = dict(payload)
+        body["correlation_id"] = correlation_id
+        body["causation_event_id"] = causation_event_id
+        self.store.append(event_id, event_type, work_id, body)
+        self.trace.append({"event_id": event_id, "event_type": event_type,
+                           "work_id": work_id, "payload": body})
+        return event_id
+
+    # --- メンバー -----------------------------------------------------
+    def register_member(self, member: Member) -> None:
+        if member.member_id in self.members:
+            raise ValueError("duplicate member")
+        if not member.role.strip() or not member.runtime_id.strip() or not member.model_id.strip():
+            raise ValueError("role/runtime/model required")
+        self.members[member.member_id] = member
+        self.contexts[member.member_id] = MemberContext(member_id=member.member_id)
+
+    def swap_model(self, member_id: str, new_model_id: str) -> None:
+        """Why: モデル交換でMemberId・履歴・成果物が失われないことを検証する。"""
+        member = self.members[member_id]
+        if not new_model_id.strip():
+            raise ValueError("model required")
+        member.model_id = new_model_id
+
+    # --- 依頼・メッセージ ---------------------------------------------
+    def create_request(self, request_id: str, message_id: str, recipient: str,
+                       body: str) -> dict:
+        """Why: 1通1宛先とMessageId冪等性。同一MessageIdの再送は
+        二重依頼にせず、内容が違う再送は取り違えとして拒否する。"""
+        if recipient not in self.members:
+            raise ValueError("unknown recipient")
+        existing = self.messages.get(message_id)
+        if existing is not None:
+            if existing["body"] != body or existing["recipient"] != recipient:
+                raise ValueError("message_id reused with different content")
+            return self.requests[existing["request_id"]]
+        request = {"request_id": request_id, "recipient": recipient, "body": body,
+                   "message_id": message_id}
+        self.requests[request_id] = request
+        self.messages[message_id] = {"request_id": request_id, "recipient": recipient,
+                                     "body": body, "kind": "request"}
+        self._emit("RequestCreated", None, dict(request), correlation_id=request_id)
+        return request
+
+    def send_correction(self, message_id: str, original_message_id: str,
+                        recipient: str, body: str) -> dict:
+        """Why: 訂正は元Messageを参照する新規Message。受信だけで作業を
+        自動中断・無効化しない（訂正確認と作業状態は独立軸）。"""
+        if original_message_id not in self.messages:
+            raise ValueError("original message not found")
+        if message_id in self.messages:
+            raise ValueError("duplicate message_id")
+        msg = {"request_id": self.messages[original_message_id]["request_id"],
+               "recipient": recipient, "body": body, "kind": "correction",
+               "original_message_id": original_message_id}
+        self.messages[message_id] = msg
+        self._emit("CorrectionSent", None, dict(msg, message_id=message_id),
+                   correlation_id=msg["request_id"])
+        return msg
+
+    # --- Work・成果物 -------------------------------------------------
+    def create_work(self, work_id: str, assignee: str, instruction: str) -> Work:
+        if assignee not in self.members:
+            raise ValueError("unknown assignee")
+        if work_id in self.works:
+            raise ValueError("duplicate work")
+        work = Work(work_id=work_id, assignee=assignee, instruction=instruction)
+        self.works[work_id] = work
+        self._emit("WorkCreated", work_id,
+                   {"assignee": assignee, "instruction": instruction},
+                   correlation_id=work_id)
+        return work
+
+    def set_work_state(self, work_id: str, to: WorkState) -> None:
+        work = self.works[work_id]
+        work.transition(to)
+        self._emit("WorkStateChanged", work_id, {"to": to.value},
+                   correlation_id=work_id)
+
+    def submit_deliverable(self, deliverable_id: str, work_id: str,
+                           author: str, content: str) -> int:
+        """Why: 提出はWork完了・受入と分離する。Versionごとにハッシュを残す。"""
+        deliverable = self.deliverables.get(deliverable_id)
+        if deliverable is None:
+            deliverable = Deliverable(deliverable_id, work_id, author)
+            self.deliverables[deliverable_id] = deliverable
+        if deliverable.work_id != work_id or deliverable.author != author:
+            raise ValueError("deliverable work/author mismatch")
+        version = deliverable.submit(content)
+        self._emit("DeliverableSubmitted", work_id,
+                   {"deliverable_id": deliverable_id, "author": author,
+                    "version": version, "content": content,
+                    "sha256": deliverable.latest()["sha256"]},
+                   correlation_id=work_id)
+        return version
+
+    # --- Round・独立初期見解 ------------------------------------------
+    def start_round(self, round_id: str, deliverable_id: str,
+                    required_reviewers: list[str]) -> Round:
+        if deliverable_id not in self.deliverables:
+            raise ValueError("unknown deliverable")
+        if not required_reviewers:
+            raise ValueError("required reviewers required")
+        for m in required_reviewers:
+            if m not in self.members:
+                raise ValueError(f"unknown reviewer {m}")
+        rnd = Round(round_id, deliverable_id, list(required_reviewers))
+        self.rounds[round_id] = rnd
+        self._emit("RoundStarted", self.deliverables[deliverable_id].work_id,
+                   {"round_id": round_id, "deliverable_id": deliverable_id,
+                    "required_reviewers": list(required_reviewers)},
+                   correlation_id=round_id)
+        return rnd
+
+    def reviewer_snapshot(self, round_id: str, member_id: str) -> dict:
+        """Why: 独立初期見解の入力に他者見解・提出状況・件数を含めない。
+        自分の履歴と共有参照、対象成果物だけを渡し、スナップショット
+        ハッシュをTraceに残して後から照合できるようにする。"""
+        rnd = self.rounds[round_id]
+        if member_id not in rnd.required_reviewers:
+            raise ValueError("not a required reviewer")
+        deliverable = self.deliverables[rnd.deliverable_id]
+        snapshot = self.contexts[member_id].build_snapshot(self.shared_workspace)
+        snapshot["deliverable"] = {
+            "deliverable_id": rnd.deliverable_id,
+            "version": deliverable.latest()["version"],
+            "content": deliverable.latest()["content"],
+        }
+        snapshot["snapshot_sha256"] = _hash_obj(snapshot)
+        return snapshot
+
+    def submit_opinion(self, round_id: str, member_id: str, opinion: str) -> None:
+        rnd = self.rounds[round_id]
+        snapshot = self.reviewer_snapshot(round_id, member_id)
+        rnd.submit_opinion(member_id, opinion)
+        self._emit("OpinionSubmitted", self.deliverables[rnd.deliverable_id].work_id,
+                   {"round_id": round_id, "member_id": member_id, "opinion": opinion,
+                    "snapshot_sha256": snapshot["snapshot_sha256"]},
+                   correlation_id=round_id)
+
+    def complete_round_with_revision(self, round_id: str, content: str) -> int:
+        rnd = self.rounds[round_id]
+        if not rnd.all_required_submitted:
+            raise ValueError("required opinions not all submitted")
+        deliverable = self.deliverables[rnd.deliverable_id]
+        version = self.submit_deliverable(rnd.deliverable_id, deliverable.work_id,
+                                          deliverable.author, content)
+        rnd.revision_version = version
+        self._emit("RoundCompleted", deliverable.work_id,
+                   {"round_id": round_id, "revision_version": version},
+                   correlation_id=round_id)
+        return version
+
+    def complete_round_no_revision(self, round_id: str, reason: str) -> None:
+        rnd = self.rounds[round_id]
+        if not rnd.all_required_submitted:
+            raise ValueError("required opinions not all submitted")
+        if not reason.strip():
+            raise ValueError("no-revision reason required")
+        rnd.no_revision_reason = reason
+        self._emit("RoundCompleted",
+                   self.deliverables[rnd.deliverable_id].work_id,
+                   {"round_id": round_id, "no_revision_reason": reason},
+                   correlation_id=round_id)
+
+    # --- 順次実行（Fake Runtime） --------------------------------------
+    def run_member_sequentially(self, member_id: str, runtime: FakeRuntime,
+                                case: dict, forbidden_fragments: list[str],
+                                prior_conclusion: str | None = None) -> dict:
+        """Why: モデルを1つずつロード・実行・解放し、入力スナップショット
+        ハッシュ・モデル・ProcessRunId・結果をTraceに残す。漏えい検出時は
+        Dispatch前に止める。Fake応答は独立性の証拠にならない。"""
+        member = self.members[member_id]
+        snapshot = self.contexts[member_id].build_snapshot(self.shared_workspace)
+        leaks = detect_leak_normalized(snapshot, forbidden_fragments)
+        if leaks:
+            raise ValueError(f"leak detected before dispatch: {leaks}")
+        self._process_seq += 1
+        process_run_id = f"proc-{self._process_seq:06d}"
+        self.model_slot.load(member.model_id)
+        try:
+            result = runtime.review(case, prior_conclusion=prior_conclusion)
+        finally:
+            # Why: 実行例外時も解放を試み、解放失敗は握り潰さない。
+            self.model_slot.unload()
+        record = {
+            "member_id": member_id, "model_id": member.model_id,
+            "runtime_id": member.runtime_id, "process_run_id": process_run_id,
+            "snapshot_sha256": _hash_obj(snapshot), "result": result,
+        }
+        self._emit("MemberRunCompleted", None, dict(record),
+                   correlation_id=process_run_id)
+        return record
+
+    # --- 検証・受入 -----------------------------------------------------
+    def verify_and_accept(self, deliverable_id: str, required_fragments: list[str],
+                          human_by: str) -> Acceptance:
+        """Why: 形式検証（ハッシュ）・内容検証・人間受入を分離し、
+        AI自己申告だけで受入済みにしない。"""
+        deliverable = self.deliverables[deliverable_id]
+        latest = deliverable.latest()
+        acceptance = Acceptance()
+        fmt = verify_deliverable(latest["content"], latest["sha256"])
+        acceptance.format_ok = fmt["format_ok"]
+        acceptance.verify_content(latest["content"], required_fragments)
+        acceptance.human_accept(human_by)
+        self.acceptances[deliverable_id] = acceptance
+        self._emit("AcceptanceRecorded", deliverable.work_id,
+                   {"deliverable_id": deliverable_id, "version": latest["version"],
+                    "format_ok": acceptance.format_ok,
+                    "content_ok": acceptance.content_ok,
+                    "human_decision": acceptance.human_decision,
+                    "human_by": human_by},
+                   correlation_id=deliverable.work_id)
+        return acceptance
+
+    # --- 復元 -----------------------------------------------------------
+    @classmethod
+    def reconstruct(cls, store: EventStore, members: list[Member]) -> "Coordinator":
+        """Why: アプリ終了を模し、新しいCoordinatorが永続イベントだけから
+        Request/Work/Deliverable/Round/受入を再構成できるか検証する。
+        メンバー登録は設定として再投入する（履歴はイベント側が正本）。"""
+        coord = cls(store)
+        for member in members:
+            coord.register_member(Member(member.member_id, member.role,
+                                         member.runtime_id, member.model_id))
+        for event in store.load():
+            payload = event["payload"]
+            etype = event["event_type"]
+            coord._event_seq = max(coord._event_seq, event["seq"])
+            if etype == "RequestCreated":
+                coord.requests[payload["request_id"]] = {
+                    k: payload[k] for k in ("request_id", "recipient", "body", "message_id")}
+                coord.messages[payload["message_id"]] = {
+                    "request_id": payload["request_id"], "recipient": payload["recipient"],
+                    "body": payload["body"], "kind": "request"}
+            elif etype == "WorkCreated":
+                coord.works[event["work_id"]] = Work(
+                    work_id=event["work_id"], assignee=payload["assignee"],
+                    instruction=payload["instruction"])
+            elif etype == "WorkStateChanged":
+                coord.works[event["work_id"]].state = WorkState(payload["to"])
+            elif etype == "DeliverableSubmitted":
+                deliverable = coord.deliverables.get(payload["deliverable_id"])
+                if deliverable is None:
+                    deliverable = Deliverable(payload["deliverable_id"],
+                                              event["work_id"], payload["author"])
+                    coord.deliverables[payload["deliverable_id"]] = deliverable
+                # Why: Version欠落・重複は整合性異常として検出する。
+                if payload["version"] != len(deliverable.versions) + 1:
+                    raise ValueError("deliverable version gap or duplicate")
+                deliverable.versions.append({
+                    "version": payload["version"], "content": payload["content"],
+                    "sha256": payload["sha256"]})
+            elif etype == "RoundStarted":
+                coord.rounds[payload["round_id"]] = Round(
+                    payload["round_id"], payload["deliverable_id"],
+                    list(payload["required_reviewers"]))
+            elif etype == "OpinionSubmitted":
+                coord.rounds[payload["round_id"]].opinions[payload["member_id"]] = {
+                    "opinion": payload["opinion"], "sha256": _hash_obj(payload["opinion"])}
+            elif etype == "RoundCompleted":
+                rnd = coord.rounds[payload["round_id"]]
+                rnd.revision_version = payload.get("revision_version")
+                rnd.no_revision_reason = payload.get("no_revision_reason")
+            elif etype == "AcceptanceRecorded":
+                acceptance = Acceptance(
+                    format_ok=payload["format_ok"], content_ok=payload["content_ok"],
+                    human_decision=payload["human_decision"], human_by=payload["human_by"])
+                coord.acceptances[payload["deliverable_id"]] = acceptance
+            coord.trace.append({"event_id": event["event_id"], "event_type": etype,
+                                "work_id": event["work_id"], "payload": payload})
+        return coord
+
+
+def parse_runtime_output(text: str) -> dict:
+    """Why: Runtime出力は厳密JSONオブジェクトのみ受理し、不正出力を
+    成功扱いしない。終了コード0と成果物の正しさは別判定。"""
+    return strict_json_object(text)

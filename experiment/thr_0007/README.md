@@ -43,3 +43,33 @@ python3 -m unittest discover -s experiment/thr_0007 -v
 未証明のまま: 実機、実モデル品質、ロード/切替/解放、RAM・発熱・電池・
 背景制約、意味的漏えい検出、独立レビュー品質そのもの。CIは未確認
 （workflowはmain pushのみで本ブランチのテストはCI対象外）。
+
+## Coordinator end-to-end骨格追加（2026-12-13）
+
+たかひろ指示により、みゅーちゃん検証ブランチで引き続き実装した。
+個別契約が一連のワークフローとしてつながるかを検証する実験モデルで、
+仕様Fix・技術選定Fix・製品実装GOではない。
+
+追加対象（coordinator.py、test_coordinator_e2e.py 18件。合計50件）:
+- MemberId/Role/RuntimeId/ModelId分離、モデル交換後も履歴・成果物保持
+- Request作成のMessageId冪等性、内容違い再送の拒否、1通1宛先
+- 訂正Messageは元Message参照の新規Messageで、受信だけで自動中断しない
+- DeliverableId/Version分離、提出＝Work完了・受入ではない
+- Round正常完了（必須全提出＋改訂版または理由付き改訂不要）と
+  未完了終了の区別、初期見解の不変性
+- 独立初期見解スナップショットに他者見解・提出状況・件数を含めない
+- 人間途中介入（指示変更で承認リセット、停止要求/確認/再開の分離）
+- DispatchUnknown未解消では再開不可・自動再試行禁止、照合解消後再開可
+- ModelSlotによる単一モデル順次ロード・実行・解放、解放失敗時は
+  次モデル起動を止める、漏えい検出時はロード前にDispatchを止める
+- 順次実行のTrace記録（Member/Model/Runtime/ProcessRunId/
+  入力スナップショットハッシュ/結果）
+- 形式検証・内容検証・人間受入の分離をCoordinator経由で実施
+- Coordinator破棄後の永続イベントからの再構築（Request/Work/
+  Deliverable/Round/受入）、Version欠落の整合性異常検出
+- Runtime出力の厳密JSON判定（末尾ゴミ・配列・重複キー・NaN拒否）
+
+未証明のまま: 実機、実モデル品質、判断独立性、ロード/切替/解放の
+実RAM・時間、発熱・電池・背景制約、意味的漏えい検出。
+Fake Runtime応答は固定でありR2独立性の証拠にならない。
+CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）。
