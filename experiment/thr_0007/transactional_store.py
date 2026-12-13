@@ -88,7 +88,8 @@ class TransactionalEventStore:
                 self.conn.execute("BEGIN IMMEDIATE")
                 old=self._existing_receipt(command_id,rh)
                 if old is not None:
-                    self.conn.execute("ROLLBACK");return old
+                    self.conn.execute("ROLLBACK")
+                    return {**old, "replayed": True}
                 receipt=self._insert_events(self.conn,command_id,rh,request["events"],expected_sequence)
                 if domain_mutation:domain_mutation(self.conn,receipt)
                 self.conn.execute("COMMIT")
@@ -96,7 +97,7 @@ class TransactionalEventStore:
                 if self.conn.in_transaction:self.conn.execute("ROLLBACK")
                 try:committed=self._existing_receipt(command_id,rh)
                 except Exception as err:raise CommitUnknown(f"cannot reconcile command {command_id}") from err
-                if committed is not None:return committed
+                if committed is not None:return {**committed, "replayed": False}
                 raise
             if self.after_commit_hook:
                 try:self.after_commit_hook()
@@ -104,8 +105,8 @@ class TransactionalEventStore:
                     try:committed=self._existing_receipt(command_id,rh)
                     except Exception as err:raise CommitUnknown(f"commit acknowledgement unknown for {command_id}") from err
                     if committed is None:raise CommitUnknown(f"commit outcome unknown for {command_id}") from exc
-                    return committed
-            return receipt
+                    return {**committed, "replayed": False}
+            return {**receipt, "replayed": False}
     def append_command(self,command_id,events,expected_sequence):
         return self._run_transaction(command_id,{"events":events},expected_sequence)
     def request_action(self,command_id,action_id,tool,args_hash,instruction_hash,expected_sequence):
@@ -134,13 +135,17 @@ class TransactionalEventStore:
         if (action[0],action[1],action[2])!=(tool,args_hash,instruction_hash):raise ApprovalError("action target or content changed")
         approval=self.conn.execute("SELECT action_id,tool,args_hash,instruction_hash,expires_at,consumed_by_action_id FROM approvals WHERE approval_id=?",(approval_id,)).fetchone()
         if approval is None:raise ApprovalError("approval not found")
-        if approval[5] is not None:raise ApprovalError("approval already consumed")
         if (approval[0],approval[1],approval[2],approval[3])!=(action_id,tool,args_hash,instruction_hash):raise ApprovalError("approval binding mismatch")
-        if approval[4]<=now:raise ApprovalError("approval expired")
         events=[
           {"event_type":"ApprovalConsumed","action_id":action_id,"payload":{"approval_id":approval_id,"action_id":action_id}},
           {"event_type":"DispatchStarted","action_id":action_id,"payload":{"action_id":action_id,"tool":tool,"args_hash":args_hash,"instruction_hash":instruction_hash,"approval_id":approval_id}}]
         request={"action_id":action_id,"tool":tool,"args_hash":args_hash,"instruction_hash":instruction_hash,"approval_id":approval_id,"events":events}
+        # A retry with the same command id must reconcile the existing receipt before
+        # checking consumption/expiry; it must never invoke the executor again.
+        replay=self._existing_receipt(command_id,canonical_hash(request))
+        if replay is not None:return {**replay, "replayed": True}
+        if approval[5] is not None:raise ApprovalError("approval already consumed")
+        if approval[4]<=now:raise ApprovalError("approval expired")
         def mutate(conn,receipt):
             changed=conn.execute("UPDATE approvals SET consumed_by_action_id=? WHERE approval_id=? AND consumed_by_action_id IS NULL",(action_id,approval_id)).rowcount
             if changed!=1:raise ApprovalError("approval concurrently consumed")
@@ -165,7 +170,10 @@ class DispatchCoordinator:
     def dispatch(self,action_id,tool,args,instruction_hash,approval_id,executor,command_id,expected_sequence,now=None):
         if self.halted:raise StoreError("coordinator halted; reconstruct before continuing")
         args_hash=canonical_hash(args)
-        self.store.prepare_dispatch(command_id,action_id,tool,args_hash,instruction_hash,approval_id,expected_sequence,now=now)
+        dispatch_receipt=self.store.prepare_dispatch(command_id,action_id,tool,args_hash,instruction_hash,approval_id,expected_sequence,now=now)
+        if dispatch_receipt.get("replayed"):
+            return {"action_id":action_id,"outcome":self.store.dispatch_state(action_id),
+                    "replayed":True,"executor_called":False}
         if self.store.conn.in_transaction:
             self.halted=True;raise StoreError("refusing executor call inside a DB transaction")
         try:output=executor(args)
