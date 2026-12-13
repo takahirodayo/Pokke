@@ -152,6 +152,39 @@ class TestAtomicity(unittest.TestCase):
         self.assertNotIn("d1", coord.deliverables)
 
 
+    def test_nested_multi_event_command_is_all_or_nothing(self):
+        coord = make()
+        coord.create_work("w1", "author", "x")
+        coord.set_work_state("w1", WorkState.IN_PROGRESS)
+        coord.submit_deliverable("d1", "w1", "author", "version one")
+        coord.start_round("r1", "d1", ["reviewer"])
+        coord.submit_opinion("r1", "reviewer", "reviewed")
+        before = len(coord.store.load())
+        before_event_seq = coord._event_seq
+        def fail_second(ordinal):
+            if ordinal == 2:
+                raise RuntimeError("fail second event in command batch")
+        coord.store.before_insert_hook = fail_second
+        with self.assertRaises(RuntimeError):
+            coord.complete_round_with_revision("r1", "version two")
+        self.assertEqual(len(coord.store.load()), before)
+        self.assertEqual(coord.deliverables["d1"].latest()["version"], 1)
+        self.assertIsNone(coord.rounds["r1"].revision_version)
+        self.assertEqual(coord._event_seq, before_event_seq)
+        coord.store.before_insert_hook = None
+        self.assertEqual(coord.complete_round_with_revision("r1", "version two"), 2)
+        self.assertEqual(coord.deliverables["d1"].latest()["content"], "version two")
+
+    def test_commit_ack_loss_is_reconciled_without_memory_rollback(self):
+        coord = make()
+        coord.store.after_commit_hook = lambda: (_ for _ in ()).throw(
+            OSError("simulated commit acknowledgement loss"))
+        coord.create_work("w1", "author", "x")
+        self.assertIn("w1", coord.works)
+        self.assertEqual(len(coord.store.load()), 1)
+        self.assertEqual(coord.store.load()[0]["event_type"], "WorkCreated")
+
+
 class TestManifestStrict(unittest.TestCase):
     def manifest(self):
         coord = make()
