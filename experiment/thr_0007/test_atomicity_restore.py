@@ -120,12 +120,12 @@ class TestAtomicity(unittest.TestCase):
         coord = make()
         coord.create_work("w1", "author", "x")
         coord.set_work_state("w1", WorkState.IN_PROGRESS)
-        original = coord.store.append
+        original = coord.store.append_many
 
         def boom(*a, **k):
             raise RuntimeError("append failed (simulated)")
 
-        coord.store.append = boom
+        coord.store.append_many = boom
         return coord, original
 
     def test_append_failure_rolls_back_dispatch(self):
@@ -135,7 +135,7 @@ class TestAtomicity(unittest.TestCase):
         # Why: メモリだけ進んで再起動でActionId再利用可能に戻る穴を塞ぐ
         self.assertNotIn("a1", coord.used_action_ids)
         self.assertIsNone(coord.works["w1"].action_id)
-        coord.store.append = original
+        coord.store.append_many = original
         coord.begin_dispatch("w1", "a1")  # 永続化できれば成立する
         self.assertIn("a1", coord.used_action_ids)
 
