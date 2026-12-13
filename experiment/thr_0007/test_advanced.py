@@ -158,6 +158,56 @@ class ToolDispatchTest(unittest.TestCase):
         self.assertEqual(rebuilt.tool_calls[0]["outcome"], "succeeded")
 
 
+    def test_unclassified_executor_exception_is_unknown(self):
+        coord, _, _ = make_coord()
+        gate = make_gate()
+        gate.approve("ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        def unexpected(args):
+            raise RuntimeError("executor transport failed")
+        rec = coord.dispatch_tool_call("w1", "act-1", "send_mail", {"to": "x"},
+                                       gate, unexpected, "ap1")
+        self.assertEqual(rec["outcome"], "unknown")
+        self.assertEqual(rec["unknown_kind"], "side_effect")
+        self.assertFalse(rec["auto_retry_allowed"])
+        self.assertEqual(coord.works["w1"].dispatch_state, DispatchState.UNKNOWN)
+
+    def test_tool_outcome_emit_failure_does_not_roll_back_dispatch_result(self):
+        coord, _, _ = make_coord()
+        gate = make_gate()
+        gate.approve("ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        original_emit = coord._emit
+        def fail_outcome(event_type, *args, **kwargs):
+            if event_type == "ToolCallOutcome":
+                raise RuntimeError("outcome append failed")
+            return original_emit(event_type, *args, **kwargs)
+        coord._emit = fail_outcome
+        with self.assertRaises(RuntimeError):
+            coord.dispatch_tool_call("w1", "act-1", "send_mail", {"to": "x"},
+                                     gate, lambda a: {"sent": True}, "ap1")
+        self.assertEqual(coord.works["w1"].dispatch_state, DispatchState.SUCCEEDED)
+        self.assertEqual(coord.works["w1"].action_id, "act-1")
+        self.assertEqual(coord.tool_calls[0]["outcome"], "succeeded")
+
+    def test_tool_dispatched_record_failure_prevents_executor_and_keeps_started(self):
+        coord, _, _ = make_coord()
+        gate = make_gate()
+        gate.approve("ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        calls = []
+        original_emit = coord._emit
+        def fail_dispatched(event_type, *args, **kwargs):
+            if event_type == "ToolCallDispatched":
+                raise RuntimeError("dispatch detail append failed")
+            return original_emit(event_type, *args, **kwargs)
+        coord._emit = fail_dispatched
+        with self.assertRaises(RuntimeError):
+            coord.dispatch_tool_call("w1", "act-1", "send_mail", {"to": "x"},
+                                     gate, lambda a: calls.append(a), "ap1")
+        self.assertEqual(calls, [])
+        self.assertEqual(coord.works["w1"].dispatch_state, DispatchState.DISPATCH_STARTED)
+        self.assertEqual(coord.recover_inflight_dispatches("takahiro"), ["w1"])
+        self.assertEqual(coord.works["w1"].dispatch_state, DispatchState.UNKNOWN)
+
+
 class CrashRecoveryTest(unittest.TestCase):
     def test_inflight_becomes_unknown_after_reconstruct(self):
         coord, store, members = make_coord()
