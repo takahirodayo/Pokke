@@ -60,6 +60,7 @@ class Approval:
     bound_args_hash: str
     approved_by: str
     expires_at_tick: int
+    instruction_hash: str | None = None
     consumed: bool = False
 
 
@@ -91,7 +92,8 @@ class PolicyGate:
         self.tick += ticks
 
     def approve(self, approval_id: str, tool: str, args: dict,
-                approved_by: str, ttl_ticks: int) -> Approval:
+                approved_by: str, ttl_ticks: int,
+                instruction_hash: str | None = None) -> Approval:
         if tool not in self.tools:
             raise ValueError("cannot approve unregistered tool")
         if not approved_by.strip():
@@ -101,13 +103,15 @@ class PolicyGate:
         if approval_id in self.approvals:
             raise ValueError("duplicate approval_id")
         approval = Approval(approval_id, tool, args_hash(tool, args),
-                            approved_by, self.tick + ttl_ticks)
+                            approved_by, self.tick + ttl_ticks,
+                            instruction_hash=instruction_hash)
         self.approvals[approval_id] = approval
         return approval
 
     def restore_approval(self, approval_id: str, tool: str,
                          bound_args_hash: str, approved_by: str,
-                         expires_at_tick: int, consumed: bool = False) -> Approval:
+                         expires_at_tick: int, consumed: bool = False,
+                         instruction_hash: str | None = None) -> Approval:
         """Restore a durable approval record from Trace after Coordinator rebuild."""
         if tool not in self.tools:
             raise ValueError("approval references an unregistered tool")
@@ -118,7 +122,8 @@ class PolicyGate:
         if approval_id in self.approvals:
             raise ValueError("duplicate approval_id in Trace")
         approval = Approval(approval_id, tool, bound_args_hash,
-                            approved_by, expires_at_tick, consumed)
+                            approved_by, expires_at_tick,
+                            instruction_hash=instruction_hash, consumed=consumed)
         self.approvals[approval_id] = approval
         return approval
 
@@ -134,7 +139,8 @@ class PolicyGate:
             if event_type == "ApprovalGranted":
                 gate.restore_approval(
                     payload["approval_id"], payload["tool"], payload["args_hash"],
-                    payload["approved_by"], payload["expires_at_tick"])
+                    payload["approved_by"], payload["expires_at_tick"],
+                    instruction_hash=payload.get("instruction_hash"))
             elif event_type == "ApprovalConsumed":
                 approval = gate.approvals.get(payload["approval_id"])
                 if approval is None:
@@ -142,13 +148,15 @@ class PolicyGate:
                 if approval.consumed:
                     raise ValueError("approval consumed more than once in Trace")
                 if (approval.tool != payload["tool"] or
-                        approval.bound_args_hash != payload["args_hash"]):
+                        approval.bound_args_hash != payload["args_hash"] or
+                        approval.instruction_hash != payload.get("instruction_hash")):
                     raise ValueError("ApprovalConsumed binding mismatch")
                 approval.consumed = True
         return gate
 
     def authorize(self, tool: str, args: dict,
-                  approval_id: str | None = None) -> dict:
+                  approval_id: str | None = None,
+                  instruction_hash: str | None = None) -> dict:
         """実行可否を判定し、承認を消費する。
 
         Why: 判定と消費を分離すると同じ承認で二重実行できるため、
@@ -169,8 +177,9 @@ class PolicyGate:
             raise ValueError("approval already consumed")
         if self.tick > approval.expires_at_tick:
             raise ValueError("approval expired")
-        if approval.tool != tool or approval.bound_args_hash != args_hash(tool, args):
-            raise ValueError("approval does not bind to this tool/args")
+        if (approval.tool != tool or approval.bound_args_hash != args_hash(tool, args) or
+                (approval.instruction_hash is not None and approval.instruction_hash != instruction_hash)):
+            raise ValueError("approval does not bind to this tool/args/instruction")
         approval.consumed = True
         return {"tool": tool, "side_effect": spec.side_effect.value,
                 "approval_id": approval_id, "approved_by": approval.approved_by,
