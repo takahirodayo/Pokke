@@ -61,6 +61,9 @@ EVENT_CATALOG: dict[str, tuple[str, tuple[str, ...]]] = {
     "StopRequested": ("Canonical", ("by",)),
     "StopConfirmed": ("Canonical", ("by",)),
     "WorkApproved": ("Canonical", ("by",)),
+    "ActionRequested": ("Canonical", ("action_id", "tool", "args_hash", "instruction_version", "instruction_hash")),
+    "ApprovalGranted": ("Canonical", ("approval_id", "tool", "args_hash", "approved_by", "expires_at_tick", "instruction_hash")),
+    "ApprovalConsumed": ("Canonical", ("approval_id", "action_id", "tool", "args_hash", "instruction_hash")),
     "WorkRejected": ("Canonical", ("by", "reason")),
     "InstructionChanged": ("Canonical", ("instruction", "by", "instruction_version")),
     "DispatchStarted": ("Canonical", ("action_id",)),
@@ -708,6 +711,37 @@ class Coordinator:
         self.works[work_id].approve(by)
         self._emit("WorkApproved", work_id, {"by": by}, correlation_id=work_id)
 
+    def grant_tool_approval(self, work_id: str, gate: PolicyGate,
+                            approval_id: str, tool: str, args: dict,
+                            approved_by: str, ttl_ticks: int):
+        """Persist a target-bound approval before it can be used for dispatch."""
+        if self._halted:
+            raise RuntimeError("Coordinator halted; reconstruct from EventStore")
+        work = self.works[work_id]
+        instruction_hash = _hash_obj({
+            "instruction": work.instruction,
+            "instruction_version": work.instruction_version})
+        approval = gate.approve(approval_id, tool, args, approved_by,
+                                ttl_ticks, instruction_hash=instruction_hash)
+        try:
+            self._persist_tool_approval(work_id, approval)
+        except Exception:
+            if not self._halted:
+                gate.approvals.pop(approval_id, None)
+            raise
+        return approval
+
+    @_atomic
+    def _persist_tool_approval(self, work_id: str, approval) -> None:
+        self._emit("ApprovalGranted", work_id, {
+            "approval_id": approval.approval_id,
+            "tool": approval.tool,
+            "args_hash": approval.bound_args_hash,
+            "approved_by": approval.approved_by,
+            "expires_at_tick": approval.expires_at_tick,
+            "instruction_hash": approval.instruction_hash,
+        }, correlation_id=approval.approval_id)
+
     @_atomic
     def reject_work(self, work_id: str, by: str, reason: str) -> None:
         self.works[work_id].reject(by, reason)
@@ -751,49 +785,118 @@ class Coordinator:
                    correlation_id=work_id)
 
     # --- ツール呼び出し・クラッシュ復旧・スナップショット・削除 ---------
-    def dispatch_tool_call(self, work_id: str, action_id: str, tool: str,
-                           args: dict, gate: PolicyGate, executor,
-                           approval_id: str | None = None) -> dict:
-        """Why: ツール呼び出しをPolicy/Approval→Action→Dispatchの管理経路に
-        置く。承認なし・引数差し替え・未登録ツールはDispatch前に止め、
-        決定的拒否はfailed、曖昧な失敗は副作用Unknownとして人間照合に回す。
-        推論の不明と副作用の不明を混同しないための分離（提案）。"""
-        # Why: ActionId重複で失敗する呼び出しに承認を消費させない。
+    @_atomic
+    def _begin_tool_dispatch(self, work_id: str, action_id: str, tool: str,
+                             args: dict, gate: PolicyGate,
+                             approval_id: str | None) -> tuple[dict, dict]:
+        """Commit Intent, Approval consumption, DispatchStarted and dispatch detail together."""
         if action_id in self.used_action_ids:
             raise ValueError("action_id already used")
         if work_id not in self.works:
             raise ValueError("unknown work")
-        authorization = gate.authorize(tool, args, approval_id)
-        self.begin_dispatch(work_id, action_id)
+        work = self.works[work_id]
+        instruction_hash = _hash_obj({
+            "instruction": work.instruction,
+            "instruction_version": work.instruction_version})
+        authorization = gate.authorize(
+            tool, args, approval_id, instruction_hash=instruction_hash)
+        work.begin_dispatch(action_id)
+        self.used_action_ids.add(action_id)
         record = {"work_id": work_id, "action_id": action_id, "tool": tool,
                   "args_hash": authorization["args_hash"],
                   "side_effect": authorization["side_effect"],
-                  "approval_id": authorization["approval_id"]}
-        self._emit("ToolCallDispatched", work_id, dict(record), correlation_id=work_id)
+                  "approval_id": authorization["approval_id"],
+                  "instruction_version": work.instruction_version,
+                  "instruction_hash": instruction_hash}
+        self._emit("ActionRequested", work_id, {
+            "action_id": action_id, "tool": tool,
+            "args_hash": authorization["args_hash"],
+            "instruction_version": work.instruction_version,
+            "instruction_hash": instruction_hash,
+        }, correlation_id=action_id)
+        if authorization["approval_id"] is not None:
+            self._emit("ApprovalConsumed", work_id, {
+                "approval_id": authorization["approval_id"],
+                "action_id": action_id, "tool": tool,
+                "args_hash": authorization["args_hash"],
+                "instruction_hash": instruction_hash,
+            }, correlation_id=action_id)
+        self._emit("DispatchStarted", work_id, {
+            "action_id": action_id, "tool": tool,
+            "args_hash": authorization["args_hash"],
+            "instruction_version": work.instruction_version,
+            "instruction_hash": instruction_hash,
+            "approval_id": authorization["approval_id"],
+        }, correlation_id=action_id)
+        self._emit("ToolCallDispatched", work_id, dict(record),
+                   correlation_id=action_id)
+        return authorization, record
+
+    @_atomic
+    def _record_tool_outcome(self, work_id: str, record: dict) -> None:
+        work = self.works[work_id]
+        action_id = record["action_id"]
+        if record["outcome"] == "unknown":
+            work.mark_dispatch_unknown()
+            self._emit("DispatchUnknown", work_id, {
+                "action_id": action_id,
+                "unknown_kind": record.get("unknown_kind", UnknownKind.SIDE_EFFECT.value),
+                "reason": record.get("detail", "executor outcome unknown"),
+            }, correlation_id=action_id)
+        else:
+            work.mark_dispatch_result(work_id=work_id, succeeded=record["outcome"] == "succeeded")
+            self._emit("DispatchResult", work_id, {
+                "action_id": action_id,
+                "succeeded": record["outcome"] == "succeeded",
+            }, correlation_id=action_id)
+        self.tool_calls.append(dict(record))
+        self._emit("ToolCallOutcome", work_id, dict(record),
+                   correlation_id=action_id)
+
+    def dispatch_tool_call(self, work_id: str, action_id: str, tool: str,
+                           args: dict, gate: PolicyGate, executor,
+                           approval_id: str | None = None) -> dict:
+        """Persist approval/intent/dispatch before calling Executor outside the transaction."""
+        if self._halted:
+            raise RuntimeError("Coordinator halted; reconstruct from EventStore")
+        approval = gate.approvals.get(approval_id) if approval_id else None
+        was_consumed = approval.consumed if approval is not None else None
+        try:
+            authorization, record = self._begin_tool_dispatch(
+                work_id, action_id, tool, args, gate, approval_id)
+        except Exception:
+            # A known pre-commit failure may restore the in-memory approval.
+            # CommitUnknown halts the Coordinator; leave it consumed conservatively.
+            if approval is not None and not self._halted:
+                approval.consumed = was_consumed
+            raise
+
         try:
             output = executor(args)
         except DeterministicReject as exc:
-            self.mark_dispatch_result(work_id, succeeded=False)
             record.update({"outcome": "failed", "detail": str(exc)})
         except AmbiguousOutcome as exc:
-            self.mark_dispatch_unknown(work_id)
             record.update({"outcome": "unknown",
                            "unknown_kind": UnknownKind.SIDE_EFFECT.value,
                            "detail": str(exc), "auto_retry_allowed": False})
         except Exception as exc:
-            # Unclassified Executor exceptions do not prove non-execution.
-            # Keep the durable DispatchStarted and conservatively resolve to Unknown.
-            self.mark_dispatch_unknown(work_id)
+            # An unclassified exception is not proof of non-execution.
             record.update({"outcome": "unknown",
                            "unknown_kind": UnknownKind.SIDE_EFFECT.value,
                            "detail": f"{type(exc).__name__}: {exc}",
                            "auto_retry_allowed": False})
         else:
-            self.mark_dispatch_result(work_id, succeeded=True)
             record.update({"outcome": "succeeded", "output": output})
-        self.tool_calls.append(dict(record))
-        self._emit("ToolCallOutcome", work_id, dict(record), correlation_id=work_id)
+
+        try:
+            self._record_tool_outcome(work_id, record)
+        except Exception:
+            # The external call may already have happened. Keep DispatchStarted durable,
+            # halt this Coordinator and require reconstruction; never redispatch.
+            self._halted = True
+            raise
         return record
+
 
     @_atomic
     def recover_inflight_dispatches(self, recovered_by: str) -> list[str]:
