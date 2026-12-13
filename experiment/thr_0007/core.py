@@ -203,6 +203,10 @@ def detect_leak_normalized(snapshot: dict, forbidden_fragments: list[str]) -> li
     return [f for f in forbidden_fragments if f and _normalize_for_leak(f) in text]
 
 
+class CommitUnknown(RuntimeError):
+    """The batch commit could not be reconciled from durable rows."""
+
+
 class EventStore:
     """append-onlyイベント保存（SQLite、標準ライブラリのみ）。
 
@@ -235,31 +239,89 @@ class EventStore:
     def close(self) -> None:
         self.conn.close()
 
-    def append(self, event_id: str, event_type: str, work_id: str | None, payload: dict) -> int:
-        if not event_id.strip() or not event_type.strip():
+    def _validate_event(self, event: dict) -> str:
+        event_id, event_type = event["event_id"], event["event_type"]
+        work_id, payload = event.get("work_id"), event.get("payload")
+        if not isinstance(event_id, str) or not event_id.strip() or not isinstance(event_type, str) or not event_type.strip():
             raise ValueError("event_id/event_type required")
         if not isinstance(payload, dict):
             raise ValueError("payload must be a JSON object")
         if event_type == "WorkStateChanged":
-            # Why: payload検証不足（to欠落でKeyError）を入口で拒否する。
             if payload.get("to") not in {s.value for s in WorkState}:
                 raise ValueError("WorkStateChanged payload.to must be a valid WorkState")
             if not work_id:
                 raise ValueError("WorkStateChanged requires work_id")
-        # Why: NaN/Infinity入りpayloadはSQLite CHECKでIntegrityErrorになり、
-        # 呼び出し側が検証エラーとして扱えない。入口でValueErrorに統一する。
         try:
-            encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True,
-                                 allow_nan=False)
+            return json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"payload is not strict JSON: {exc}") from exc
+
+    def append(self, event_id: str, event_type: str, work_id: str | None, payload: dict) -> int:
+        return self.append_many([{"event_id": event_id, "event_type": event_type,
+                                  "work_id": work_id, "payload": payload}])[0]
+
+    def append_many(self, events: list[dict]) -> list[int]:
+        """Persist a command's complete event batch in one SQLite transaction."""
+        if not events:
+            return []
+        prepared = [(event, self._validate_event(event)) for event in events]
+        ids = [event["event_id"] for event, _ in prepared]
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate EventId inside batch")
+
+        def reconcile(original_error):
+            try:
+                placeholders = ",".join("?" for _ in ids)
+                rows = self.conn.execute(
+                    f"SELECT seq,event_id,event_type,work_id,payload FROM events WHERE event_id IN ({placeholders})",
+                    ids).fetchall()
+                by_id = {row[1]: row for row in rows}
+                if not rows:
+                    raise original_error
+                if len(rows) != len(prepared):
+                    raise CommitUnknown("partial event batch observed after commit error")
+                seqs = []
+                for event, encoded in prepared:
+                    row = by_id[event["event_id"]]
+                    if (row[2], row[3], row[4]) != (event["event_type"], event.get("work_id"), encoded):
+                        raise CommitUnknown("EventId exists with different persisted content")
+                    seqs.append(int(row[0]))
+                return seqs
+            except CommitUnknown:
+                raise
+            except Exception as reconcile_error:
+                if reconcile_error is original_error:
+                    raise
+                raise CommitUnknown("cannot reconcile event batch commit") from reconcile_error
+
         with self._lock:
-            cur = self.conn.execute(
-                "INSERT INTO events(event_id,event_type,work_id,payload) VALUES(?,?,?,?)",
-                (event_id, event_type, work_id, encoded),
-            )
-            self.conn.commit()
-            return int(cur.lastrowid)
+            self.conn.execute("BEGIN IMMEDIATE")
+            seqs = []
+            try:
+                for ordinal, (event, encoded) in enumerate(prepared, start=1):
+                    if getattr(self, "before_insert_hook", None):
+                        self.before_insert_hook(ordinal)
+                    cur = self.conn.execute(
+                        "INSERT INTO events(event_id,event_type,work_id,payload) VALUES(?,?,?,?)",
+                        (event["event_id"], event["event_type"], event.get("work_id"), encoded))
+                    seqs.append(int(cur.lastrowid))
+            except Exception:
+                if self.conn.in_transaction:
+                    self.conn.rollback()
+                raise
+            try:
+                self.conn.commit()
+            except Exception as exc:
+                if self.conn.in_transaction:
+                    self.conn.rollback()
+                return reconcile(exc)
+            hook = getattr(self, "after_commit_hook", None)
+            if hook:
+                try:
+                    hook()
+                except Exception as exc:
+                    return reconcile(exc)
+            return seqs
 
     def load(self) -> list[dict]:
         rows = self.conn.execute(
