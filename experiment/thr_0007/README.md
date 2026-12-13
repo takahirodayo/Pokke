@@ -214,3 +214,20 @@ CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）�
 - CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）。
   提案・未合意であり、設計合意・仕様Fix・技術選定Fix・実機検証・
   製品実装GOではない
+
+追加（2026-12-13 運用境界）:
+- operations.py: 代理実行の記録主体分離（principal/executor/recorder、
+  委任範囲・期限・自己承認禁止）、単調時計と順序正本
+  （EventSequenceが正本、壁時計は表示用、boot跨ぎ比較禁止）、
+  ストレージ不足復旧手順（Dispatch停止→正本保全→派生のみ解放→
+  前提再確認→再開、正本自動削除なし）、削除とappend-only衝突の
+  方式比較（tombstone/crypto_shredding/compaction/physical_rewrite、
+  主張範囲付き・方式未決）、評価者負担・盲検運用設計
+  （隠す項目・自己評価禁止・負担上限・裁定者分離）、
+  モデル配布形態・ライセンス判断材料（形態別・不明は主張禁止）
+- test_operations.py: 上記33件
+- DESIGN_ALIGNMENT.md 第9節に全文整理。v0.3本文は変更なし
+- テスト: 合計253件成功（ローカル。既存220＋33）
+- CIは未確認（workflowはmain pushのみで本ブランチはCI対象外）。
+  提案・未合意であり、設計合意・仕様Fix・技術選定Fix・実機検証・
+  製品実装GOではない
