@@ -141,7 +141,7 @@ class ToolDispatchTest(unittest.TestCase):
         coord.begin_dispatch("w1", "act-1")
         coord.mark_dispatch_result("w1", True)
         coord.create_work("w2", "designer", "別作業")
-        coord.grant_tool_approval("w1", gate, "ap1", "send_mail", {"to": "x"}, "takahiro", 10)
+        coord.grant_tool_approval("w2", gate, "ap1", "send_mail", {"to": "x"}, "takahiro", 10)
         with self.assertRaises(ValueError):
             coord.dispatch_tool_call("w2", "act-1", "send_mail", {"to": "x"},
                                      gate, lambda a: {}, "ap1")
@@ -156,7 +156,25 @@ class ToolDispatchTest(unittest.TestCase):
         rebuilt = Coordinator.reconstruct(store, members)
         self.assertEqual(len(rebuilt.tool_calls), 1)
         self.assertEqual(rebuilt.tool_calls[0]["outcome"], "succeeded")
+        restored_gate = PolicyGate.from_events(store.load(), list(gate.tools.values()))
+        self.assertTrue(restored_gate.approvals["ap1"].consumed)
+        self.assertEqual(restored_gate.approvals["ap1"].approved_by, "takahiro")
+        self.assertIsNotNone(restored_gate.approvals["ap1"].instruction_hash)
 
+
+    def test_instruction_change_invalidates_persisted_approval(self):
+        coord, _, _ = make_coord()
+        gate = make_gate()
+        coord.grant_tool_approval("w1", gate, "ap1", "send_mail",
+                                  {"to": "x"}, "takahiro", 10)
+        coord.change_instruction("w1", "指示変更後", "takahiro")
+        called = []
+        with self.assertRaises(ValueError):
+            coord.dispatch_tool_call("w1", "act-1", "send_mail", {"to": "x"},
+                                     gate, lambda a: called.append(a), "ap1")
+        self.assertEqual(called, [])
+        self.assertFalse(gate.approvals["ap1"].consumed)
+        self.assertEqual(coord.works["w1"].dispatch_state, DispatchState.NOT_DISPATCHED)
 
     def test_unclassified_executor_exception_is_unknown(self):
         coord, _, _ = make_coord()
