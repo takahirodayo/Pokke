@@ -1,8 +1,16 @@
-import { createStore, seedStore } from "./store.js";
+import { initializeStore } from "./bootstrap.js";
+import { isModalSubmit } from "./modal.js";
 
-const storage = window.localStorage;
-const store = createStore(storage);
-seedStore(store);
+let storage = null;
+let startup;
+try {
+  storage = window.localStorage;
+  startup = initializeStore(storage);
+} catch (error) {
+  startup = { store:null, raw:null, error, reason:"storage-access" };
+}
+const store = startup.store;
+let recoveryRaw = startup.raw;
 const app = document.querySelector("#app");
 const modal = document.querySelector("#modal");
 const modalTitle = document.querySelector("#modal-title");
@@ -18,23 +26,56 @@ const shortDate = value => new Intl.DateTimeFormat("ja-JP", { month:"numeric", d
 const statusLabel = value => ({ todo:"未着手", doing:"進行中", interrupted:"中断中", done:"完了", cancelled:"中止" }[value] ?? value);
 const acceptanceLabel = value => ({ pending:"確認待ち", accepted:"受入済み", rejected:"差し戻し", blocked:"保留" }[value] ?? value);
 
-function toast(message) {
+function toast(message, persistent = false) {
   toastNode.textContent = message;
   toastNode.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastNode.classList.remove("show"), 2200);
+  if (!persistent) toastTimer = setTimeout(() => toastNode.classList.remove("show"), 2200);
+}
+
+function showStorageFailure(error) {
+  if (modal.open) modal.close();
+  toast("保存状態を確認できません。二重登録を避けるため同じ操作を繰り返さず、再読み込みして記録を確認してください。", true);
+}
+
+function exportRecoveryRaw() {
+  if (recoveryRaw === null || recoveryRaw === undefined) return;
+  const blob = new Blob([recoveryRaw], { type:"application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "pokke-recovery-raw.json";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function renderInitializationError() {
+  const reason = startup.reason;
+  const message = reason === "invalid-data"
+    ? "保存データのJSON形式を読み取れませんでした。元データは変更していません。"
+    : reason === "storage-read" || reason === "storage-access"
+      ? "このブラウザのローカル保存領域を読み取れません。ブラウザ設定やプライベートモードを確認してください。"
+      : "初期化中に保存エラーが発生しました。既存データを自動削除・初期化していません。";
+  app.innerHTML = '<div class="empty-state"><div class="empty-icon">!</div><h2>保存データを開けません</h2><p>' + esc(message) + '</p><p class="subcopy">データ保護のため、サンプルデータへの自動リセットは行いません。</p>' +
+    (recoveryRaw !== null && recoveryRaw !== undefined ? '<button class="secondary-button" data-action="export-recovery">読み取れた元データを書き出す</button>' : '') +
+    '</div>';
 }
 
 function openModal(title, fields, onSubmit, submitLabel = "保存する") {
   modalTitle.textContent = title;
   modalBody.innerHTML = fields;
-  modalActions.innerHTML = '<button class="quiet-button" type="button" data-modal-cancel>キャンセル</button><button class="primary-button" type="submit">' + esc(submitLabel) + '</button>';
+  modalActions.innerHTML = '<button class="quiet-button" type="button" data-modal-cancel>キャンセル</button><button class="primary-button" type="submit" data-modal-submit="true">' + esc(submitLabel) + '</button>';
   modal.showModal();
   modalBody.querySelector("input,textarea,select")?.focus();
   modal.onsubmit = event => {
     event.preventDefault();
-    const values = Object.fromEntries([...modalBody.querySelectorAll("[name]")].map(el => [el.name, el.value]));
-    if (onSubmit(values) !== false) modal.close();
+    if (!isModalSubmit(event.submitter)) return;
+    try {
+      const values = Object.fromEntries([...modalBody.querySelectorAll("[name]")].map(el => [el.name, el.value]));
+      if (onSubmit(values) !== false) modal.close();
+    } catch (error) {
+      showStorageFailure(error);
+    }
   };
 }
 
@@ -43,7 +84,9 @@ function emptyState(icon, title, text, action = "") {
 }
 
 function render() {
-  const state = store.getState();
+  if (!store) { renderInitializationError(); return; }
+  let state;
+  try { state = store.getState(); } catch (error) { showStorageFailure(error); return; }
   document.querySelectorAll(".nav-item").forEach(node => node.classList.toggle("active", node.dataset.view === currentView));
   const pending = state.deliverables.filter(x => x.acceptance === "pending").length;
   document.querySelector("#inbox-count").textContent = pending ? String(pending) : "";
@@ -216,7 +259,13 @@ document.querySelector("#profile-button").addEventListener("click", () => showVi
 app.addEventListener("click", event => {
   const target = event.target.closest("[data-action]");
   if (!target) return;
+  if (target.dataset.action === "export-recovery") {
+    try { exportRecoveryRaw(); } catch (error) { showStorageFailure(error); }
+    return;
+  }
+  if (!store) return;
   const { action, id } = target.dataset;
+  try {
   if (action === "navigate") showView(target.dataset.view);
   if (action === "new-thread") openNewThread();
   if (action === "new-work") openNewWork(target.dataset.threadId || null);
@@ -242,6 +291,9 @@ app.addEventListener("click", event => {
     }, "リセットする");
   }
   if (action === "modal-cancel") modal.close();
+  } catch (error) {
+    showStorageFailure(error);
+  }
 });
 
 app.addEventListener("submit", event => {
@@ -251,12 +303,16 @@ app.addEventListener("submit", event => {
   const body = formData.get("body")?.toString().trim();
   const sender = formData.get("sender")?.toString() || "自分";
   if (!body || !selectedThreadId) return;
-  store.addMessage(selectedThreadId, sender, body);
-  render(); toast("メッセージを端末内に記録しました");
+  try {
+    store.addMessage(selectedThreadId, sender, body);
+    render(); toast("メッセージを端末内に記録しました");
+  } catch (error) {
+    showStorageFailure(error);
+  }
 });
 modal.addEventListener("click", event => { if (event.target.closest("[data-modal-cancel]") || event.target === modal) modal.close(); });
 modal.addEventListener("close", () => { modal.onsubmit = null; });
 render();
-if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+if (store && "serviceWorker" in navigator && location.protocol.startsWith("http")) {
   window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
 }
