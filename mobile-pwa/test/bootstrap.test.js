@@ -80,3 +80,17 @@ test("既存イベントがある場合は内容を変更しない", () => {
   assert.ok(result.store);
   assert.equal(storage.getItem(STORAGE_KEY), raw);
 });
+
+
+test("通常操作のsetItem失敗は既存データを変更せず例外として通知する", () => {
+  const raw = JSON.stringify([{ eventId:"e1", sequence:1, type:"THREAD_CREATED", occurredAt:"2026-12-14T00:00:00Z", payload:{ threadId:"t1", title:"existing" } }]);
+  const values = new Map([[STORAGE_KEY, raw]]);
+  const storage = {
+    getItem(key) { return values.get(key) ?? null; },
+    setItem() { throw new Error("quota"); }
+  };
+  const result = initializeStore(storage);
+  assert.ok(result.store);
+  assert.throws(() => result.store.createThread("new"), /quota/);
+  assert.equal(storage.getItem(STORAGE_KEY), raw);
+});

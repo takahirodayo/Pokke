@@ -85,21 +85,24 @@ function emptyState(icon, title, text, action = "") {
 
 function render() {
   if (!store) { renderInitializationError(); return; }
-  let state;
-  try { state = store.getState(); } catch (error) { showStorageFailure(error); return; }
-  document.querySelectorAll(".nav-item").forEach(node => node.classList.toggle("active", node.dataset.view === currentView));
-  const pending = state.deliverables.filter(x => x.acceptance === "pending").length;
-  document.querySelector("#inbox-count").textContent = pending ? String(pending) : "";
-  if (selectedThreadId && currentView === "threads") {
-    app.innerHTML = renderThreadDetail(state, selectedThreadId);
-    return;
+  try {
+    const state = store.getState();
+    document.querySelectorAll(".nav-item").forEach(node => node.classList.toggle("active", node.dataset.view === currentView));
+    const pending = state.deliverables.filter(x => x.acceptance === "pending").length;
+    document.querySelector("#inbox-count").textContent = pending ? String(pending) : "";
+    if (selectedThreadId && currentView === "threads") {
+      app.innerHTML = renderThreadDetail(state, selectedThreadId);
+      return;
+    }
+    selectedThreadId = null;
+    if (currentView === "inbox") app.innerHTML = renderInbox(state);
+    if (currentView === "threads") app.innerHTML = renderThreads(state);
+    if (currentView === "work") app.innerHTML = renderWork(state);
+    if (currentView === "docs") app.innerHTML = renderDocs(state);
+    if (currentView === "settings") app.innerHTML = renderSettings();
+  } catch (error) {
+    showStorageFailure(error);
   }
-  selectedThreadId = null;
-  if (currentView === "inbox") app.innerHTML = renderInbox(state);
-  if (currentView === "threads") app.innerHTML = renderThreads(state);
-  if (currentView === "work") app.innerHTML = renderWork(state);
-  if (currentView === "docs") app.innerHTML = renderDocs(state);
-  if (currentView === "settings") app.innerHTML = renderSettings();
 }
 
 function threadRow(thread) {
