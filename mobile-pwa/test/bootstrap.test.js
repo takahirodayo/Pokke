@@ -94,3 +94,42 @@ test("通常操作のsetItem失敗は既存データを変更せず例外とし�
   assert.throws(() => result.store.createThread("new"), /quota/);
   assert.equal(storage.getItem(STORAGE_KEY), raw);
 });
+
+
+test("イベント配列内の不正なレコードを検出し元データを保持する", () => {
+  const raw = JSON.stringify([null]);
+  const storage = memoryStorage(raw);
+  const result = initializeStore(storage);
+  assert.equal(result.store, null);
+  assert.equal(result.reason, "invalid-data");
+  assert.equal(result.raw, raw);
+  assert.equal(storage.getItem(STORAGE_KEY), raw);
+});
+
+test("空文字の保存値を空ストアとして上書きしない", () => {
+  const raw = "";
+  const storage = memoryStorage(raw);
+  const result = initializeStore(storage);
+  assert.equal(result.store, null);
+  assert.equal(result.reason, "invalid-data");
+  assert.equal(result.raw, raw);
+  assert.equal(storage.getItem(STORAGE_KEY), raw);
+});
+
+test("イベント連番の欠落・重複ID・未知イベントを拒否する", () => {
+  const invalidCases = [
+    [{ eventId:"e1", sequence:2, type:"THREAD_CREATED", occurredAt:"2026-12-14T00:00:00Z", payload:{threadId:"t1",title:"x"} }],
+    [
+      { eventId:"e1", sequence:1, type:"THREAD_CREATED", occurredAt:"2026-12-14T00:00:00Z", payload:{threadId:"t1",title:"x"} },
+      { eventId:"e1", sequence:2, type:"THREAD_CREATED", occurredAt:"2026-12-14T00:00:00Z", payload:{threadId:"t2",title:"y"} }
+    ],
+    [{ eventId:"e1", sequence:1, type:"UNKNOWN", occurredAt:"2026-12-14T00:00:00Z", payload:{} }]
+  ];
+  for (const events of invalidCases) {
+    const raw = JSON.stringify(events);
+    const storage = memoryStorage(raw);
+    const result = initializeStore(storage);
+    assert.equal(result.reason, "invalid-data");
+    assert.equal(storage.getItem(STORAGE_KEY), raw);
+  }
+});

@@ -1,5 +1,31 @@
 import { createStore, seedStore, STORAGE_KEY } from "./store.js";
 
+const EVENT_RULES = {
+  THREAD_CREATED: p => typeof p.threadId === "string" && typeof p.title === "string" && (p.topic === undefined || typeof p.topic === "string"),
+  MESSAGE_ADDED: p => ["threadId","messageId","sender","body"].every(k => typeof p[k] === "string"),
+  WORK_CREATED: p => ["workId","title","assignee"].every(k => typeof p[k] === "string") && (p.threadId == null || typeof p.threadId === "string"),
+  WORK_STATUS_CHANGED: p => typeof p.workId === "string" && ["todo","doing","interrupted","done","cancelled"].includes(p.status),
+  DELIVERABLE_CREATED: p => ["deliverableId","title","description","owner"].every(k => typeof p[k] === "string") && (p.threadId == null || typeof p.threadId === "string"),
+  ACCEPTANCE_RECORDED: p => typeof p.deliverableId === "string" && ["pending","accepted","rejected","blocked"].includes(p.result) && (p.note === undefined || typeof p.note === "string")
+};
+
+export function validateEvents(events) {
+  if (!Array.isArray(events)) return false;
+  const eventIds = new Set();
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i];
+    if (!event || typeof event !== "object" || Array.isArray(event)) return false;
+    if (typeof event.eventId !== "string" || !event.eventId.trim() || eventIds.has(event.eventId)) return false;
+    if (event.sequence !== i + 1) return false;
+    if (typeof event.occurredAt !== "string" || !Number.isFinite(Date.parse(event.occurredAt))) return false;
+    if (!Object.hasOwn(EVENT_RULES, event.type)) return false;
+    if (!event.payload || typeof event.payload !== "object" || Array.isArray(event.payload)) return false;
+    if (!EVENT_RULES[event.type](event.payload)) return false;
+    eventIds.add(event.eventId);
+  }
+  return true;
+}
+
 // 起動時は保存内容を先に検査し、不正データをseedで上書きしない。
 export function initializeStore(storage) {
   let raw;
@@ -9,10 +35,10 @@ export function initializeStore(storage) {
     return { store:null, raw:null, error, reason:"storage-read" };
   }
 
-  if (raw !== null && raw !== "") {
+  if (raw !== null) {
     try {
       const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) throw new Error("Event Storeの形式が不正です");
+      if (!validateEvents(parsed)) throw new Error("Event Storeのイベント形式が不正です");
     } catch (error) {
       return { store:null, raw, error, reason:"invalid-data" };
     }
@@ -23,7 +49,6 @@ export function initializeStore(storage) {
     seedStore(store);
     return { store, raw:null, error:null, reason:null };
   } catch (error) {
-    // seed途中で失敗した場合も、現在の保存値を可能な限り退避対象として読む。
     let recoveryRaw = raw ?? null;
     try {
       recoveryRaw = storage.getItem(STORAGE_KEY);

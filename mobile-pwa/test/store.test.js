@@ -94,9 +94,18 @@ test("randomUUID が無い環境（LAN内HTTP等）でもUUID形式のIDを生�
 });
 
 test("crypto 自体が使えない環境でもIDが重複しない", () => {
-  const ids = new Set(Array.from({ length: 1000 }, () => createId(undefined)));
-  assert.equal(ids.size, 1000);
-  for (const id of ids) assert.match(id, UUID_PATTERN);
+  const originalRandom = Math.random;
+  const originalNow = Date.now;
+  Math.random = () => 0;
+  Date.now = () => 1700000000000;
+  try {
+    const ids = new Set(Array.from({ length: 1000 }, () => createId(null)));
+    assert.equal(ids.size, 1000);
+    for (const id of ids) assert.match(id, UUID_PATTERN);
+  } finally {
+    Math.random = originalRandom;
+    Date.now = originalNow;
+  }
 });
 
 test("randomUUID が無い環境でも初期データ登録が完了する", () => {

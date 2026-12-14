@@ -1,4 +1,5 @@
 import { initializeStore } from "./bootstrap.js";
+import { seedStore } from "./store.js";
 import { isModalSubmit } from "./modal.js";
 
 let storage = null;
