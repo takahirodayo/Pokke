@@ -44,16 +44,32 @@ export function initializeStore(storage) {
     }
   }
 
-  const store = createStore(storage);
+  if (raw !== null) {
+    return { store:createStore(storage), raw:null, error:null, reason:null };
+  }
+
+  // サンプルイベントは一時ストレージ上で全件生成し、完成したJSONを一度だけ保存する。
+  // localStorageへの複数回追記でseedが途中まで残る状態を避ける。
+  const seedValues = new Map();
+  const seedStorage = {
+    getItem: key => seedValues.get(key) ?? null,
+    setItem: (key, value) => seedValues.set(key, value),
+    removeItem: key => seedValues.delete(key)
+  };
+  const seedStoreInstance = createStore(seedStorage);
   try {
-    seedStore(store);
-    return { store, raw:null, error:null, reason:null };
+    seedStore(seedStoreInstance);
+    const seededRaw = seedStorage.getItem(STORAGE_KEY);
+    if (typeof seededRaw !== "string" || !seededRaw) throw new Error("サンプルデータを生成できませんでした");
+    storage.setItem(STORAGE_KEY, seededRaw);
+    if (storage.getItem(STORAGE_KEY) !== seededRaw) throw new Error("初期データの保存確認に失敗しました");
+    return { store:createStore(storage), raw:null, error:null, reason:null };
   } catch (error) {
-    let recoveryRaw = raw ?? null;
+    let recoveryRaw = null;
     try {
       recoveryRaw = storage.getItem(STORAGE_KEY);
     } catch {
-      // 読み取り不能時は、取得済みraw以外を復元可能とは扱わない。
+      // 読み取り不能時は復元可能なデータがあると案内しない。
     }
     return { store:null, raw:recoveryRaw, error, reason:"initialization" };
   }

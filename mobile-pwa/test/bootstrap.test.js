@@ -54,23 +54,22 @@ test("ストレージ読み取り例外では書き込みもseedも行わない"
   assert.equal(writes, 0);
 });
 
-test("初期seedの書き込み失敗を捕捉し、保存された部分データを保持する", () => {
+test("初期seedの保存失敗では部分イベントを残さず初期化エラーにする", () => {
   const values = new Map();
   let writes = 0;
   const storage = {
     getItem(key) { return values.get(key) ?? null; },
     setItem(key, value) {
       writes++;
-      if (writes > 2) throw new Error("quota");
-      values.set(key, value);
+      throw new Error("quota");
     }
   };
   const result = initializeStore(storage);
   assert.equal(result.store, null);
   assert.equal(result.reason, "initialization");
-  assert.equal(result.raw, values.get(STORAGE_KEY));
-  assert.ok(result.raw);
-  assert.equal(writes, 3);
+  assert.equal(result.raw, null);
+  assert.equal(values.has(STORAGE_KEY), false);
+  assert.equal(writes, 1);
 });
 
 test("既存イベントがある場合は内容を変更しない", () => {
@@ -132,4 +131,14 @@ test("イベント連番の欠落・重複ID・未知イベントを拒否する
     assert.equal(result.reason, "invalid-data");
     assert.equal(storage.getItem(STORAGE_KEY), raw);
   }
+});
+
+
+test("既存の空イベント配列は自動seedで上書きしない", () => {
+  const raw = "[]";
+  const storage = memoryStorage(raw);
+  const result = initializeStore(storage);
+  assert.ok(result.store);
+  assert.equal(storage.getItem(STORAGE_KEY), raw);
+  assert.equal(result.store.readEvents().length, 0);
 });
