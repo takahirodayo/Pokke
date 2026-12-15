@@ -6,7 +6,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE schema_migrations (
     version INTEGER PRIMARY KEY CHECK (version >= 1),
     migration_id TEXT NOT NULL UNIQUE,
-    checksum_sha256 TEXT NOT NULL CHECK (length(checksum_sha256) = 64),
+    checksum_sha256 TEXT NOT NULL CHECK (length(checksum_sha256) = 64 AND checksum_sha256 NOT GLOB '*[^0-9a-f]*'),
     applied_at_utc TEXT NOT NULL
 );
 
@@ -74,15 +74,15 @@ CREATE TABLE events (
     source_kind TEXT NOT NULL CHECK (source_kind IN ('HUMAN', 'AI', 'SYSTEM')),
     source_id TEXT NOT NULL,
     payload_json TEXT NOT NULL,
-    payload_sha256 TEXT NOT NULL CHECK (length(payload_sha256) = 64),
+    payload_sha256 TEXT NOT NULL CHECK (length(payload_sha256) = 64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'),
     created_at_utc TEXT NOT NULL,
     FOREIGN KEY (event_type, schema_version) REFERENCES event_catalog(event_type, schema_version)
 );
 
 CREATE TABLE command_receipts (
     command_id TEXT PRIMARY KEY,
-    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
-    event_batch_sha256 TEXT NOT NULL CHECK (length(event_batch_sha256) = 64),
+    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64 AND request_hash NOT GLOB '*[^0-9a-f]*'),
+    event_batch_sha256 TEXT NOT NULL CHECK (length(event_batch_sha256) = 64 AND event_batch_sha256 NOT GLOB '*[^0-9a-f]*'),
     canonicalization_version INTEGER NOT NULL CHECK (canonicalization_version >= 1),
     first_sequence INTEGER NOT NULL CHECK (first_sequence > 0),
     last_sequence INTEGER NOT NULL CHECK (last_sequence >= first_sequence),
@@ -101,7 +101,7 @@ CREATE TABLE action_identity (
     workspace_id TEXT NOT NULL,
     created_by_command_id TEXT NOT NULL,
     created_sequence INTEGER NOT NULL,
-    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
+    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64 AND request_hash NOT GLOB '*[^0-9a-f]*'),
     FOREIGN KEY (workspace_id) REFERENCES workspace_meta(workspace_id),
     FOREIGN KEY (created_by_command_id) REFERENCES command_receipts(command_id),
     FOREIGN KEY (created_sequence) REFERENCES events(sequence)
@@ -112,7 +112,7 @@ CREATE TABLE approval_grants (
     workspace_id TEXT NOT NULL,
     process_run_id TEXT NOT NULL,
     action_id TEXT NOT NULL,
-    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
+    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64 AND request_hash NOT GLOB '*[^0-9a-f]*'),
     target_version_id TEXT NOT NULL,
     policy_version TEXT NOT NULL,
     principal_id TEXT NOT NULL,
@@ -132,7 +132,7 @@ CREATE TABLE approval_consumptions (
     nonce_id TEXT NOT NULL UNIQUE,
     command_id TEXT NOT NULL UNIQUE,
     action_id TEXT NOT NULL,
-    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
+    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64 AND request_hash NOT GLOB '*[^0-9a-f]*'),
     target_version_id TEXT NOT NULL,
     process_run_id TEXT NOT NULL,
     consumed_monotonic_nanos INTEGER NOT NULL CHECK (consumed_monotonic_nanos >= 0),
