@@ -33,10 +33,10 @@ interface AccessPolicy {
     fun canReadAcceptance(memberId: MemberId, record: AcceptanceRecord): Boolean
     fun canReadContext(memberId: MemberId, contextRef: BodyRef): Boolean
 }
-data class RecordedEvent(val sequence: Long, val event: DomainEvent, val sourceKind: EventSourceKind, val sourceId: MemberId?) {
+data class RecordedEvent(val sequence: Long, val event: DomainEvent, val sourceKind: EventSourceKind, val sourceId: String) {
     init {
         require(sequence > 0)
-        require((sourceKind == EventSourceKind.SYSTEM) == (sourceId == null))
+        require(sourceId.isNotBlank())
     }
 }
 enum class AcceptanceKind { INITIAL, RECHECK_REPLACEMENT, ADDITIONAL }
