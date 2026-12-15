@@ -148,9 +148,38 @@ def main() -> None:
         ),
     )
 
-    # Schema version can advance, but the Workspace identity cannot change.
+    # Schema version is controlled by the append-only migration ledger.
     connection.execute(
-        "UPDATE workspace_meta SET schema_version = 2 WHERE singleton_id = 1"
+        "INSERT INTO schema_migrations VALUES (1, 'initial-v1', ?, '2026-12-15T00:00:00Z')",
+        (HASH_A,),
+    )
+    expect_integrity_error(
+        "Workspace schema version cannot advance without a migration ledger row",
+        lambda: connection.execute(
+            "UPDATE workspace_meta SET schema_version = 2 WHERE singleton_id = 1"
+        ),
+    )
+    connection.execute(
+        "INSERT INTO schema_migrations VALUES (2, 'followup-v2', ?, '2026-12-15T00:01:00Z')",
+        (HASH_B,),
+    )
+    schema_version = connection.execute(
+        "SELECT schema_version FROM workspace_meta WHERE singleton_id = 1"
+    ).fetchone()[0]
+    if schema_version != 2:
+        raise AssertionError("Migration ledger insertion must advance Workspace schema_version")
+    expect_integrity_error(
+        "Schema migration versions cannot skip",
+        lambda: connection.execute(
+            "INSERT INTO schema_migrations VALUES (4, 'gap-v4', ?, '2026-12-15T00:02:00Z')",
+            (HASH_C,),
+        ),
+    )
+    expect_integrity_error(
+        "Workspace schema version cannot roll back behind migration ledger",
+        lambda: connection.execute(
+            "UPDATE workspace_meta SET schema_version = 1 WHERE singleton_id = 1"
+        ),
     )
     expect_integrity_error(
         "WorkspaceId is immutable",
@@ -345,10 +374,6 @@ def main() -> None:
         lambda: connection.execute("DELETE FROM writer_state WHERE singleton_id = 1"),
     )
 
-    connection.execute(
-        "INSERT INTO schema_migrations VALUES (1, 'initial-v1', ?, '2026-12-15T00:00:00Z')",
-        (HASH_A,),
-    )
     expect_integrity_error(
         "Migration ledger is immutable",
         lambda: connection.execute(
