@@ -175,6 +175,14 @@ def main() -> None:
         (HASH_B,),
     )
     expect_integrity_error(
+        "Action identity must reference an Event inside its creating Receipt range",
+        lambda: connection.execute(
+            """INSERT INTO action_identity
+               VALUES ('action-out-of-range', 'workspace-1', 'command-1', 2, ?)""",
+            (HASH_B,),
+        ),
+    )
+    expect_integrity_error(
         "Action identity is immutable",
         lambda: connection.execute(
             "UPDATE action_identity SET action_id = 'action-2' WHERE action_id = 'action-1'"
