@@ -69,6 +69,6 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 ## Evidence limitations
 
 - This document maps source test names to DP requirements; source-level test count is not a claim that tests passed.
-- Test source commit `cc543f6e9f4c1232ba72d2caf9f648cb2aa1c7a6` contains 52 JUnit tests, including DP-02/04 and Mutation survivor regression tests. Run #113 logs confirm 52 PASS, 0 FAILED, 0 SKIPPED. Three mutation-boundary tests were added in source commit `2b5998c...`; latest CI is pending after correcting two test expectations discovered in Run #115. Product workflow does not upload JUnit XML as an artifact; counts were verified from the Actions job log.
+- Test source commit `cc543f6e9f4c1232ba72d2caf9f648cb2aa1c7a6` contains 52 JUnit tests, including DP-02/04 and Mutation survivor regression tests. Run #113 logs confirm 52 PASS, 0 FAILED, 0 SKIPPED. Mutation-boundary tests are in source commit `2b5998c...`; Run #115 exposed two incorrect test expectations, now fixed. Run #117 pending. Product workflow does not upload JUnit XML as an artifact; counts were verified from the Actions job log.
 - Unit-02 DP-11/DP-17 and Unit-04 Fake Adapter controls are intentionally not claimed as Unit-01 coverage.
 - Unit-01 remains incomplete and PR #1 must remain Draft until the Blocker and acceptance gaps are resolved.
