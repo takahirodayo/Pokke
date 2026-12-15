@@ -157,7 +157,9 @@ def main() -> None:
         "Approval consumption is one-shot",
         lambda: connection.execute(
             """INSERT INTO approval_consumptions
-               VALUES ('approval-1', 'nonce-1', 'command-1', 'action-1', 2001)"""
+               VALUES ('approval-1', 'nonce-1', 'command-1', 'action-1', ?,
+                       'version-1', 'run-1', 2001)""",
+            (HASH_B,),
         ),
     )
 
