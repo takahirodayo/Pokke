@@ -27,6 +27,7 @@ The selected provider adapter must expose one atomic command operation with thes
 - The active ProcessRun and current WriterEpoch are checked inside the same write transaction that inserts Events and the immutable Receipt. A preflight check alone is insufficient.
 - CommandId lookup precedes append. Same CommandId + same RequestHash returns the existing immutable Receipt; same CommandId + different RequestHash returns Conflict without mutation.
 - ExpectedSequence is checked against the committed tail inside that transaction.
+- Event sequence insertion is contiguous; each immutable Receipt range begins immediately after the previous Receipt range, does not overlap, and covers an existing contiguous Event range.
 - Event batch validation completes before publication: non-empty batch, unique EventIds, allowlisted type/schema, valid source role and payload/hash constraints.
 - Event rows, Receipt, and any in-scope Approval/identity/claim ledger changes commit atomically.
 - Rejected/Conflict is state-neutral. No partial Event, Receipt, sequence, Approval consumption, or identity ledger update may survive.
