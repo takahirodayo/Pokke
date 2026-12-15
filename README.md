@@ -9,3 +9,10 @@ AIを単なるチャット相手ではなく、それぞれ独立した作業者
 ## 関連
 
 - Pokke RPA: 従来のWindows操作自動化プロジェクト（別リポジトリ）
+
+
+## WorkspaceCore の実行モデル（UNIT-PROD-01）
+
+- `WorkspaceCore` は単一スレッドからのみ操作する。呼び出し側は append / view / context read を直列化すること。
+- このUnitではスレッドセーフ性・並行呼び出しの安全性を保証しない。同期・排他・Storeとの整合性は後続Runtime/Store境界の責務とする。
+- Commandの拒否はライブ状態を変更しない。信頼済み永続履歴のReplayとは別の経路で検証する。
