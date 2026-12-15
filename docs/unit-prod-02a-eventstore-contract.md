@@ -90,3 +90,17 @@ as provenance and is not required to equal the retrying ProcessRun.
 Mutable event collections are snapshotted before passing them to the store.
 This currently includes RoundOpened.requiredReviewers. This layer does not
 validate domain authorization or implement a persistence provider.
+
+
+## In-memory atomicity fault-injection oracle
+
+The test-only `InMemoryTransactionalEventStore` stages Event rows, EventId
+ledger entries and Receipt data off to the side. Two injected pre-commit failure
+points (after Event staging and after Receipt staging) must leave the published
+snapshot unchanged; a subsequent same-CommandId retry can then commit exactly
+once. A separate post-commit acknowledgement-loss injection returns CommitUnknown
+while reconciliation finds the original Receipt.
+
+These tests exercise the contract oracle's modeled transaction boundary only.
+They do not prove SQLite transaction rollback, fsync/WAL behavior, process-kill
+recovery or Android provider durability.

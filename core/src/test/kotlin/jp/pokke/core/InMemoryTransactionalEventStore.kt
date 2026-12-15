@@ -1,30 +1,47 @@
 package jp.pokke.core
 
+/** Test-only fault points before the in-memory oracle publishes its transaction. */
+internal enum class InMemoryStoreFailurePoint {
+    AFTER_EVENT_STAGING,
+    AFTER_RECEIPT_STAGING
+}
+
 /**
  * Test oracle only. Not a production persistence provider.
- * Models observable command semantics without claiming SQLite durability.
+ * Stages all rows off to the side and publishes them together under the monitor.
  */
 internal class InMemoryTransactionalEventStore(
     private var currentEpoch: WriterEpoch = WriterEpoch(1L),
     private var activeRun: ProcessRunId = ProcessRunId("run-1")
 ) : TransactionalEventStore {
-    private val events = mutableListOf<RecordedEvent>()
-    private val receipts = linkedMapOf<CommandId, CommandReceipt>()
-    private val hashes = linkedMapOf<CommandId, CanonicalRequestHash>()
-    private val eventIds = mutableSetOf<EventId>()
+    private var events: List<RecordedEvent> = emptyList()
+    private var receipts: Map<CommandId, CommandReceipt> = emptyMap()
+    private var hashes: Map<CommandId, CanonicalRequestHash> = emptyMap()
+    private var eventIds: Set<EventId> = emptySet()
+
     var loseNextCommitAcknowledgement: Boolean = false
+    var failNextAt: InMemoryStoreFailurePoint? = null
 
     @Synchronized
     override fun execute(request: CommandRequest, events: List<PendingEvent>): CommandExecutionResult {
         val existing = receipts[request.commandId]
         if (existing != null) {
-            return if (hashes[request.commandId] == request.requestHash) CommandExecutionResult.Committed(existing)
-            else CommandExecutionResult.Conflict("COMMAND_ID_HASH_MISMATCH")
+            return if (hashes[request.commandId] == request.requestHash) {
+                CommandExecutionResult.Committed(existing)
+            } else {
+                CommandExecutionResult.Conflict("COMMAND_ID_HASH_MISMATCH")
+            }
         }
-        if (request.writerEpoch != currentEpoch || request.processRunId != activeRun) return CommandExecutionResult.Rejected("STALE_WRITER")
-        if (request.expectedLastSequence != this.events.size.toLong()) return CommandExecutionResult.Rejected("STALE_SEQUENCE")
+        if (request.writerEpoch != currentEpoch || request.processRunId != activeRun) {
+            return CommandExecutionResult.Rejected("STALE_WRITER")
+        }
+        if (request.expectedLastSequence != this.events.size.toLong()) {
+            return CommandExecutionResult.Rejected("STALE_SEQUENCE")
+        }
         if (events.isEmpty()) return CommandExecutionResult.Rejected("EMPTY_EVENT_BATCH")
-        if (events.any { it.event.eventId in eventIds } || events.map { it.event.eventId }.toSet().size != events.size) {
+        if (events.any { it.event.eventId in eventIds } ||
+            events.map { it.event.eventId }.toSet().size != events.size
+        ) {
             return CommandExecutionResult.Rejected("DUPLICATE_EVENT_ID")
         }
 
@@ -32,13 +49,35 @@ internal class InMemoryTransactionalEventStore(
         val recorded = events.mapIndexed { index, pending ->
             RecordedEvent(first + index, pending.event, pending.sourceKind, pending.sourceId)
         }
-        val receipt = CommandReceipt(request.commandId, request.requestHash, first, first + recorded.size - 1L,
-            request.writerEpoch, request.processRunId, "COMMITTED")
+        val receipt = CommandReceipt(
+            request.commandId,
+            request.requestHash,
+            first,
+            first + recorded.size - 1L,
+            request.writerEpoch,
+            request.processRunId,
+            "COMMITTED",
+            request.canonicalizationVersion
+        )
 
-        this.events.addAll(recorded)
-        eventIds.addAll(recorded.map { it.event.eventId })
-        receipts[request.commandId] = receipt
-        hashes[request.commandId] = request.requestHash
+        // Transaction workspace: no observable state changes until the commit point.
+        val stagedEvents = this.events + recorded
+        if (failAt(InMemoryStoreFailurePoint.AFTER_EVENT_STAGING)) {
+            return CommandExecutionResult.Rejected("INJECTED_PRE_COMMIT_FAILURE")
+        }
+
+        val stagedEventIds = eventIds + recorded.map { it.event.eventId }
+        val stagedReceipts = receipts + (request.commandId to receipt)
+        val stagedHashes = hashes + (request.commandId to request.requestHash)
+        if (failAt(InMemoryStoreFailurePoint.AFTER_RECEIPT_STAGING)) {
+            return CommandExecutionResult.Rejected("INJECTED_PRE_COMMIT_FAILURE")
+        }
+
+        // Atomic publication for this synchronized test oracle.
+        this.events = stagedEvents
+        this.eventIds = stagedEventIds
+        this.receipts = stagedReceipts
+        this.hashes = stagedHashes
 
         if (loseNextCommitAcknowledgement) {
             loseNextCommitAcknowledgement = false
@@ -48,9 +87,15 @@ internal class InMemoryTransactionalEventStore(
     }
 
     @Synchronized
-    override fun reconcile(commandId: CommandId, requestHash: CanonicalRequestHash): CommandReconciliation {
-        val receipt = receipts[commandId] ?: return CommandReconciliation.ConfirmedNotCommitted("test-oracle:no-receipt:" + commandId.value)
-        if (hashes[commandId] != requestHash) return CommandReconciliation.RemainsUnknown("test-oracle:hash-conflict:" + commandId.value)
+    override fun reconcile(
+        commandId: CommandId,
+        requestHash: CanonicalRequestHash
+    ): CommandReconciliation {
+        val receipt = receipts[commandId]
+            ?: return CommandReconciliation.ConfirmedNotCommitted("test-oracle:no-receipt:" + commandId.value)
+        if (hashes[commandId] != requestHash) {
+            return CommandReconciliation.RemainsUnknown("test-oracle:hash-conflict:" + commandId.value)
+        }
         return CommandReconciliation.ConfirmedCommitted(receipt)
     }
 
@@ -63,5 +108,12 @@ internal class InMemoryTransactionalEventStore(
     }
 
     @Synchronized
-    fun snapshot(): Pair<List<RecordedEvent>, Map<CommandId, CommandReceipt>> = events.toList() to receipts.toMap()
+    fun snapshot(): Pair<List<RecordedEvent>, Map<CommandId, CommandReceipt>> =
+        events.toList() to receipts.toMap()
+
+    private fun failAt(point: InMemoryStoreFailurePoint): Boolean {
+        if (failNextAt != point) return false
+        failNextAt = null
+        return true
+    }
 }
