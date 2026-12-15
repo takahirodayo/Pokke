@@ -42,7 +42,7 @@ data class RecordedEvent(val sequence: Long, val event: DomainEvent, val sourceK
 enum class AcceptanceKind { INITIAL, RECHECK_REPLACEMENT, ADDITIONAL }
 enum class AcceptanceDecision { ACCEPTED, REJECTED, WITHDRAWN }
 enum class IntegrityStatus { HEALTHY, RESTRICTED }
-enum class IntegrityFaultCode { UNKNOWN_SCHEMA, SEQUENCE_GAP_OR_REORDER, DUPLICATE_EVENT_ID, DOUBLE_TERMINAL, EXPLICIT_FAULT }
+enum class IntegrityFaultCode { MALFORMED_ENVELOPE, SOURCE_ROLE_MISMATCH, UNKNOWN_SCHEMA, SEQUENCE_GAP_OR_REORDER, DUPLICATE_EVENT_ID, INVALID_DOMAIN_TRANSITION, DOUBLE_TERMINAL, EXPLICIT_FAULT }
 data class DeliverableVersion(val deliverableId: DeliverableId, val versionId: VersionId, val evidence: EvidenceRef)
 data class AcceptanceRecord(val actorId: MemberId, val deliverableId: DeliverableId, val versionId: VersionId, val contentHash: String, val kind: AcceptanceKind, val decision: AcceptanceDecision, val reasonRef: BodyRef?) {
     init { require(contentHash.matches(Regex("[a-fA-F0-9]{64}"))) }
@@ -65,4 +65,8 @@ data class WorkView(val workId: WorkId, val state: WorkState, val stopRequests: 
 data class RoundView(val roundId: RoundId, val closure: RoundClosure?, val ownOpinion: EvidenceRef?, val visibleOpinions: Map<MemberId, EvidenceRef>, val purpose: RoundPurpose, val deliverableId: DeliverableId?, val versionId: VersionId?)
 data class MemberView(val memberId: MemberId, val works: List<WorkView>, val rounds: List<RoundView>, val deliverables: List<DeliverableVersion>, val effectiveAcceptances: List<AcceptanceRecord>, val integrityStatus: IntegrityStatus)
 data class RestrictedDiagnostic(val status: IntegrityStatus, val faultCode: IntegrityFaultCode?, val lastAcceptedSequence: Long, val eventCount: Int)
+sealed interface ReplayResult {
+    data class Healthy(val core: WorkspaceCore) : ReplayResult
+    data class Restricted(val diagnostic: RestrictedDiagnostic) : ReplayResult
+}
 class DomainViolation(message: String) : IllegalStateException(message)
