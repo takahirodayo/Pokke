@@ -100,15 +100,18 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         if (work.terminalEventSeen) restrict(IntegrityFaultCode.DOUBLE_TERMINAL)
         work.state = WorkState.COMPLETED
         work.terminalEventSeen = true
+        work.contradictoryStopRequests += work.stopRequests
     }
     private fun requestStop(e: StopRequested) {
         val work = works[e.workId] ?: throw DomainViolation("unknown work")
+        if (work.terminalEventSeen) throw DomainViolation("cannot request stop for terminal work")
         if (!work.stopRequests.add(e.stopRequestId)) throw DomainViolation("stop request already exists")
         // A request is intent only; it never changes WorkState.
     }
     private fun confirmStop(e: StopConfirmed) {
         val work = works[e.workId] ?: throw DomainViolation("unknown work")
         if (!work.stopConfirmations.add(e.stopRequestId)) throw DomainViolation("stop confirmation already exists")
+        if (work.state == WorkState.COMPLETED) work.contradictoryStopRequests += e.stopRequestId
     }
     private fun changeWorkState(e: WorkStateChanged) {
         val work = works[e.workId] ?: throw DomainViolation("unknown work")
@@ -118,6 +121,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
             work.terminalEventSeen = true
         }
         work.state = e.state
+        if (e.state == WorkState.COMPLETED) work.contradictoryStopRequests += work.stopRequests
         if (e.stopRequestId != null) {
             if (e.state == WorkState.INTERRUPTED) work.interruptionObservations += e.stopRequestId
             else work.contradictoryStopRequests += e.stopRequestId
