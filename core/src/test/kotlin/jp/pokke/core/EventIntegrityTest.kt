@@ -56,6 +56,37 @@ class EventIntegrityTest {
     }
 
     @Test
+    fun everyDomainEventVariantHasAStableEnvelopeHash() {
+        val evidence = EvidenceRef(BodyRef("body-1"), "a".repeat(64), 12L, "text/plain")
+        val acceptance = AcceptanceRecord(
+            actorId = MemberId("human-1"),
+            deliverableId = DeliverableId("deliverable-1"),
+            versionId = VersionId("version-1"),
+            contentHash = "b".repeat(64),
+            kind = AcceptanceKind.INITIAL,
+            decision = AcceptanceDecision.ACCEPTED,
+            reasonRef = BodyRef("reason-1")
+        )
+        val variants = listOf(
+            pending(WorkCreated(EventId("e1"), workId = WorkId("work-1"))),
+            pending(WorkCompleted(EventId("e2"), workId = WorkId("work-1"))),
+            pending(StopRequested(EventId("e3"), workId = WorkId("work-1"), stopRequestId = StopRequestId("stop-1"))),
+            pending(StopConfirmed(EventId("e4"), workId = WorkId("work-1"), stopRequestId = StopRequestId("stop-1"))),
+            pending(WorkStateChanged(EventId("e5"), workId = WorkId("work-1"), state = WorkState.INTERRUPTED, stopRequestId = StopRequestId("stop-1"))),
+            pending(RoundOpened(EventId("e6"), roundId = RoundId("round-1"), requiredReviewers = setOf(MemberId("human-1")))),
+            pending(OpinionSubmitted(EventId("e7"), roundId = RoundId("round-1"), reviewerId = MemberId("human-1"), evidence = evidence)),
+            pending(RoundClosed(EventId("e8"), roundId = RoundId("round-1"), closure = RoundClosure.COMPLETE)),
+            pending(DeliverableVersionSubmitted(EventId("e9"), deliverableId = DeliverableId("deliverable-1"), versionId = VersionId("version-1"), evidence = evidence)),
+            pending(AcceptanceRecorded(EventId("e10"), roundId = RoundId("round-1"), record = acceptance)),
+            pending(IntegrityFaultRaised(EventId("e11"), code = IntegrityFaultCode.MALFORMED_ENVELOPE)),
+            pending(IntegrityFaultCleared(EventId("e12"), recoveryReference = BodyRef("recovery-1")))
+        )
+        val hashes = variants.map(EventEnvelopeHasher::hash)
+        assertEquals(12, hashes.toSet().size)
+        assertEquals(hashes, variants.map(EventEnvelopeHasher::hash))
+    }
+
+    @Test
     fun evidenceMetadataChangesEnvelopeHash() {
         val a = pending(DeliverableVersionSubmitted(
             EventId("event-1"), deliverableId = DeliverableId("deliverable-1"),

@@ -115,7 +115,7 @@ object EventBatchHasher {
     private fun hashEnvelopes(hashes: List<CanonicalRequestHash>): CanonicalRequestHash {
         val arguments = mutableMapOf<String, String?>("eventCount" to hashes.size.toString())
         hashes.forEachIndexed { index, hash ->
-            arguments["event_" + index.toString().padStart(8, '0')] = hash.value
+            arguments["event_" + index.toString().padStart(10, '0')] = hash.value
         }
         return CanonicalRequestHasher.hash("event-batch", null, arguments)
     }

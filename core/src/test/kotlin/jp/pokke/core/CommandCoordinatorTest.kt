@@ -246,6 +246,38 @@ class CommandCoordinatorTest {
     }
 
     @Test
+    fun receiptAndPersistedEventsCannotAgreeOnAChangedBatch() {
+        val authority = InMemoryWriterAuthority()
+        val acquired = authority.acquire(workspace, run)
+        val req = request()
+        val changedEvent = WorkCreated(EventId("event-1"), workId = WorkId("other-work"))
+        val changedBatch = listOf(PendingEvent(changedEvent, EventSourceKind.HUMAN, "human-1"))
+        val store = StubEventStore(
+            executeResult = CommandExecutionResult.Committed(
+                receipt(req, batchHash = EventBatchHasher.hashPending(changedBatch))
+            ),
+            readPage = eventPage(event = changedEvent)
+        )
+        val result = CommandCoordinator(authority, store).execute(req, acquired, events())
+        assertEquals(CoordinatedCommandResult.RecoveryRequired("RECEIPT_MISMATCH"), result)
+    }
+
+    @Test
+    fun reconciliationHonorsCallerExpectedBatchHash() {
+        val req = request()
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ConfirmedCommitted(receipt(req)),
+            readPage = eventPage()
+        )
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(
+            req,
+            expectedEventCount = 1,
+            expectedEventBatchHash = CanonicalRequestHash("c".repeat(64))
+        )
+        assertEquals(CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_RECEIPT_MISMATCH"), result)
+    }
+
+    @Test
     fun reconciliationRejectsPersistedEventBatchHashMismatch() {
         val req = request()
         val tampered = WorkCreated(EventId("event-1"), workId = WorkId("tampered-work"))
