@@ -23,7 +23,7 @@ class WorkspaceCoreTest {
         }
     })
     private fun append(c: WorkspaceCore, sequence: Long, event: DomainEvent, principal: PrincipalToken = humanPrincipal) =
-        append(c,sequence, principal, event)
+        c.append(sequence, principal, event)
     private fun ref(name: String, digest: String = hash) = EvidenceRef(BodyRef(name), digest, 10, "text/plain")
 
     @Test fun dp05_private_until_all_submit() {
