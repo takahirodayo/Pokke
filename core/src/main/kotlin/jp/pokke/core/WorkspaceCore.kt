@@ -6,7 +6,7 @@ package jp.pokke.core
  */
 class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVerifier: PrincipalVerifier, private val accessPolicy: AccessPolicy) {
     private val members = members.toMap()
-    private data class RoundState(val required: Set<MemberId>, val purpose: RoundPurpose, val deliverableId: DeliverableId?, val versionId: VersionId?, val opinions: MutableMap<MemberId, EvidenceRef> = linkedMapOf(), var closure: RoundClosure? = null, var completedSequence: Long? = null, var hasAdditionalAcceptance: Boolean = false)
+    private data class RoundState(val required: Set<MemberId>, val purpose: RoundPurpose, val deliverableId: DeliverableId?, val versionId: VersionId?, val opinions: MutableMap<MemberId, EvidenceRef> = linkedMapOf(), var closure: RoundClosure? = null, var completedSequence: Long? = null)
     private data class WorkAggregate(
         var state: WorkState = WorkState.ACTIVE,
         var terminalEventSeen: Boolean = false,
@@ -160,7 +160,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         }
         rounds.forEach { (id, r) ->
             copy.rounds[id] = RoundState(r.required.toSet(), r.purpose, r.deliverableId, r.versionId,
-                r.opinions.toMutableMap(), r.closure, r.completedSequence, r.hasAdditionalAcceptance)
+                r.opinions.toMutableMap(), r.closure, r.completedSequence)
         }
         copy.deliverables.putAll(deliverables)
         copy.acceptanceHistory.addAll(acceptanceHistory)
@@ -356,14 +356,13 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
                 if (completedSequence <= priorDecisionSequence) {
                     throw DomainViolation("replacement requires a round completed after the prior decision")
                 }
-                if (r.hasAdditionalAcceptance || prior.any { it.roundId == e.roundId && it.record.kind == AcceptanceKind.ADDITIONAL }) {
+                if (prior.any { it.roundId == e.roundId && it.record.kind == AcceptanceKind.ADDITIONAL }) {
                     throw DomainViolation("replacement cannot reuse a round with an additional acceptance")
                 }
             }
             AcceptanceKind.ADDITIONAL -> {
                 if (decisions.isEmpty()) throw DomainViolation("additional record requires a prior decision")
                 if (e.record.decision == AcceptanceDecision.WITHDRAWN) throw DomainViolation("additional record cannot withdraw a decision")
-                r.hasAdditionalAcceptance = true
             }
         }
         acceptanceHistory += AcceptanceEntry(e.roundId, e.record, sequence)
