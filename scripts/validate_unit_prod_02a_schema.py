@@ -154,9 +154,40 @@ def main() -> None:
             (HASH_C,),
         ),
     )
-    # Status alone may transition; immutable binding fields remain protected.
+    # New grants must begin pending; terminal states cannot be reopened or rewritten.
+    expect_integrity_error(
+        "Approval grants must start pending",
+        lambda: connection.execute(
+            """INSERT INTO approval_grants
+               VALUES ('approval-invalid-insert', 'workspace-1', 'run-1', 'action-1', ?,
+                       'version-1', 'policy-v1', 'human-1', 'nonce-invalid-insert',
+                       1000, 2000, 'CONSUMED')""",
+            (HASH_B,),
+        ),
+    )
+    connection.execute(
+        """INSERT INTO approval_grants
+           VALUES ('approval-pending-restart', 'workspace-1', 'run-1', 'action-1', ?,
+                   'version-1', 'policy-v1', 'human-1', 'nonce-pending-restart',
+                   1000, 2000, 'PENDING')""",
+        (HASH_B,),
+    )
+
+    # Status alone may transition once from PENDING to CONSUMED.
     connection.execute(
         "UPDATE approval_grants SET status = 'CONSUMED' WHERE approval_id = 'approval-1'"
+    )
+    expect_integrity_error(
+        "Consumed Approval cannot be reopened",
+        lambda: connection.execute(
+            "UPDATE approval_grants SET status = 'PENDING' WHERE approval_id = 'approval-1'"
+        ),
+    )
+    expect_integrity_error(
+        "Consumed Approval cannot be invalidated or rewritten",
+        lambda: connection.execute(
+            "UPDATE approval_grants SET status = 'INVALIDATED' WHERE approval_id = 'approval-1'"
+        ),
     )
     connection.execute(
         """INSERT INTO approval_consumptions
@@ -179,6 +210,18 @@ def main() -> None:
     connection.execute(
         "UPDATE process_run_index SET status = 'INTERRUPTED', ended_at_utc = ? WHERE process_run_id = 'run-1'",
         ("2026-12-15T00:05:00Z",),
+    )
+    assert_status = connection.execute(
+        "SELECT status FROM approval_grants WHERE approval_id = 'approval-pending-restart'"
+    ).fetchone()[0]
+    assert_status == "INVALIDATED" or (_ for _ in ()).throw(
+        AssertionError("Pending Approval must be invalidated when its ProcessRun terminates")
+    )
+    expect_integrity_error(
+        "Invalidated Approval cannot be consumed or reopened",
+        lambda: connection.execute(
+            "UPDATE approval_grants SET status = 'CONSUMED' WHERE approval_id = 'approval-pending-restart'"
+        ),
     )
     connection.execute(
         "INSERT INTO process_run_index VALUES ('run-2', 'workspace-1', '2026-12-15T00:06:00Z', NULL, 'ACTIVE')"
