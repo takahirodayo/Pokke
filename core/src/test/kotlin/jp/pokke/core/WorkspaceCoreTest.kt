@@ -114,7 +114,7 @@ class WorkspaceCoreTest {
         assertEquals(IntegrityStatus.RESTRICTED, c.restrictedDiagnostic().status)
         assertEquals(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER, c.restrictedDiagnostic().faultCode)
         assertEquals(0, c.restrictedDiagnostic().eventCount)
-        assertTrue(c.viewFor(humanPrincipal).rounds.isEmpty())
+        assertFailsWith<DomainViolation> { c.viewFor(humanPrincipal) }
         assertFailsWith<DomainViolation> {
             append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
         }
