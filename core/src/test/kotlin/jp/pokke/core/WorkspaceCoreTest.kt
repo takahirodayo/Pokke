@@ -292,7 +292,7 @@ class WorkspaceCoreTest {
     @Test fun unknown_schema_fails_closed() {
         val c = core()
         assertFailsWith<DomainViolation> {
-            append(c,1, RoundOpened(EventId("e1"), schemaVersion = 2, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+            append(c,1, RoundOpened(EventId("e1"), schemaVersion = 99, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
         }
         assertEquals(IntegrityFaultCode.UNKNOWN_SCHEMA, c.restrictedDiagnostic(systemPrincipal).faultCode)
     }
