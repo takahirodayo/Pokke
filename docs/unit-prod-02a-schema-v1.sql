@@ -150,3 +150,26 @@ CREATE TRIGGER action_identity_no_delete
 BEFORE DELETE ON action_identity BEGIN
     SELECT RAISE(ABORT, 'Action identity is immutable');
 END;
+
+CREATE TRIGGER approval_grant_bindings_immutable
+BEFORE UPDATE OF approval_id, workspace_id, process_run_id, action_id, request_hash,
+    target_version_id, policy_version, principal_id, nonce_id,
+    issued_monotonic_nanos, expires_monotonic_nanos
+ON approval_grants BEGIN
+    SELECT RAISE(ABORT, 'Approval bindings are immutable');
+END;
+
+CREATE TRIGGER approval_grants_no_delete
+BEFORE DELETE ON approval_grants BEGIN
+    SELECT RAISE(ABORT, 'Approval grants are retained as audit facts');
+END;
+
+CREATE TRIGGER approval_consumptions_no_update
+BEFORE UPDATE ON approval_consumptions BEGIN
+    SELECT RAISE(ABORT, 'Approval consumptions are immutable');
+END;
+
+CREATE TRIGGER approval_consumptions_no_delete
+BEFORE DELETE ON approval_consumptions BEGIN
+    SELECT RAISE(ABORT, 'Approval consumptions are immutable');
+END;
