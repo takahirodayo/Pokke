@@ -23,6 +23,9 @@ CREATE TABLE process_run_index (
 -- One current writer per Workspace DB. Epoch only increases; a process restart
 -- must acquire a new epoch. The provider must serialize acquisition and command
 -- commits in SQLite transactions and reject stale epochs.
+CREATE UNIQUE INDEX ux_process_run_one_active_per_workspace
+    ON process_run_index(workspace_id) WHERE status = 'ACTIVE';
+
 CREATE TABLE writer_state (
     singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
     writer_epoch INTEGER NOT NULL CHECK (writer_epoch >= 1),
