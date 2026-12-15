@@ -53,7 +53,7 @@ data class WorkCompleted(override val eventId: EventId, override val schemaVersi
 data class StopRequested(override val eventId: EventId, override val schemaVersion: Int = 1, val workId: WorkId, val stopRequestId: StopRequestId) : DomainEvent
 data class StopConfirmed(override val eventId: EventId, override val schemaVersion: Int = 1, val workId: WorkId, val stopRequestId: StopRequestId) : DomainEvent
 data class WorkStateChanged(override val eventId: EventId, override val schemaVersion: Int = 1, val workId: WorkId, val state: WorkState, val stopRequestId: StopRequestId? = null) : DomainEvent
-data class RoundOpened(override val eventId: EventId, override val schemaVersion: Int = 1, val roundId: RoundId, val requiredReviewers: Set<MemberId>, val purpose: RoundPurpose = RoundPurpose.DISCUSSION, val deliverableId: DeliverableId? = null, val versionId: VersionId? = null) : DomainEvent
+data class RoundOpened(override val eventId: EventId, override val schemaVersion: Int = 2, val roundId: RoundId, val requiredReviewers: Set<MemberId>, val purpose: RoundPurpose = RoundPurpose.DISCUSSION, val deliverableId: DeliverableId? = null, val versionId: VersionId? = null) : DomainEvent
 data class OpinionSubmitted(override val eventId: EventId, override val schemaVersion: Int = 1, val roundId: RoundId, val reviewerId: MemberId, val evidence: EvidenceRef) : DomainEvent
 data class RoundClosed(override val eventId: EventId, override val schemaVersion: Int = 1, val roundId: RoundId, val closure: RoundClosure) : DomainEvent
 data class DeliverableVersionSubmitted(override val eventId: EventId, override val schemaVersion: Int = 1, val deliverableId: DeliverableId, val versionId: VersionId, val evidence: EvidenceRef) : DomainEvent
