@@ -180,8 +180,10 @@ sealed interface CoordinatedCommandResult {
     data class Committed(val receipt: CommandReceipt) : CoordinatedCommandResult
     data class Rejected(val reasonCode: String) : CoordinatedCommandResult
     data class Conflict(val reasonCode: String) : CoordinatedCommandResult
-    /** No automatic retry is permitted until reconciliation resolves this state. */
-    data class CommitUnknown(val incidentRef: String) : CoordinatedCommandResult
+    /** No automatic retry is permitted; reference may be a provider incident or diagnostic reference. */
+    data class CommitUnknown(val reference: String) : CoordinatedCommandResult {
+        init { require(reference.isNotBlank()) }
+    }
     /** Returned evidence contradicts the request; stop and require human recovery. */
     data class RecoveryRequired(val reasonCode: String) : CoordinatedCommandResult
 }
@@ -190,6 +192,9 @@ sealed interface CoordinatedReconciliationResult {
     data class ConfirmedCommitted(val receipt: CommandReceipt) : CoordinatedReconciliationResult
     data class ConfirmedNotCommitted(val evidenceRef: String) : CoordinatedReconciliationResult
     data class Conflict(val reasonCode: String) : CoordinatedReconciliationResult
-    data class Unknown(val incidentRef: String) : CoordinatedReconciliationResult
+    /** reference may be a provider incident or diagnostic reference. */
+    data class Unknown(val reference: String) : CoordinatedReconciliationResult {
+        init { require(reference.isNotBlank()) }
+    }
     data class RecoveryRequired(val reasonCode: String) : CoordinatedReconciliationResult
 }
