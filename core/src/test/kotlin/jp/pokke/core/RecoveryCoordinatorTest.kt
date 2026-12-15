@@ -152,7 +152,7 @@ class RecoveryCoordinatorTest {
             override fun get(index: Int): RecoveryEvidenceReference {
                 require(index == 0)
                 reads++
-                return if (reads == 1) weak else eligible
+                return if (reads <= 2) weak else eligible
             }
         }
 
