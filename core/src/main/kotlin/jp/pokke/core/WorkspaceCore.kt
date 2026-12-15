@@ -4,6 +4,15 @@ package jp.pokke.core
 class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVerifier: PrincipalVerifier) {
     private val members = members.toMap()
     private data class RoundState(val required: Set<MemberId>, val opinions: MutableMap<MemberId, EvidenceRef> = linkedMapOf(), var closure: RoundClosure? = null)
+    private data class WorkAggregate(
+        var state: WorkState = WorkState.ACTIVE,
+        var terminalEventSeen: Boolean = false,
+        val stopRequests: MutableSet<StopRequestId> = linkedSetOf(),
+        val stopConfirmations: MutableSet<StopRequestId> = linkedSetOf(),
+        val interruptionObservations: MutableSet<StopRequestId> = linkedSetOf(),
+        val contradictoryStopRequests: MutableSet<StopRequestId> = linkedSetOf()
+    )
+    private val works = linkedMapOf<WorkId, WorkAggregate>()
     private val rounds = linkedMapOf<RoundId, RoundState>()
     private val deliverables = linkedMapOf<Pair<DeliverableId, VersionId>, DeliverableVersion>()
     private val acceptanceHistory = mutableListOf<Pair<RoundId, AcceptanceRecord>>()
@@ -22,6 +31,11 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         if (sequence != lastSequence + 1) restrict(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER)
         if (event.eventId in eventIds) restrict(IntegrityFaultCode.DUPLICATE_EVENT_ID)
         when (event) {
+            is WorkCreated -> createWork(event)
+            is WorkCompleted -> completeWork(event)
+            is StopRequested -> requestStop(event)
+            is StopConfirmed -> confirmStop(event)
+            is WorkStateChanged -> changeWorkState(event)
             is RoundOpened -> openRound(event)
             is OpinionSubmitted -> submitOpinion(event)
             is RoundClosed -> closeRound(event)
@@ -45,7 +59,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
             val visible = if (state.closure == RoundClosure.COMPLETE) state.opinions.toMap() else emptyMap()
             RoundView(id, state.closure, own, visible)
         }
-        return MemberView(memberId, roundViews, deliverables.values.toList(), effectiveAcceptanceRecords(), integrityStatus)
+        return MemberView(memberId, workViews(), roundViews, deliverables.values.toList(), effectiveAcceptanceRecords(), integrityStatus)
     }
 
     /** Metadata-only diagnostic: enum code and counters only; no payload, body, attachment, or raw exception. */
@@ -64,7 +78,8 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
                     throw DomainViolation("acceptance requires the authenticated human actor")
                 }
             }
-            is IntegrityFaultRaised -> if (actor.kind != PrincipalKind.SYSTEM) throw DomainViolation("integrity faults require a system principal")
+            is IntegrityFaultRaised, is StopConfirmed, is WorkStateChanged ->
+                if (actor.kind != PrincipalKind.SYSTEM) throw DomainViolation("system observation requires a system principal")
             else -> {
                 if (actor.kind != PrincipalKind.SYSTEM) {
                     val memberId = actor.memberId ?: throw DomainViolation("member principal required")
@@ -72,6 +87,53 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
                 }
             }
         }
+    }
+
+    private fun createWork(e: WorkCreated) {
+        if (works.putIfAbsent(e.workId, WorkAggregate()) != null) throw DomainViolation("work already exists")
+    }
+    private fun completeWork(e: WorkCompleted) {
+        val work = works[e.workId] ?: throw DomainViolation("unknown work")
+        if (work.terminalEventSeen) restrict(IntegrityFaultCode.DOUBLE_TERMINAL)
+        work.state = WorkState.COMPLETED
+        work.terminalEventSeen = true
+    }
+    private fun requestStop(e: StopRequested) {
+        val work = works[e.workId] ?: throw DomainViolation("unknown work")
+        if (!work.stopRequests.add(e.stopRequestId)) throw DomainViolation("stop request already exists")
+        // A request is intent only; it never changes WorkState.
+    }
+    private fun confirmStop(e: StopConfirmed) {
+        val work = works[e.workId] ?: throw DomainViolation("unknown work")
+        if (!work.stopConfirmations.add(e.stopRequestId)) throw DomainViolation("stop confirmation already exists")
+    }
+    private fun changeWorkState(e: WorkStateChanged) {
+        val work = works[e.workId] ?: throw DomainViolation("unknown work")
+        if (e.state == WorkState.ACTIVE && work.terminalEventSeen) throw DomainViolation("terminal work cannot return to ACTIVE")
+        if (e.state != WorkState.ACTIVE) {
+            if (work.terminalEventSeen) restrict(IntegrityFaultCode.DOUBLE_TERMINAL)
+            work.terminalEventSeen = true
+        }
+        work.state = e.state
+        if (e.stopRequestId != null) {
+            if (e.state == WorkState.INTERRUPTED) work.interruptionObservations += e.stopRequestId
+            else work.contradictoryStopRequests += e.stopRequestId
+        }
+    }
+    private fun workViews(): List<WorkView> = works.map { (id, work) ->
+        val stopViews = work.stopRequests.map { requestId ->
+            val confirmed = requestId in work.stopConfirmations
+            val interrupted = requestId in work.interruptionObservations
+            val resolution = when {
+                requestId in work.contradictoryStopRequests -> StopResolution.CONTRADICTORY
+                confirmed && interrupted && work.state == WorkState.INTERRUPTED -> StopResolution.CONFIRMED
+                confirmed && interrupted -> StopResolution.CONTRADICTORY
+                confirmed || interrupted -> StopResolution.INCOMPLETE
+                else -> StopResolution.REQUESTED
+            }
+            StopRequestView(requestId, resolution)
+        }
+        WorkView(id, work.state, stopViews)
     }
 
     private fun openRound(e: RoundOpened) {
