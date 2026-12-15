@@ -132,7 +132,7 @@ BEFORE DELETE ON command_receipts BEGIN
 END;
 
 CREATE TRIGGER workspace_meta_no_update
-BEFORE UPDATE ON workspace_meta BEGIN
+BEFORE UPDATE OF workspace_id ON workspace_meta BEGIN
     SELECT RAISE(ABORT, 'Workspace identity is immutable');
 END;
 
