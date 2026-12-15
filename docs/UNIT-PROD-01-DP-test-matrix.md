@@ -3,10 +3,11 @@
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
 - Product branch: `unit-prod-01-domain-contract`
-- Test source commit: `2b5998c255c5137380aae2ac0d1a28a10d1f691d`; latest product code HEAD: `62ee76affbfbc02fd95baf99284bdaa017770b72`.
-- Test source: `core/src/test/kotlin/jp/pokke/core/WorkspaceCoreTest.kt`
-- Current source before F-1 sequence-order remediation contained 55 JUnit `@Test` methods; three F-1 regression tests are added in this change.
-- CI Run #102 succeeded for preceding snapshot HEAD `59bd749f3b5a09a05525dbd58c2f0d61df541313`: 46/46 PASS on merge ref `2808103f6b0225985fc44a9a12d5f5472fd51919`. DP-02/04 and Mutation survivor regression tests have since been added; latest branch CI is pending.
+- Latest product branch HEAD: `0fc72435c2c3b1d29bdf345c84ad9aeb06cc5e18`.
+- Test source: `core/src/test/kotlin/jp/pokke/core/WorkspaceCoreTest.kt` (58 JUnit `@Test` methods).
+- F-1 sequence-order remediation added three regression tests: pre-completed Round rejection + later Round success, ADDITIONAL Round reuse rejection, and Replay rejection of invalid persisted history.
+- Latest PR CI Run #122: `49565238306` completed/success for HEAD `0fc72435c2c3b1d29bdf345c84ad9aeb06cc5e18`; `gradle --no-daemon clean test` BUILD SUCCESSFUL, 58/58 PASS, 0 failed, 0 skipped. Run: https://github.com/takahirodayo/Pokke/actions/runs/49565238306.
+- Earlier Run #120 evidence remains historical for HEAD `1451426`; it is superseded by Run #122 for the current branch snapshot.
 
 ## DP mapping
 
