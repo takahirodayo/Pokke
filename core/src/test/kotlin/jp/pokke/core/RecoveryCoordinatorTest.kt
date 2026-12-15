@@ -1,0 +1,266 @@
+package jp.pokke.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class RecoveryCoordinatorTest {
+    private val workspace = WorkspaceId("workspace-1")
+    private val originalAction = ActionId("action-original")
+    private val hash = CanonicalRequestHash("a".repeat(64))
+    private val human = MemberId("owner-1")
+    private val incidentRef = "incident-1"
+
+    private fun incident(
+        dispatch: DispatchOutcome = DispatchOutcome.DISPATCH_UNKNOWN,
+        started: Boolean = true,
+        status: RecoveryIncidentStatus = RecoveryIncidentStatus.OPEN
+    ) = RecoveryIncidentSnapshot(incidentRef, workspace, originalAction, dispatch, started, status)
+
+    private fun approval(action: ActionId = ActionId("action-replacement")) = ApprovalGrant(
+        ApprovalId("approval-new"), workspace, ProcessRunId("run-current"), action,
+        CanonicalRequestHash("b".repeat(64)), VersionId("version-new"), PolicyVersion("policy-v1"),
+        human, "nonce-new", 100L, 100L + ApprovalGrant.APPROVAL_TTL_NANOS
+    )
+
+    private fun command(
+        resolution: RecoveryResolutionKind = RecoveryResolutionKind.CONFIRMED_NOT_EXECUTED,
+        evidence: List<RecoveryEvidenceReference> = listOf(
+            RecoveryEvidenceReference(BodyRef("evidence-1"), RecoveryEvidenceKind.EXECUTOR_ATTESTED_NOT_EXECUTED)
+        ),
+        action: ActionId? = null,
+        grant: ApprovalGrant? = null,
+        commandId: String = "recovery-command-1"
+    ) = RecoveryResolutionCommand(
+        CommandId(commandId), hash, incidentRef, resolution, evidence,
+        "Reviewed evidence and recovery decision", human, BodyRef("reauth-proof"), 500L,
+        action, grant
+    )
+
+    private class AllowSecurity : RecoverySecurityVerifier {
+        var ownerAllowed = true
+        var evidenceAllowed = true
+        var replacementApprovalAllowed = true
+        var ownerChecks = 0
+        var evidenceChecks = 0
+
+        override fun verifyWorkspaceOwnerHumanAndReauthenticated(
+            workspaceId: WorkspaceId, principalId: MemberId, reauthenticationProofRef: BodyRef
+        ): Boolean {
+            ownerChecks++
+            return ownerAllowed && workspaceId == WorkspaceId("workspace-1") &&
+                principalId == MemberId("owner-1") && reauthenticationProofRef.value.isNotBlank()
+        }
+
+        override fun verifyNotExecutedEvidence(
+            incident: RecoveryIncidentSnapshot, evidence: List<RecoveryEvidenceReference>
+        ): RecoveryEvidenceVerification {
+            evidenceChecks++
+            return if (evidenceAllowed) RecoveryEvidenceVerification.VerifiedNotExecuted("verified:executor-query")
+            else RecoveryEvidenceVerification.Insufficient("EVIDENCE_NOT_AUTHENTIC")
+        }
+
+        override fun verifyReplacementApproval(
+            grant: ApprovalGrant, workspaceId: WorkspaceId, replacementActionId: ActionId
+        ): Boolean = replacementApprovalAllowed && grant.workspaceId == workspaceId &&
+            grant.actionId == replacementActionId
+    }
+
+    private class InMemoryRecoveryDecisionStore(initial: RecoveryIncidentSnapshot) : RecoveryDecisionStore {
+        private var incident = initial
+        private val byCommand = mutableMapOf<CommandId, RecoveryResolutionRecord>()
+        private val hashes = mutableMapOf<CommandId, CanonicalRequestHash>()
+        var failBeforeCommit = false
+        var loseNextAcknowledgement = false
+        var appendCalls = 0
+
+        override fun loadIncident(incidentRef: String): RecoveryIncidentSnapshot? =
+            incident.takeIf { it.incidentRef == incidentRef }
+
+        override fun appendIfOpen(record: RecoveryResolutionRecord): RecoveryAppendResult {
+            appendCalls++
+            val existing = byCommand[record.commandId]
+            if (existing != null) return if (hashes[record.commandId] == record.requestHash) {
+                RecoveryAppendResult.AlreadyApplied(existing)
+            } else RecoveryAppendResult.Conflict("COMMAND_ID_HASH_MISMATCH")
+            if (incident.incidentRef != record.incidentRef ||
+                incident.workspaceId != record.workspaceId ||
+                incident.originalActionId != record.originalActionId
+            ) return RecoveryAppendResult.Rejected("INCIDENT_BINDING_MISMATCH")
+            if (incident.status != RecoveryIncidentStatus.OPEN) {
+                return RecoveryAppendResult.Conflict("INCIDENT_ALREADY_RESOLVED")
+            }
+            if (failBeforeCommit) {
+                failBeforeCommit = false
+                return RecoveryAppendResult.Rejected("INJECTED_PRE_COMMIT_FAILURE")
+            }
+            val nextStatus = when (record.resolution) {
+                RecoveryResolutionKind.CONFIRMED_NOT_EXECUTED -> RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED
+                RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED -> RecoveryIncidentStatus.ABANDONED_WITH_RISK_ACCEPTED
+            }
+            byCommand[record.commandId] = record
+            hashes[record.commandId] = record.requestHash
+            incident = incident.copy(status = nextStatus)
+            if (loseNextAcknowledgement) {
+                loseNextAcknowledgement = false
+                return RecoveryAppendResult.CommitUnknown("recovery-ack-lost:" + record.commandId.value)
+            }
+            return RecoveryAppendResult.Appended(record)
+        }
+
+        override fun reconcile(
+            commandId: CommandId, requestHash: CanonicalRequestHash
+        ): RecoveryAppendReconciliation {
+            val record = byCommand[commandId] ?: return RecoveryAppendReconciliation.ConfirmedNotApplied(
+                "test-oracle:no-record:" + commandId.value
+            )
+            return if (hashes[commandId] == requestHash) RecoveryAppendReconciliation.ConfirmedApplied(record)
+            else RecoveryAppendReconciliation.RemainsUnknown("test-oracle:hash-conflict:" + commandId.value)
+        }
+
+        fun snapshot() = incident
+        fun records() = byCommand.values.toList()
+    }
+
+    private fun coordinator(
+        initial: RecoveryIncidentSnapshot = incident(),
+        security: AllowSecurity = AllowSecurity()
+    ): Triple<RecoveryCoordinator, InMemoryRecoveryDecisionStore, AllowSecurity> {
+        val store = InMemoryRecoveryDecisionStore(initial)
+        return Triple(RecoveryCoordinator(store, security), store, security)
+    }
+
+    @Test fun executorAttestationCanResolveDispatchUnknown() {
+        val (coordinator, store) = coordinator()
+        val result = assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command()))
+        assertEquals(RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED, store.snapshot().status)
+        assertEquals(DispatchOutcome.DISPATCH_UNKNOWN, result.record.originalDispatchOutcome)
+    }
+
+    @Test fun preDispatchProofWorksOnlyBeforeDispatchStarted() {
+        val (coordinator, store) = coordinator(incident(DispatchOutcome.NOT_STARTED, false))
+        val evidence = listOf(RecoveryEvidenceReference(BodyRef("boundary"), RecoveryEvidenceKind.PRE_DISPATCH_INVOKE_IMPOSSIBLE))
+        assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command(evidence = evidence)))
+        assertEquals(RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED, store.snapshot().status)
+    }
+
+    @Test fun timeoutAloneCannotProveNotExecuted() = weakEvidenceRejected(RecoveryEvidenceKind.TIMEOUT)
+    @Test fun processExitAloneCannotProveNotExecuted() = weakEvidenceRejected(RecoveryEvidenceKind.PROCESS_EXIT)
+    @Test fun cancellationAloneCannotProveNotExecuted() = weakEvidenceRejected(RecoveryEvidenceKind.CANCELLATION)
+    @Test fun logGapAloneCannotProveNotExecuted() = weakEvidenceRejected(RecoveryEvidenceKind.LOG_GAP)
+    @Test fun userRecollectionAloneCannotProveNotExecuted() = weakEvidenceRejected(RecoveryEvidenceKind.USER_RECOLLECTION)
+
+    private fun weakEvidenceRejected(kind: RecoveryEvidenceKind) {
+        val (coordinator, store, security) = coordinator()
+        val result = coordinator.resolve(command(evidence = listOf(RecoveryEvidenceReference(BodyRef("weak"), kind))))
+        assertEquals(RecoveryResolutionResult.Rejected("INSUFFICIENT_NOT_EXECUTED_EVIDENCE"), result)
+        assertEquals(0, security.evidenceChecks)
+        assertEquals(0, store.appendCalls)
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
+    @Test fun executorEvidenceMustPassAuthenticityVerifier() {
+        val security = AllowSecurity().apply { evidenceAllowed = false }
+        val (coordinator, store) = coordinator(security = security)
+        assertEquals(RecoveryResolutionResult.Rejected("EVIDENCE_NOT_AUTHENTIC"), coordinator.resolve(command()))
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
+    @Test fun contradictoryDispatchStartedFactsFailClosed() {
+        val (coordinator, store) = coordinator(incident(DispatchOutcome.NOT_STARTED, true))
+        val evidence = listOf(RecoveryEvidenceReference(BodyRef("boundary"), RecoveryEvidenceKind.PRE_DISPATCH_INVOKE_IMPOSSIBLE))
+        assertEquals(RecoveryResolutionResult.Rejected("INSUFFICIENT_NOT_EXECUTED_EVIDENCE"), coordinator.resolve(command(evidence = evidence)))
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
+    @Test fun dispatchUnknownWithoutRecordedStartCannotUseExecutorQueryShortcut() {
+        val (coordinator, store) = coordinator(incident(DispatchOutcome.DISPATCH_UNKNOWN, false))
+        assertEquals(RecoveryResolutionResult.Rejected("INSUFFICIENT_NOT_EXECUTED_EVIDENCE"), coordinator.resolve(command()))
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
+    @Test fun ownerReauthenticationIsMandatory() {
+        val security = AllowSecurity().apply { ownerAllowed = false }
+        val (coordinator, store) = coordinator(security = security)
+        assertEquals(RecoveryResolutionResult.Rejected("OWNER_REAUTH_REQUIRED"), coordinator.resolve(command()))
+        assertEquals(0, store.appendCalls)
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
+    @Test fun riskAcceptanceRequiresNewActionAndApprovalAndPreservesUnknown() {
+        val (coordinator, store) = coordinator()
+        val newAction = ActionId("action-new")
+        val result = assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command(
+            resolution = RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED,
+            action = newAction,
+            grant = approval(newAction),
+            evidence = listOf(RecoveryEvidenceReference(BodyRef("risk-context"), RecoveryEvidenceKind.OTHER))
+        )))
+        assertEquals(RecoveryIncidentStatus.ABANDONED_WITH_RISK_ACCEPTED, store.snapshot().status)
+        assertEquals(DispatchOutcome.DISPATCH_UNKNOWN, result.record.originalDispatchOutcome)
+        assertEquals(newAction, result.record.replacementActionId)
+        assertEquals(ApprovalId("approval-new"), result.record.replacementApprovalId)
+    }
+
+    @Test fun riskAcceptanceCannotReuseOriginalAction() {
+        val (coordinator, store) = coordinator()
+        assertEquals(RecoveryResolutionResult.Rejected("REPLACEMENT_BINDING_MISMATCH"), coordinator.resolve(command(
+            resolution = RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED,
+            action = originalAction,
+            grant = approval(originalAction)
+        )))
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
+    @Test fun riskAcceptanceRequiresVerifiedFreshApproval() {
+        val security = AllowSecurity().apply { replacementApprovalAllowed = false }
+        val (coordinator, store) = coordinator(security = security)
+        val newAction = ActionId("action-new")
+        assertEquals(RecoveryResolutionResult.Rejected("REPLACEMENT_APPROVAL_INVALID"), coordinator.resolve(command(
+            resolution = RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED,
+            action = newAction, grant = approval(newAction)
+        )))
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
+    @Test fun terminalIncidentCannotBeResolvedAgain() {
+        val (coordinator, store) = coordinator(initial = incident(status = RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED))
+        assertEquals(RecoveryResolutionResult.Conflict("INCIDENT_ALREADY_RESOLVED"), coordinator.resolve(command()))
+        assertEquals(0, store.appendCalls)
+    }
+
+    @Test fun sameCommandAndHashIsIdempotent() {
+        val (coordinator, store) = coordinator()
+        assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command()))
+        assertIs<RecoveryResolutionResult.AlreadyApplied>(coordinator.resolve(command()))
+        assertEquals(1, store.records().size)
+    }
+
+    @Test fun sameCommandDifferentHashConflicts() {
+        val (coordinator, store) = coordinator()
+        coordinator.resolve(command())
+        val changed = command().copy(requestHash = CanonicalRequestHash("c".repeat(64)))
+        assertEquals(RecoveryResolutionResult.Conflict("COMMAND_ID_HASH_MISMATCH"), coordinator.resolve(changed))
+        assertEquals(1, store.records().size)
+    }
+
+    @Test fun acknowledgementLossIsReconciledWithoutReapplying() {
+        val (coordinator, store) = coordinator()
+        store.loseNextAcknowledgement = true
+        assertIs<RecoveryResolutionResult.CommitUnknown>(coordinator.resolve(command()))
+        assertIs<RecoveryResolutionReconciliation.ConfirmedApplied>(
+            coordinator.reconcile(CommandId("recovery-command-1"), hash)
+        )
+        assertEquals(1, store.records().size)
+        assertEquals(RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED, store.snapshot().status)
+    }
+
+    @Test fun preCommitFailureLeavesIncidentOpenAndNoDecision() {
+        val (coordinator, store) = coordinator()
+        store.failBeforeCommit = true
+        assertEquals(RecoveryResolutionResult.Rejected("INJECTED_PRE_COMMIT_FAILURE"), coordinator.resolve(command()))
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+        assertTrue(store.records().isEmpty())
+    }
+}

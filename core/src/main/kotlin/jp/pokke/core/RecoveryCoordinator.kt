@@ -1,0 +1,237 @@
+package jp.pokke.core
+
+/** Provider-neutral append-only recovery decision boundary. */
+enum class RecoveryIncidentStatus { OPEN, RESOLVED_NOT_EXECUTED, ABANDONED_WITH_RISK_ACCEPTED }
+
+data class RecoveryIncidentSnapshot(
+    val incidentRef: String,
+    val workspaceId: WorkspaceId,
+    val originalActionId: ActionId,
+    val dispatchOutcome: DispatchOutcome,
+    val dispatchStartedRecorded: Boolean,
+    val status: RecoveryIncidentStatus
+) { init { require(incidentRef.isNotBlank()) } }
+
+enum class RecoveryEvidenceKind {
+    EXECUTOR_ATTESTED_NOT_EXECUTED,
+    PRE_DISPATCH_INVOKE_IMPOSSIBLE,
+    TIMEOUT, PROCESS_EXIT, CANCELLATION, LOG_GAP, USER_RECOLLECTION, OTHER
+}
+
+data class RecoveryEvidenceReference(val ref: BodyRef, val kind: RecoveryEvidenceKind)
+
+data class RecoveryResolutionCommand(
+    val commandId: CommandId,
+    val requestHash: CanonicalRequestHash,
+    val incidentRef: String,
+    val resolution: RecoveryResolutionKind,
+    val evidence: List<RecoveryEvidenceReference>,
+    val reason: String,
+    val humanPrincipalId: MemberId,
+    val reauthenticationProofRef: BodyRef,
+    val decidedAtMonotonicNanos: Long,
+    val replacementActionId: ActionId? = null,
+    val replacementApproval: ApprovalGrant? = null
+) {
+    init {
+        require(incidentRef.isNotBlank())
+        require(evidence.isNotEmpty())
+        require(reason.isNotBlank())
+        require(decidedAtMonotonicNanos >= 0)
+    }
+}
+
+data class RecoveryResolutionRecord(
+    val commandId: CommandId,
+    val requestHash: CanonicalRequestHash,
+    val incidentRef: String,
+    val workspaceId: WorkspaceId,
+    val originalActionId: ActionId,
+    val resolution: RecoveryResolutionKind,
+    val ownerPrincipalId: MemberId,
+    val reason: String,
+    val evidence: List<RecoveryEvidenceReference>,
+    val decidedAtMonotonicNanos: Long,
+    /** Original dispatch fact, retained unchanged by either resolution. */
+    val originalDispatchOutcome: DispatchOutcome,
+    val replacementActionId: ActionId? = null,
+    val replacementApprovalId: ApprovalId? = null
+)
+
+sealed interface RecoveryEvidenceVerification {
+    data class VerifiedNotExecuted(val verificationRef: String) : RecoveryEvidenceVerification
+    data class Insufficient(val reasonCode: String) : RecoveryEvidenceVerification
+}
+
+interface RecoverySecurityVerifier {
+    /** Verifies authenticated HUMAN identity, Workspace Owner authority and fresh reauthentication. */
+    fun verifyWorkspaceOwnerHumanAndReauthenticated(
+        workspaceId: WorkspaceId,
+        principalId: MemberId,
+        reauthenticationProofRef: BodyRef
+    ): Boolean
+
+    /** Verifies evidence authenticity, scope, incident binding and freshness. */
+    fun verifyNotExecutedEvidence(
+        incident: RecoveryIncidentSnapshot,
+        evidence: List<RecoveryEvidenceReference>
+    ): RecoveryEvidenceVerification
+
+    /** Verifies a fresh, unused Approval bound to the replacement Action. */
+    fun verifyReplacementApproval(
+        grant: ApprovalGrant,
+        workspaceId: WorkspaceId,
+        replacementActionId: ActionId
+    ): Boolean
+}
+
+sealed interface RecoveryAppendResult {
+    data class Appended(val record: RecoveryResolutionRecord) : RecoveryAppendResult
+    data class AlreadyApplied(val record: RecoveryResolutionRecord) : RecoveryAppendResult
+    data class Conflict(val reasonCode: String) : RecoveryAppendResult
+    data class Rejected(val reasonCode: String) : RecoveryAppendResult
+    data class CommitUnknown(val incidentRef: String) : RecoveryAppendResult
+}
+
+sealed interface RecoveryAppendReconciliation {
+    data class ConfirmedApplied(val record: RecoveryResolutionRecord) : RecoveryAppendReconciliation
+    data class ConfirmedNotApplied(val evidenceRef: String) : RecoveryAppendReconciliation
+    data class RemainsUnknown(val incidentRef: String) : RecoveryAppendReconciliation
+}
+
+/** Append record + terminal incident state atomically; no automatic retry on CommitUnknown. */
+interface RecoveryDecisionStore {
+    fun loadIncident(incidentRef: String): RecoveryIncidentSnapshot?
+    fun appendIfOpen(record: RecoveryResolutionRecord): RecoveryAppendResult
+    fun reconcile(commandId: CommandId, requestHash: CanonicalRequestHash): RecoveryAppendReconciliation
+}
+
+sealed interface RecoveryResolutionResult {
+    data class Appended(val record: RecoveryResolutionRecord) : RecoveryResolutionResult
+    data class AlreadyApplied(val record: RecoveryResolutionRecord) : RecoveryResolutionResult
+    data class Rejected(val reasonCode: String) : RecoveryResolutionResult
+    data class Conflict(val reasonCode: String) : RecoveryResolutionResult
+    data class CommitUnknown(val incidentRef: String) : RecoveryResolutionResult
+    data class RecoveryRequired(val reasonCode: String) : RecoveryResolutionResult
+}
+
+sealed interface RecoveryResolutionReconciliation {
+    data class ConfirmedApplied(val record: RecoveryResolutionRecord) : RecoveryResolutionReconciliation
+    data class ConfirmedNotApplied(val evidenceRef: String) : RecoveryResolutionReconciliation
+    data class Unknown(val incidentRef: String) : RecoveryResolutionReconciliation
+}
+
+class RecoveryCoordinator(
+    private val decisionStore: RecoveryDecisionStore,
+    private val securityVerifier: RecoverySecurityVerifier
+) {
+    fun resolve(command: RecoveryResolutionCommand): RecoveryResolutionResult {
+        val incident = try {
+            decisionStore.loadIncident(command.incidentRef)
+        } catch (_: Exception) {
+            return RecoveryResolutionResult.RecoveryRequired("INCIDENT_LOOKUP_UNKNOWN")
+        } ?: return RecoveryResolutionResult.Rejected("INCIDENT_NOT_FOUND")
+
+        if (incident.status != RecoveryIncidentStatus.OPEN) {
+            return RecoveryResolutionResult.Conflict("INCIDENT_ALREADY_RESOLVED")
+        }
+
+        val ownerVerified = try {
+            securityVerifier.verifyWorkspaceOwnerHumanAndReauthenticated(
+                incident.workspaceId, command.humanPrincipalId, command.reauthenticationProofRef
+            )
+        } catch (_: Exception) { false }
+        if (!ownerVerified) return RecoveryResolutionResult.Rejected("OWNER_REAUTH_REQUIRED")
+
+        val replacementActionId: ActionId?
+        val replacementApprovalId: ApprovalId?
+        when (command.resolution) {
+            RecoveryResolutionKind.CONFIRMED_NOT_EXECUTED -> {
+                if (command.replacementActionId != null || command.replacementApproval != null) {
+                    return RecoveryResolutionResult.Rejected("UNEXPECTED_REPLACEMENT_BINDING")
+                }
+                val eligible = when {
+                    incident.dispatchOutcome == DispatchOutcome.NOT_STARTED &&
+                        !incident.dispatchStartedRecorded ->
+                        command.evidence.any { it.kind == RecoveryEvidenceKind.PRE_DISPATCH_INVOKE_IMPOSSIBLE }
+                    incident.dispatchOutcome == DispatchOutcome.DISPATCH_UNKNOWN &&
+                        incident.dispatchStartedRecorded ->
+                        command.evidence.any { it.kind == RecoveryEvidenceKind.EXECUTOR_ATTESTED_NOT_EXECUTED }
+                    else -> false
+                }
+                if (!eligible) return RecoveryResolutionResult.Rejected("INSUFFICIENT_NOT_EXECUTED_EVIDENCE")
+                val verification = try {
+                    securityVerifier.verifyNotExecutedEvidence(incident, command.evidence)
+                } catch (_: Exception) {
+                    RecoveryEvidenceVerification.Insufficient("EVIDENCE_VERIFIER_UNAVAILABLE")
+                }
+                if (verification !is RecoveryEvidenceVerification.VerifiedNotExecuted ||
+                    verification.verificationRef.isBlank()
+                ) {
+                    return RecoveryResolutionResult.Rejected(
+                        (verification as? RecoveryEvidenceVerification.Insufficient)?.reasonCode
+                            ?: "INVALID_NOT_EXECUTED_EVIDENCE"
+                    )
+                }
+                replacementActionId = null
+                replacementApprovalId = null
+            }
+
+            RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED -> {
+                if (incident.dispatchOutcome != DispatchOutcome.DISPATCH_UNKNOWN) {
+                    return RecoveryResolutionResult.Rejected("RISK_ACCEPTANCE_REQUIRES_DISPATCH_UNKNOWN")
+                }
+                val newAction = command.replacementActionId
+                    ?: return RecoveryResolutionResult.Rejected("NEW_ACTION_REQUIRED")
+                val newApproval = command.replacementApproval
+                    ?: return RecoveryResolutionResult.Rejected("NEW_APPROVAL_REQUIRED")
+                if (newAction == incident.originalActionId ||
+                    newApproval.workspaceId != incident.workspaceId ||
+                    newApproval.actionId != newAction
+                ) return RecoveryResolutionResult.Rejected("REPLACEMENT_BINDING_MISMATCH")
+                val approvalVerified = try {
+                    securityVerifier.verifyReplacementApproval(newApproval, incident.workspaceId, newAction)
+                } catch (_: Exception) { false }
+                if (!approvalVerified) return RecoveryResolutionResult.Rejected("REPLACEMENT_APPROVAL_INVALID")
+                replacementActionId = newAction
+                replacementApprovalId = newApproval.approvalId
+            }
+        }
+
+        val record = RecoveryResolutionRecord(
+            command.commandId, command.requestHash, incident.incidentRef, incident.workspaceId,
+            incident.originalActionId, command.resolution, command.humanPrincipalId, command.reason,
+            command.evidence.toList(), command.decidedAtMonotonicNanos, incident.dispatchOutcome,
+            replacementActionId, replacementApprovalId
+        )
+        val appended = try {
+            decisionStore.appendIfOpen(record)
+        } catch (_: Exception) {
+            return RecoveryResolutionResult.CommitUnknown("recovery-append-exception:" + command.commandId.value)
+        }
+        return when (appended) {
+            is RecoveryAppendResult.Appended -> RecoveryResolutionResult.Appended(appended.record)
+            is RecoveryAppendResult.AlreadyApplied -> RecoveryResolutionResult.AlreadyApplied(appended.record)
+            is RecoveryAppendResult.Conflict -> RecoveryResolutionResult.Conflict(appended.reasonCode)
+            is RecoveryAppendResult.Rejected -> RecoveryResolutionResult.Rejected(appended.reasonCode)
+            is RecoveryAppendResult.CommitUnknown -> RecoveryResolutionResult.CommitUnknown(appended.incidentRef)
+        }
+    }
+
+    /** Read-only reconciliation; never reapplies a resolution. */
+    fun reconcile(commandId: CommandId, requestHash: CanonicalRequestHash): RecoveryResolutionReconciliation {
+        val result = try {
+            decisionStore.reconcile(commandId, requestHash)
+        } catch (_: Exception) {
+            return RecoveryResolutionReconciliation.Unknown("recovery-reconcile-exception:" + commandId.value)
+        }
+        return when (result) {
+            is RecoveryAppendReconciliation.ConfirmedApplied ->
+                RecoveryResolutionReconciliation.ConfirmedApplied(result.record)
+            is RecoveryAppendReconciliation.ConfirmedNotApplied ->
+                RecoveryResolutionReconciliation.ConfirmedNotApplied(result.evidenceRef)
+            is RecoveryAppendReconciliation.RemainsUnknown ->
+                RecoveryResolutionReconciliation.Unknown(result.incidentRef)
+        }
+    }
+}

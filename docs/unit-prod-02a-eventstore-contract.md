@@ -106,3 +106,40 @@ while reconciliation finds the original Receipt.
 These tests exercise the contract oracle's modeled transaction boundary only.
 They do not prove SQLite transaction rollback, fsync/WAL behavior, process-kill
 recovery or Android provider durability.
+
+
+## Recovery state transition and evidence gate (provider-neutral)
+
+Recovery is an append-only decision boundary. It does not dispatch, retry, or
+rewrite the original operation outcome.
+
+- `OPEN` may transition once to `RESOLVED_NOT_EXECUTED` or
+  `ABANDONED_WITH_RISK_ACCEPTED`. A terminal incident cannot receive another
+  resolution.
+- Every resolution requires verifier-backed authenticated HUMAN Workspace
+  Owner authority, fresh reauthentication proof reference, a non-empty reason
+  and evidence references. A caller-supplied boolean is not accepted as proof.
+- `CONFIRMED_NOT_EXECUTED` has only two eligible evidence paths:
+  1. `NOT_STARTED` and no recorded `DispatchStarted`, plus independently
+     verified proof that Executor invocation was impossible at the pre-dispatch
+     boundary.
+  2. `DISPATCH_UNKNOWN` with recorded `DispatchStarted`, plus authenticated
+     authoritative non-execution attestation from the side-effect target.
+- Timeout, process exit, cancellation, log gap, elapsed time and user
+  recollection are context only and cannot establish non-execution. Eligible
+  references must also pass an injected authenticity/scope verifier.
+- `ABANDONED_WITH_RISK_ACCEPTED` is allowed only for `DISPATCH_UNKNOWN`.
+  It requires a different new `ActionId` and a fresh `ApprovalGrant` bound to
+  that ActionId and Workspace. The record retains original `DISPATCH_UNKNOWN`;
+  the old Action is not retried or rewritten.
+- The decision store must atomically append the immutable resolution record and
+  advance the incident from OPEN to its terminal state. Same CommandId + same
+  RequestHash is idempotent; a different hash conflicts. Acknowledgement loss
+  is `CommitUnknown`; reconciliation is read-only and does not reapply the
+  resolution.
+
+The JVM Core delegates owner authentication, evidence authenticity and
+replacement Approval validation to `RecoverySecurityVerifier`. This contract
+does not implement credential APIs or a persistent Provider. Provider
+durability and Human credential integration remain unverified pending their
+separately authorized implementation/Spike.
