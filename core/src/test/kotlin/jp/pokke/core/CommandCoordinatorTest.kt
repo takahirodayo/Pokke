@@ -59,7 +59,8 @@ class CommandCoordinatorTest {
         var executeResult: CommandExecutionResult = CommandExecutionResult.Rejected("UNSET"),
         var reconciliation: CommandReconciliation = CommandReconciliation.RemainsUnknown("unknown"),
         var throwOnExecute: Boolean = false,
-        var readPage: EventPage = EventPage(emptyList(), 0L)
+        var readPage: EventPage = EventPage(emptyList(), 0L),
+        var returnReadPageDirectly: Boolean = false
     ) : TransactionalEventStore {
         var executeCalls = 0
         var reconcileCalls = 0
@@ -81,6 +82,7 @@ class CommandCoordinatorTest {
         }
 
         override fun readEvents(afterSequence: Long, limit: Int): EventPage {
+            if (returnReadPageDirectly) return readPage
             val page = readPage.events.filter { it.sequence > afterSequence }.take(limit)
             return EventPage(page, page.lastOrNull()?.sequence ?: afterSequence)
         }
@@ -449,6 +451,31 @@ class CommandCoordinatorTest {
         assertIs<CoordinatedCommandResult.Rejected>(result)
         assertEquals("DUPLICATE_EVENT_ID_IN_BATCH", result.reasonCode)
         assertEquals(0, store.executeCalls)
+    }
+
+    @Test
+    fun returnedEventPageIsSnapshottedBeforeIntegrityVerification() {
+        val req = request()
+        val pending = events()
+        val recorded = RecordedEvent(1L, pending.single().event, pending.single().sourceKind, pending.single().sourceId)
+        val changingPage = object : AbstractList<RecordedEvent>() {
+            private var reads = 0
+            override val size: Int get() = 1
+            override fun get(index: Int): RecordedEvent {
+                reads++
+                return if (reads == 1) recorded else recorded.copy(sequence = 99L)
+            }
+        }
+        val store = StubEventStore(
+            executeResult = CommandExecutionResult.Committed(receipt(req)),
+            readPage = EventPage(changingPage, 1L),
+            returnReadPageDirectly = true
+        )
+        val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
+
+        // Validation must use one stable provider snapshot, not re-read a
+        // mutable transport collection across sequence and hash checks.
+        assertIs<CoordinatedCommandResult.Committed>(coordinator.execute(req, claim(), pending))
     }
 
     @Test
