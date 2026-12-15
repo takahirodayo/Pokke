@@ -73,4 +73,10 @@ class InMemoryAuthoritiesTest {
         val approval = grant()
         assertFalse(authority.consumeForDispatch(approval, workspace, run1, action, hash, version, approval.expiresAtMonotonicNanos))
     }
+    @Test
+    fun approvalCannotCrossWorkspaceBoundary() {
+        val authority = InMemoryApprovalAuthority()
+        authority.invalidatePreviousRuns(workspace, run1)
+        assertFalse(authority.consumeForDispatch(grant(), WorkspaceId("other-workspace"), run1, action, hash, version, 101L))
+    }
 }
