@@ -3,6 +3,44 @@ package jp.pokke.core
 import java.util.ArrayList
 import java.util.Collections
 
+/**
+ * Canonical request hash for RecoveryResolutionCommand.
+ * CommandId is an idempotency key and is intentionally excluded; all semantic
+ * decision inputs, evidence references, and replacement Approval bindings are included.
+ */
+object RecoveryResolutionHasher {
+    fun hash(command: RecoveryResolutionCommand): CanonicalRequestHash {
+        val arguments = linkedMapOf<String, String?>(
+            "resolution" to command.resolution.name,
+            "reason" to command.reason,
+            "humanPrincipalId" to command.humanPrincipalId.value,
+            "reauthenticationProofRef" to command.reauthenticationProofRef.value,
+            "decidedAtMonotonicNanos" to command.decidedAtMonotonicNanos.toString(),
+            "evidence.count" to command.evidence.size.toString(),
+            "replacementActionId" to command.replacementActionId?.value,
+            "replacementApproval.present" to (command.replacementApproval != null).toString()
+        )
+        command.evidence.forEachIndexed { index, evidence ->
+            arguments["evidence.$index.kind"] = evidence.kind.name
+            arguments["evidence.$index.ref"] = evidence.ref.value
+        }
+        command.replacementApproval?.let { grant ->
+            arguments["replacementApproval.id"] = grant.approvalId.value
+            arguments["replacementApproval.workspaceId"] = grant.workspaceId.value
+            arguments["replacementApproval.processRunId"] = grant.processRunId.value
+            arguments["replacementApproval.actionId"] = grant.actionId.value
+            arguments["replacementApproval.requestHash"] = grant.requestHash.value
+            arguments["replacementApproval.targetVersionId"] = grant.targetVersionId.value
+            arguments["replacementApproval.policyVersion"] = grant.policyVersion.value
+            arguments["replacementApproval.principalId"] = grant.principalId.value
+            arguments["replacementApproval.nonceId"] = grant.nonceId
+            arguments["replacementApproval.issuedAtMonotonicNanos"] = grant.issuedAtMonotonicNanos.toString()
+            arguments["replacementApproval.expiresAtMonotonicNanos"] = grant.expiresAtMonotonicNanos.toString()
+        }
+        return CanonicalRequestHasher.hash("RecoveryResolution", command.incidentRef, arguments)
+    }
+}
+
 /** Provider-neutral append-only recovery decision boundary. */
 enum class RecoveryIncidentStatus { OPEN, RESOLVED_NOT_EXECUTED, ABANDONED_WITH_RISK_ACCEPTED }
 
@@ -133,13 +171,21 @@ class RecoveryCoordinator(
 ) {
     fun resolve(command: RecoveryResolutionCommand): RecoveryResolutionResult {
         // Snapshot caller-owned collections before any validation or external call.
-        val evidenceSnapshot = Collections.unmodifiableList(ArrayList(command.evidence))
+        val evidenceSnapshot = try {
+            Collections.unmodifiableList(ArrayList(command.evidence))
+        } catch (_: Exception) {
+            return RecoveryResolutionResult.Rejected("INVALID_EVIDENCE_SNAPSHOT")
+        }
         if (evidenceSnapshot.isEmpty()) return RecoveryResolutionResult.Rejected("EMPTY_EVIDENCE")
+        val stableCommand = command.copy(evidence = evidenceSnapshot)
+        if (RecoveryResolutionHasher.hash(stableCommand) != stableCommand.requestHash) {
+            return RecoveryResolutionResult.Conflict("REQUEST_HASH_MISMATCH")
+        }
 
         // Reconcile first so a retry after a terminal transition returns the
         // original result instead of being rejected as a second resolution.
         val prior = try {
-            decisionStore.reconcile(command.commandId, command.requestHash)
+            decisionStore.reconcile(stableCommand.commandId, stableCommand.requestHash)
         } catch (_: Exception) {
             return RecoveryResolutionResult.RecoveryRequired("RECOVERY_COMMAND_LOOKUP_UNKNOWN")
         }
@@ -154,7 +200,7 @@ class RecoveryCoordinator(
         }
 
         val incident = try {
-            decisionStore.loadIncident(command.incidentRef)
+            decisionStore.loadIncident(stableCommand.incidentRef)
         } catch (_: Exception) {
             return RecoveryResolutionResult.RecoveryRequired("INCIDENT_LOOKUP_UNKNOWN")
         } ?: return RecoveryResolutionResult.Rejected("INCIDENT_NOT_FOUND")
@@ -165,7 +211,7 @@ class RecoveryCoordinator(
 
         val ownerVerified = try {
             securityVerifier.verifyWorkspaceOwnerHumanAndReauthenticated(
-                incident.workspaceId, command.humanPrincipalId, command.reauthenticationProofRef
+                incident.workspaceId, stableCommand.humanPrincipalId, stableCommand.reauthenticationProofRef
             )
         } catch (_: Exception) { false }
         if (!ownerVerified) return RecoveryResolutionResult.Rejected("OWNER_REAUTH_REQUIRED")
@@ -173,9 +219,9 @@ class RecoveryCoordinator(
         val replacementActionId: ActionId?
         val replacementApprovalId: ApprovalId?
         var evidenceVerificationRef: String? = null
-        when (command.resolution) {
+        when (stableCommand.resolution) {
             RecoveryResolutionKind.CONFIRMED_NOT_EXECUTED -> {
-                if (command.replacementActionId != null || command.replacementApproval != null) {
+                if (stableCommand.replacementActionId != null || stableCommand.replacementApproval != null) {
                     return RecoveryResolutionResult.Rejected("UNEXPECTED_REPLACEMENT_BINDING")
                 }
                 val eligible = when {
@@ -210,9 +256,9 @@ class RecoveryCoordinator(
                 if (incident.dispatchOutcome != DispatchOutcome.DISPATCH_UNKNOWN || !incident.dispatchStartedRecorded) {
                     return RecoveryResolutionResult.Rejected("RISK_ACCEPTANCE_REQUIRES_DISPATCH_UNKNOWN")
                 }
-                val newAction = command.replacementActionId
+                val newAction = stableCommand.replacementActionId
                     ?: return RecoveryResolutionResult.Rejected("NEW_ACTION_REQUIRED")
-                val newApproval = command.replacementApproval
+                val newApproval = stableCommand.replacementApproval
                     ?: return RecoveryResolutionResult.Rejected("NEW_APPROVAL_REQUIRED")
                 if (newAction == incident.originalActionId ||
                     newApproval.workspaceId != incident.workspaceId ||
@@ -228,15 +274,15 @@ class RecoveryCoordinator(
         }
 
         val record = RecoveryResolutionRecord(
-            command.commandId, command.requestHash, incident.incidentRef, incident.workspaceId,
-            incident.originalActionId, command.resolution, command.humanPrincipalId, command.reason,
-            evidenceSnapshot, command.decidedAtMonotonicNanos, incident.dispatchOutcome,
+            stableCommand.commandId, stableCommand.requestHash, incident.incidentRef, incident.workspaceId,
+            incident.originalActionId, stableCommand.resolution, stableCommand.humanPrincipalId, stableCommand.reason,
+            evidenceSnapshot, stableCommand.decidedAtMonotonicNanos, incident.dispatchOutcome,
             evidenceVerificationRef, replacementActionId, replacementApprovalId
         )
         val appended = try {
             decisionStore.appendIfOpen(record)
         } catch (_: Exception) {
-            return RecoveryResolutionResult.CommitUnknown("recovery-append-exception:" + command.commandId.value)
+            return RecoveryResolutionResult.CommitUnknown("recovery-append-exception:" + stableCommand.commandId.value)
         }
         return when (appended) {
             is RecoveryAppendResult.Appended -> RecoveryResolutionResult.Appended(appended.record)
