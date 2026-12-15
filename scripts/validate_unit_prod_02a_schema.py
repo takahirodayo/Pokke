@@ -163,8 +163,8 @@ def main() -> None:
         "Unknown event type/version is rejected",
         lambda: connection.execute(
             """INSERT INTO events
-               VALUES (2, 'event-2', 'UnknownEvent', 1, 'HUMAN', 'human-1',
-                       '{}', ?, '2026-12-15T00:00:03Z')""",
+               VALUES (3, 'event-3-unknown', 'UnknownEvent', 1, 'HUMAN', 'human-1',
+                       '{}', ?, '2026-12-15T00:00:04Z')""",
             (HASH_C,),
         ),
     )
