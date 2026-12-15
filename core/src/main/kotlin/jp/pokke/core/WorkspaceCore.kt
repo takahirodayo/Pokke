@@ -1,9 +1,9 @@
 package jp.pokke.core
 
 /** Deterministic in-memory domain boundary. Persistence, Android, ArtifactStore and adapters are out of scope. */
-class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVerifier: PrincipalVerifier) {
+class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVerifier: PrincipalVerifier, private val accessPolicy: AccessPolicy) {
     private val members = members.toMap()
-    private data class RoundState(val required: Set<MemberId>, val opinions: MutableMap<MemberId, EvidenceRef> = linkedMapOf(), var closure: RoundClosure? = null)
+    private data class RoundState(val required: Set<MemberId>, val purpose: RoundPurpose, val deliverableId: DeliverableId?, val versionId: VersionId?, val opinions: MutableMap<MemberId, EvidenceRef> = linkedMapOf(), var closure: RoundClosure? = null)
     private data class WorkAggregate(
         var state: WorkState = WorkState.ACTIVE,
         var terminalEventSeen: Boolean = false,
@@ -24,28 +24,9 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
 
     /** Sequence is assigned by the EventStore; it is not part of the domain event payload. */
     fun append(sequence: Long, principal: PrincipalToken, event: DomainEvent) {
-        if (integrityStatus == IntegrityStatus.RESTRICTED) throw DomainViolation("workspace is restricted")
         val actor = principalVerifier.resolve(principal) ?: throw DomainViolation("unauthenticated principal")
         validateActor(actor, event)
-        if (event.schemaVersion != 1) restrict(IntegrityFaultCode.UNKNOWN_SCHEMA)
-        if (sequence != lastSequence + 1) restrict(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER)
-        if (event.eventId in eventIds) restrict(IntegrityFaultCode.DUPLICATE_EVENT_ID)
-        when (event) {
-            is WorkCreated -> createWork(event)
-            is WorkCompleted -> completeWork(event)
-            is StopRequested -> requestStop(event)
-            is StopConfirmed -> confirmStop(event)
-            is WorkStateChanged -> changeWorkState(event)
-            is RoundOpened -> openRound(event)
-            is OpinionSubmitted -> submitOpinion(event)
-            is RoundClosed -> closeRound(event)
-            is DeliverableVersionSubmitted -> submitDeliverable(event)
-            is AcceptanceRecorded -> recordAcceptance(event)
-            is IntegrityFaultRaised -> { integrityStatus = IntegrityStatus.RESTRICTED; faultCode = event.code }
-            is IntegrityFaultCleared -> throw DomainViolation("IntegrityFault cannot be cleared by a normal domain event")
-        }
-        eventIds += event.eventId
-        lastSequence = sequence
+        applyRecordedEvent(sequence, event, actor)
     }
 
     /** Only public member-scoped read API; the internal projection is never returned. */
@@ -54,12 +35,15 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         val memberId = identity.memberId ?: throw DomainViolation("principal is not a workspace member")
         if (members[memberId] == null || identity.kind.name != members[memberId]!!.name) throw DomainViolation("principal/member role mismatch")
         if (integrityStatus == IntegrityStatus.RESTRICTED) throw DomainViolation("normal member views are disabled while workspace is restricted")
-        val roundViews = rounds.map { (id, state) ->
-            val own = state.opinions[memberId]
+        val roundViews = rounds.filter { (id, _) -> accessPolicy.canReadRound(memberId, id) }.map { (id, state) ->
+            val own = if (memberId in state.required) state.opinions[memberId] else null
             val visible = if (state.closure == RoundClosure.COMPLETE) state.opinions.toMap() else emptyMap()
             RoundView(id, state.closure, own, visible)
         }
-        return MemberView(memberId, workViews(), roundViews, deliverables.values.toList(), effectiveAcceptanceRecords(), integrityStatus)
+        val visibleWorks = workViews().filter { accessPolicy.canReadWork(memberId, it.workId) }
+        val visibleDeliverables = deliverables.values.filter { accessPolicy.canReadDeliverable(memberId, it.deliverableId) }
+        val visibleAcceptances = effectiveAcceptanceRecords().filter { accessPolicy.canReadAcceptance(memberId, it) }
+        return MemberView(memberId, visibleWorks, roundViews, visibleDeliverables, visibleAcceptances, integrityStatus)
     }
 
     /** Metadata-only diagnostic: enum code and counters only; no payload, body, attachment, or raw exception. */
@@ -98,6 +82,55 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
                     else -> throw DomainViolation("member principal is not authorized for this event type")
                 }
             }
+        }
+    }
+
+    private fun applyRecordedEvent(sequence: Long, event: DomainEvent, actor: PrincipalIdentity) {
+        if (integrityStatus == IntegrityStatus.RESTRICTED) throw DomainViolation("workspace is restricted")
+        validateActor(actor, event)
+        if (event.schemaVersion != 1) restrict(IntegrityFaultCode.UNKNOWN_SCHEMA)
+        if (sequence != lastSequence + 1) restrict(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER)
+        if (event.eventId in eventIds) restrict(IntegrityFaultCode.DUPLICATE_EVENT_ID)
+        when (event) {
+            is WorkCreated -> createWork(event)
+            is WorkCompleted -> completeWork(event)
+            is StopRequested -> requestStop(event)
+            is StopConfirmed -> confirmStop(event)
+            is WorkStateChanged -> changeWorkState(event)
+            is RoundOpened -> openRound(event)
+            is OpinionSubmitted -> submitOpinion(event)
+            is RoundClosed -> closeRound(event)
+            is DeliverableVersionSubmitted -> submitDeliverable(event)
+            is AcceptanceRecorded -> recordAcceptance(event)
+            is IntegrityFaultRaised -> { integrityStatus = IntegrityStatus.RESTRICTED; faultCode = event.code }
+            is IntegrityFaultCleared -> throw DomainViolation("IntegrityFault cannot be cleared by a normal domain event")
+        }
+        eventIds += event.eventId
+        lastSequence = sequence
+    }
+
+    companion object {
+        /** Rebuilds a fresh projection from trusted persisted envelopes; no command ingress or external effects. */
+        fun replay(
+            members: Map<MemberId, MemberKind>,
+            principalVerifier: PrincipalVerifier,
+            accessPolicy: AccessPolicy,
+            history: List<RecordedEvent>
+        ): WorkspaceCore {
+            val rebuilt = WorkspaceCore(members, principalVerifier, accessPolicy)
+            history.forEach { recorded ->
+                val actor = when (recorded.sourceKind) {
+                    EventSourceKind.HUMAN -> PrincipalIdentity(recorded.sourceId ?: throw DomainViolation("missing human source id"), PrincipalKind.HUMAN)
+                    EventSourceKind.AI -> PrincipalIdentity(recorded.sourceId ?: throw DomainViolation("missing AI source id"), PrincipalKind.AI)
+                    EventSourceKind.SYSTEM -> PrincipalIdentity(null, PrincipalKind.SYSTEM)
+                }
+                if (recorded.sourceKind != EventSourceKind.SYSTEM) {
+                    val expected = if (recorded.sourceKind == EventSourceKind.HUMAN) MemberKind.HUMAN else MemberKind.AI
+                    if (members[actor.memberId] != expected) throw DomainViolation("replay source role mismatch")
+                }
+                rebuilt.applyRecordedEvent(recorded.sequence, recorded.event, actor)
+            }
+            return rebuilt
         }
     }
 
@@ -157,7 +190,14 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
     private fun openRound(e: RoundOpened) {
         if (e.roundId in rounds) throw DomainViolation("round already exists")
         if (e.requiredReviewers.isEmpty() || !members.keys.containsAll(e.requiredReviewers)) throw DomainViolation("invalid required reviewer set")
-        rounds[e.roundId] = RoundState(e.requiredReviewers.toSet())
+        when (e.purpose) {
+            RoundPurpose.DISCUSSION -> if (e.deliverableId != null || e.versionId != null) throw DomainViolation("discussion round cannot target a deliverable")
+            RoundPurpose.DELIVERABLE_REVIEW -> {
+                if (e.deliverableId == null || e.versionId == null) throw DomainViolation("deliverable review round requires one target version")
+                if ((e.deliverableId to e.versionId) !in deliverables) throw DomainViolation("round target version must already exist")
+            }
+        }
+        rounds[e.roundId] = RoundState(e.requiredReviewers.toSet(), e.purpose, e.deliverableId, e.versionId)
     }
     private fun submitOpinion(e: OpinionSubmitted) {
         val r = rounds[e.roundId] ?: throw DomainViolation("unknown round")
@@ -181,6 +221,10 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
     private fun recordAcceptance(e: AcceptanceRecorded) {
         val r = rounds[e.roundId] ?: throw DomainViolation("unknown round")
         if (r.closure != RoundClosure.COMPLETE) throw DomainViolation("acceptance requires a complete review round")
+        if (r.purpose != RoundPurpose.DELIVERABLE_REVIEW ||
+            r.deliverableId != e.record.deliverableId || r.versionId != e.record.versionId) {
+            throw DomainViolation("acceptance target does not match the round target")
+        }
         if (members[e.record.actorId] != MemberKind.HUMAN) throw DomainViolation("only a human member may record acceptance")
         val version = deliverables[e.record.deliverableId to e.record.versionId] ?: throw DomainViolation("unknown deliverable version")
         if (!version.evidence.sha256.equals(e.record.contentHash, ignoreCase = true)) throw DomainViolation("acceptance contentHash mismatch")
