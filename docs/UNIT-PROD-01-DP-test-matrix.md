@@ -49,7 +49,14 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round` | WITHDRAWN to later ACCEPTED requires a distinct review Round | Unit-01 |
 | `acceptance_kind_matrix_enforces_prior_decision_and_additional_semantics` | INITIAL / RECHECK / ADDITIONAL preconditions and append-only behavior | Unit-01 |
 | `authenticated_actor_cannot_submit_opinion_for_another_member` | Authenticated actor/reviewer identity binding | Unit-01 |
-| `dp02_distinct_deliverable_versions_coexist_immutably` | Distinct immutable v1/v2 versions coexist under one Deliverable | Unit-01 |\n| `dp04_complete_round_requires_every_required_reviewer` | COMPLETE closure requires every declared reviewer | Unit-01 |\n| `jvm_value_class_getters_preserve_identifier_values` | Public JVM getters preserve inline identifier values for Java interop | Unit-01 |\n| `work_state_active_is_allowed_before_terminal_and_rejected_after_terminal` | ACTIVE is allowed only before terminal state | Unit-01 |\n| `integrity_fault_cleared_remains_unavailable_and_does_not_consume_sequence` | Reserved recovery event remains unavailable in Unit-01 | Unit-01 |\n| `jvm_value_class_getters_preserve_identifier_values` | Public JVM getters preserve inline identifier values for Java interop | Unit-01 |\n| `work_state_active_is_allowed_before_terminal_and_rejected_after_terminal` | ACTIVE is allowed only before terminal state | Unit-01 |\n| `integrity_fault_cleared_remains_unavailable_and_does_not_consume_sequence` | Reserved recovery event remains unavailable in Unit-01 | Unit-01 |
+| `dp02_distinct_deliverable_versions_coexist_immutably` | Distinct immutable v1/v2 versions coexist under one Deliverable | Unit-01 |
+| `dp04_complete_round_requires_every_required_reviewer` | COMPLETE closure requires every declared reviewer | Unit-01 |
+| `jvm_value_class_getters_preserve_identifier_values` | Public JVM getters preserve inline identifier values for Java interop | Unit-01 |
+| `work_state_active_is_allowed_before_terminal_and_rejected_after_terminal` | ACTIVE is allowed only before terminal state | Unit-01 |
+| `integrity_fault_cleared_remains_unavailable_and_does_not_consume_sequence` | Reserved recovery event remains unavailable in Unit-01 | Unit-01 |
+| `jvm_value_class_getters_preserve_identifier_values` | Public JVM getters preserve inline identifier values for Java interop | Unit-01 |
+| `work_state_active_is_allowed_before_terminal_and_rejected_after_terminal` | ACTIVE is allowed only before terminal state | Unit-01 |
+| `integrity_fault_cleared_remains_unavailable_and_does_not_consume_sequence` | Reserved recovery event remains unavailable in Unit-01 | Unit-01 |
 
 ## Known gaps / follow-up
 
