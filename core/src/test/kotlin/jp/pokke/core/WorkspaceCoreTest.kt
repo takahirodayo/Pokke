@@ -652,7 +652,7 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             append(c,5, AcceptanceRecorded(EventId("e5-initial-withdrawn"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.WITHDRAWN, null)))
         }
-        append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, BodyRef("acceptance-reason"))))
         assertFailsWith<DomainViolation> {
             append(c,6, AcceptanceRecorded(EventId("e6-add-withdrawn"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.WITHDRAWN, null)))
         }
