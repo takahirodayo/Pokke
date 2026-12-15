@@ -30,6 +30,7 @@ The selected provider adapter must expose one atomic command operation with thes
 - Event batch validation completes before publication: non-empty batch, unique EventIds, allowlisted type/schema, valid source role and payload/hash constraints.
 - Event rows, Receipt, and any in-scope Approval/identity/claim ledger changes commit atomically.
 - Rejected/Conflict is state-neutral. No partial Event, Receipt, sequence, Approval consumption, or identity ledger update may survive.
+- Approval grants begin PENDING and transition at most once to CONSUMED or INVALIDATED; terminal states cannot be reopened. ProcessRun closure/interruption invalidates every still-pending grant in the same database transaction boundary.
 - A provider exception or lost acknowledgement does not imply rollback. The caller retains CommitUnknown until read-only reconciliation provides authoritative evidence.
 - Reconciliation validates CommandId, RequestHash, Receipt range, contiguous sequence, EventIds, envelope hashes, batch hash, WorkspaceId and provenance. It never re-executes the command.
 
