@@ -181,4 +181,10 @@ class StoreContractsTest {
         assertEquals(4L, request.expectedLastSequence)
         assertEquals(3L, request.writerEpoch.value)
     }
+    @Test
+    fun canonicalizationVersionTravelsWithCommandRequest() {
+        val command = CanonicalCommand.create("CompleteWork", "work-1", mapOf("status" to "done"))
+        val request = command.toRequest(workspace, CommandId("cmd-v1"), 0L, WriterEpoch(1L), processRun)
+        assertEquals(CanonicalRequestHasher.CANONICALIZATION_VERSION, request.canonicalizationVersion)
+    }
 }
