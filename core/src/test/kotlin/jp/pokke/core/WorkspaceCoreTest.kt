@@ -447,6 +447,42 @@ class WorkspaceCoreTest {
         assertEquals(1, c.restrictedDiagnostic(systemPrincipal).lastAcceptedSequence)
     }
 
+    @Test fun round_opened_v1_is_discussion_only_for_append_and_replay() {
+        val legacyReview = RoundOpened(
+            EventId("legacy-review"),
+            schemaVersion = 1,
+            roundId = RoundId("legacy-review-round"),
+            requiredReviewers = setOf(human),
+            purpose = RoundPurpose.DELIVERABLE_REVIEW,
+            deliverableId = DeliverableId("d1"),
+            versionId = VersionId("v1")
+        )
+
+        val commandCore = core()
+        append(commandCore, 1, DeliverableVersionSubmitted(
+            EventId("d1-v1"), deliverableId = DeliverableId("d1"),
+            versionId = VersionId("v1"), evidence = ref("body")
+        ))
+        assertFailsWith<DomainViolation> { append(commandCore, 2, legacyReview) }
+        append(commandCore, 2, RoundOpened(
+            EventId("legacy-discussion"), schemaVersion = 1,
+            roundId = RoundId("legacy-discussion-round"),
+            requiredReviewers = setOf(human)
+        ))
+        assertEquals(RoundPurpose.DISCUSSION, commandCore.viewFor(humanPrincipal).rounds.single().purpose)
+
+        val replayHistory = listOf(
+            RecordedEvent(1, DeliverableVersionSubmitted(
+                EventId("replay-d1-v1"), deliverableId = DeliverableId("d1"),
+                versionId = VersionId("v1"), evidence = ref("body")
+            ), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(2, legacyReview.copy(eventId = EventId("replay-legacy-review")), EventSourceKind.HUMAN, human.value)
+        )
+        assertFailsWith<DomainViolation> {
+            WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, replayHistory)
+        }
+    }
+
     @Test fun deliverable_version_is_immutable() {
         val c = core()
         append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
