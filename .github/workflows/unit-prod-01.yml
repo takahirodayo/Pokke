@@ -1,12 +1,17 @@
 name: UNIT-PROD-01 Domain Contract
+
 on:
-  push:
-    branches: [unit-prod-01-domain-contract]
   pull_request:
     branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: unit-prod-01-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   domain-contract:
     runs-on: ubuntu-latest
