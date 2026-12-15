@@ -22,14 +22,14 @@ data class DeliverableVersion(val deliverableId: DeliverableId, val versionId: V
 data class AcceptanceRecord(val actorId: MemberId, val deliverableId: DeliverableId, val versionId: VersionId, val contentHash: String, val kind: AcceptanceKind, val decision: AcceptanceDecision, val reasonRef: BodyRef?) {
     init { require(contentHash.matches(Regex("[a-fA-F0-9]{64}"))) }
 }
-sealed interface DomainEvent { val eventId: EventId; val sequence: Long; val schemaVersion: Int }
-data class RoundOpened(override val eventId: EventId, override val sequence: Long, override val schemaVersion: Int = 1, val roundId: RoundId, val requiredReviewers: Set<MemberId>) : DomainEvent
-data class OpinionSubmitted(override val eventId: EventId, override val sequence: Long, override val schemaVersion: Int = 1, val roundId: RoundId, val reviewerId: MemberId, val evidence: EvidenceRef) : DomainEvent
-data class RoundClosed(override val eventId: EventId, override val sequence: Long, override val schemaVersion: Int = 1, val roundId: RoundId, val closure: RoundClosure) : DomainEvent
-data class DeliverableVersionSubmitted(override val eventId: EventId, override val sequence: Long, override val schemaVersion: Int = 1, val deliverableId: DeliverableId, val versionId: VersionId, val evidence: EvidenceRef) : DomainEvent
-data class AcceptanceRecorded(override val eventId: EventId, override val sequence: Long, override val schemaVersion: Int = 1, val roundId: RoundId, val record: AcceptanceRecord) : DomainEvent
-data class IntegrityFaultRaised(override val eventId: EventId, override val sequence: Long, override val schemaVersion: Int = 1, val code: IntegrityFaultCode) : DomainEvent
-data class IntegrityFaultCleared(override val eventId: EventId, override val sequence: Long, override val schemaVersion: Int = 1, val recoveryReference: BodyRef) : DomainEvent
+sealed interface DomainEvent { val eventId: EventId; val schemaVersion: Int }
+data class RoundOpened(override val eventId: EventId, override val schemaVersion: Int = 1, val roundId: RoundId, val requiredReviewers: Set<MemberId>) : DomainEvent
+data class OpinionSubmitted(override val eventId: EventId, override val schemaVersion: Int = 1, val roundId: RoundId, val reviewerId: MemberId, val evidence: EvidenceRef) : DomainEvent
+data class RoundClosed(override val eventId: EventId, override val schemaVersion: Int = 1, val roundId: RoundId, val closure: RoundClosure) : DomainEvent
+data class DeliverableVersionSubmitted(override val eventId: EventId, override val schemaVersion: Int = 1, val deliverableId: DeliverableId, val versionId: VersionId, val evidence: EvidenceRef) : DomainEvent
+data class AcceptanceRecorded(override val eventId: EventId, override val schemaVersion: Int = 1, val roundId: RoundId, val record: AcceptanceRecord) : DomainEvent
+data class IntegrityFaultRaised(override val eventId: EventId, override val schemaVersion: Int = 1, val code: IntegrityFaultCode) : DomainEvent
+data class IntegrityFaultCleared(override val eventId: EventId, override val schemaVersion: Int = 1, val recoveryReference: BodyRef) : DomainEvent
 data class RoundView(val roundId: RoundId, val closure: RoundClosure?, val ownOpinion: EvidenceRef?, val visibleOpinions: Map<MemberId, EvidenceRef>)
 data class MemberView(val memberId: MemberId, val rounds: List<RoundView>, val deliverables: List<DeliverableVersion>, val effectiveAcceptances: List<AcceptanceRecord>, val integrityStatus: IntegrityStatus)
 data class RestrictedDiagnostic(val status: IntegrityStatus, val faultCode: IntegrityFaultCode?, val lastAcceptedSequence: Long, val eventCount: Int)
