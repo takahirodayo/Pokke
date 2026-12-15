@@ -83,6 +83,15 @@ The above tests are specifications, not currently runnable evidence. Before impl
 
 RecoveryResolutionCommand RequestHash is canonicalized from the incident reference, resolution, reason, Human principal, reauthentication proof reference, monotonic decision timestamp, ordered evidence references/kinds, replacement ActionId, and full replacement Approval binding. CommandId is excluded as the idempotency key. The coordinator recomputes the hash from its immutable evidence snapshot; mismatch is rejected before Store reconciliation, owner authentication, evidence verification, or append. Negative controls must mutate each semantic input while retaining the prior hash and confirm no Store/Verifier call occurs.
 
+The storage-neutral verifier ports have the following mandatory trust contract:
+
+- Owner/Human verification must authenticate the proof reference, bind it to the exact principal and Workspace, establish current HUMAN + Workspace Owner authority, enforce freshness for this decision, and reject stale/replayed challenges. A caller-supplied role flag or a non-empty reference is not evidence. Verifier or credential-store unavailability fails closed.
+- NotExecuted verification must validate the referenced evidence bytes, provenance/signature or authoritative source, freshness, non-replay, and exact Workspace/incident/original-Action scope. A pre-dispatch proof must establish that Executor invocation was impossible before durable DispatchStarted. A post-dispatch proof must be an authoritative target-side attestation/query. Local timeout, process exit, cancellation, log gap, or recollection is insufficient.
+- Replacement Approval verification must validate authenticity, unused status, strict expiry (now < expiresAt), current ProcessRun, Workspace, replacement ActionId, canonical replacement RequestHash, target Version, PolicyVersion, issuing Human principal, and nonce. It fails closed if the monotonic clock or approval ledger is unavailable. Verification does not consume the grant; consumption belongs atomically with the replacement Command's Event/Receipt commit.
+- The append-only RecoveryResolutionRecord retains the reauthenticationProofRef, ordered evidence references, evidence-verification reference, original dispatch outcome, and replacement Action/Approval identifiers so the decision can be audited without treating a RequestHash as a substitute for its evidence references.
+
+These are adapter obligations, not claims that a real credential, evidence, or Approval adapter exists. The current in-memory verifier is a contract test double only.
+
 ## 4. Requirement-to-evidence traceability
 
 This plan reuses existing requirement IDs and does not create or promote new P0 requirements.
