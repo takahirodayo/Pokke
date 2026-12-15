@@ -131,6 +131,17 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> { c.viewFor(PrincipalToken("forged-human-id")) }
     }
 
+
+    @Test fun duplicate_event_id_fails_closed() {
+        val c = core()
+        c.append(1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+        assertFailsWith<DomainViolation> {
+            c.append(2, RoundOpened(EventId("e1"), roundId = RoundId("r2"), requiredReviewers = setOf(human)))
+        }
+        assertEquals(IntegrityFaultCode.DUPLICATE_EVENT_ID, c.restrictedDiagnostic().faultCode)
+        assertEquals(1, c.restrictedDiagnostic().lastAcceptedSequence)
+    }
+
     @Test fun deliverable_version_is_immutable() {
         val c = core()
         c.append(1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
