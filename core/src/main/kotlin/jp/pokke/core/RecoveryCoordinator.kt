@@ -184,7 +184,7 @@ class RecoveryCoordinator(
                         evidenceSnapshot.any { it.kind == RecoveryEvidenceKind.PRE_DISPATCH_INVOKE_IMPOSSIBLE }
                     incident.dispatchOutcome == DispatchOutcome.DISPATCH_UNKNOWN &&
                         incident.dispatchStartedRecorded ->
-                        command.evidence.any { it.kind == RecoveryEvidenceKind.EXECUTOR_ATTESTED_NOT_EXECUTED }
+                        evidenceSnapshot.any { it.kind == RecoveryEvidenceKind.EXECUTOR_ATTESTED_NOT_EXECUTED }
                     else -> false
                 }
                 if (!eligible) return RecoveryResolutionResult.Rejected("INSUFFICIENT_NOT_EXECUTED_EVIDENCE")
