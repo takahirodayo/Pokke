@@ -15,6 +15,7 @@ SCHEMA = ROOT / "docs" / "unit-prod-02a-schema-v1.sql"
 HASH_A = "a" * 64
 HASH_B = "b" * 64
 HASH_C = "c" * 64
+HASH_INVALID = "g" * 64
 
 
 def expect_integrity_error(label: str, action) -> None:
@@ -75,7 +76,21 @@ def main() -> None:
                    'run-1', '2026-12-15T00:00:02Z')""",
         (HASH_B, HASH_C),
     )
-    # Isolate the malformed-hash check with a staged sequence-2 Event, then roll it back.
+    # Hash columns must contain exactly 64 lowercase hexadecimal characters.
+    connection.execute("SAVEPOINT bad_event_hash")
+    expect_integrity_error(
+        "Event payload hash must be lowercase SHA-256",
+        lambda: connection.execute(
+            """INSERT INTO events
+               VALUES (2, 'event-bad-hash', 'WorkCreated', 1, 'HUMAN', 'human-1',
+                       '{}', ?, '2026-12-15T00:00:03Z')""",
+            (HASH_INVALID,),
+        ),
+    )
+    connection.execute("ROLLBACK TO bad_event_hash")
+    connection.execute("RELEASE bad_event_hash")
+
+    # Isolate malformed Receipt hashes with a staged sequence-2 Event, then roll back.
     connection.execute("SAVEPOINT bad_receipt_hash")
     connection.execute(
         """INSERT INTO events
@@ -84,12 +99,21 @@ def main() -> None:
         (HASH_C,),
     )
     expect_integrity_error(
-        "Receipt event batch hash must be SHA-256",
+        "Receipt event batch hash must be lowercase SHA-256",
         lambda: connection.execute(
             """INSERT INTO command_receipts
-               VALUES ('command-bad-hash', ?, 'bad', 1, 2, 2, 'COMMITTED', NULL, 1,
+               VALUES ('command-bad-hash', ?, ?, 1, 2, 2, 'COMMITTED', NULL, 1,
                        'run-1', '2026-12-15T00:00:03Z')""",
-            (HASH_B,),
+            (HASH_B, HASH_INVALID),
+        ),
+    )
+    expect_integrity_error(
+        "Receipt request hash must be lowercase SHA-256",
+        lambda: connection.execute(
+            """INSERT INTO command_receipts
+               VALUES ('command-bad-request-hash', ?, ?, 1, 2, 2, 'COMMITTED', NULL, 1,
+                       'run-1', '2026-12-15T00:00:03Z')""",
+            (HASH_INVALID, HASH_C),
         ),
     )
     connection.execute("ROLLBACK TO bad_receipt_hash")
@@ -149,6 +173,13 @@ def main() -> None:
     )
 
     # Schema version is controlled by the append-only migration ledger.
+    expect_integrity_error(
+        "Migration checksum must be lowercase SHA-256",
+        lambda: connection.execute(
+            "INSERT INTO schema_migrations VALUES (1, 'initial-invalid', ?, '2026-12-15T00:00:00Z')",
+            (HASH_INVALID,),
+        ),
+    )
     connection.execute(
         "INSERT INTO schema_migrations VALUES (1, 'initial-v1', ?, '2026-12-15T00:00:00Z')",
         (HASH_A,),
