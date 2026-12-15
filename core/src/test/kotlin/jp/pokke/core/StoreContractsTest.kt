@@ -100,4 +100,44 @@ class StoreContractsTest {
         assertIs<CommandExecutionResult.CommitUnknown>(CommandExecutionResult.CommitUnknown("incident-1"))
         assertEquals(300_000_000_000L, ApprovalGrant.APPROVAL_TTL_NANOS)
     }
+    @Test
+    fun canonicalRequestHashIsIndependentOfMapInsertionOrder() {
+        val first = CanonicalRequestHasher.hash(
+            "SubmitDeliverable", "deliverable-1",
+            linkedMapOf("version" to "v2", "note" to "review", "optional" to null)
+        )
+        val second = CanonicalRequestHasher.hash(
+            "SubmitDeliverable", "deliverable-1",
+            linkedMapOf("optional" to null, "note" to "review", "version" to "v2")
+        )
+        assertEquals(first, second)
+    }
+
+    @Test
+    fun canonicalRequestHashDistinguishesNullFromEmpty() {
+        val absent = CanonicalRequestHasher.hash("Update", null, mapOf("comment" to null))
+        val empty = CanonicalRequestHasher.hash("Update", null, mapOf("comment" to ""))
+        assertFalse(absent == empty)
+    }
+
+    @Test
+    fun canonicalRequestHashChangesWhenSemanticInputChanges() {
+        val original = CanonicalRequestHasher.hash("CompleteWork", "work-1", mapOf("result" to "done"))
+        val changed = CanonicalRequestHasher.hash("CompleteWork", "work-1", mapOf("result" to "blocked"))
+        assertFalse(original == changed)
+    }
+
+    @Test
+    fun canonicalRequestHashIsLowercaseSha256Hex() {
+        val hash = CanonicalRequestHasher.hash("NoOp", null, emptyMap())
+        assertTrue(hash.value.matches(Regex("[a-f0-9]{64}")))
+    }
+
+    @Test
+    fun canonicalRequestHashRejectsBlankArgumentNames() {
+        assertFailsWith<IllegalArgumentException> {
+            CanonicalRequestHasher.hash("Update", null, mapOf(" " to "x"))
+        }
+    }
+
 }
