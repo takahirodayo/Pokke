@@ -3,7 +3,7 @@
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
 - Product branch: `unit-prod-01-domain-contract`
-- Reviewed source HEAD: `d4ba58897ae82bd03167e51c13c1a369d0aa8555` (test source); latest branch HEAD at crosswalk update: pending this documentation commit.
+- Test source commit: `cc543f6e9f4c1232ba72d2caf9f648cb2aa1c7a6`.
 - Test source: `core/src/test/kotlin/jp/pokke/core/WorkspaceCoreTest.kt`
 - Current source contains 52 JUnit `@Test` methods.
 - CI Run #102 succeeded for preceding snapshot HEAD `59bd749f3b5a09a05525dbd58c2f0d61df541313`: 46/46 PASS on merge ref `2808103f6b0225985fc44a9a12d5f5472fd51919`. DP-02/04 and Mutation survivor regression tests have since been added; latest branch CI is pending.
@@ -59,6 +59,6 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 ## Evidence limitations
 
 - This document maps source test names to DP requirements; source-level test count is not a claim that tests passed.
-- Latest source HEAD `7fd90f02c894ee12cbf70654c3aaffeabeb7ccfc` adds DP-02 and DP-04 tests; its PR integration CI is pending. Run #102 was 46/46 PASS for preceding HEAD `59bd749...`. Exact JUnit XML and skipped-count evidence remain unverified.
+- Test source commit `cc543f6e9f4c1232ba72d2caf9f648cb2aa1c7a6` contains 52 JUnit tests, including DP-02/04 and Mutation survivor regression tests. The latest PR integration CI is pending. Run #102 was 46/46 PASS for preceding HEAD `59bd749...`. Exact JUnit XML and skipped-count evidence remain unverified.
 - Unit-02 DP-11/DP-17 and Unit-04 Fake Adapter controls are intentionally not claimed as Unit-01 coverage.
 - Unit-01 remains incomplete and PR #1 must remain Draft until the Blocker and acceptance gaps are resolved.
