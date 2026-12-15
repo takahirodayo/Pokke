@@ -147,10 +147,18 @@ class CommandCoordinator(
     ): EventRangeVerification {
         val count = receipt.lastSequence - receipt.firstSequence + 1L
         if (count <= 0L || count > Int.MAX_VALUE) return EventRangeVerification.MISMATCH
-        val page = try {
+        val rawPage = try {
             eventStore.readEvents(receipt.firstSequence - 1L, count.toInt())
         } catch (_: Exception) {
             return EventRangeVerification.UNAVAILABLE
+        }
+        // Snapshot provider-owned transport collections before validating them.
+        // A mutable backing List (or nested reviewer Set) must not change between
+        // sequence, EventId and hash checks.
+        val page = try {
+            snapshotEventPage(rawPage)
+        } catch (_: Exception) {
+            return EventRangeVerification.MISMATCH
         }
         if (page.events.size != count.toInt() ||
             page.events.firstOrNull()?.sequence != receipt.firstSequence ||
@@ -185,6 +193,19 @@ class CommandCoordinator(
             pending.copy(event = immutableEvent)
         }
         return Collections.unmodifiableList(snapshot)
+    }
+
+    private fun snapshotEventPage(page: EventPage): EventPage {
+        val snapshot = page.events.map { recorded ->
+            val immutableEvent = when (val event = recorded.event) {
+                is RoundOpened -> event.copy(
+                    requiredReviewers = Collections.unmodifiableSet(LinkedHashSet(event.requiredReviewers))
+                )
+                else -> event
+            }
+            recorded.copy(event = immutableEvent)
+        }
+        return page.copy(events = Collections.unmodifiableList(snapshot))
     }
 }
 
