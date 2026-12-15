@@ -10,7 +10,9 @@ package jp.pokke.core
 @JvmInline value class BodyRef(val value: String) { init { require(value.isNotBlank()) } }
 @JvmInline value class PrincipalToken(val value: String) { init { require(value.isNotBlank()) } }
 enum class PrincipalKind { HUMAN, AI, SYSTEM }
-data class PrincipalIdentity(val memberId: MemberId?, val kind: PrincipalKind)
+data class PrincipalIdentity(val memberId: MemberId?, val kind: PrincipalKind) {
+    init { require((kind == PrincipalKind.SYSTEM) == (memberId == null)) }
+}
 fun interface PrincipalVerifier { fun resolve(token: PrincipalToken): PrincipalIdentity? }
 
 enum class MemberKind { HUMAN, AI }
