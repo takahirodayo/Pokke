@@ -214,6 +214,7 @@ provider. An in-memory PASS is not SQLite/Android durability evidence.
 | FI-RECEIPT-02 | Receipt sequence range has wrong event count | Fake range; `receiptSequenceRangeMustMatchEventBatchSize` | RecoveryRequired | Verified with negative-control stub |
 | FI-EVENT-01 | Persisted Event payload/source differs from submitted batch | Tampered EventPage; `committedReceiptRequiresMatchingPersistedEventPayloadAndSource` | Recomputed Event batch hash mismatch; RecoveryRequired | Verified with negative-control stub |
 | FI-EVENT-02 | Store changes both Receipt hash and persisted Events | Changed batch hash + matching tampered page; `receiptAndPersistedEventsCannotAgreeOnAChangedBatch` | Receipt hash differs from original submitted batch; RecoveryRequired | Verified with negative-control stub |
+| FI-EVENT-03 | EventPage contains duplicate, skipped, reordered or non-contiguous per-row Sequence values while count/first/last/hash metadata are self-consistent | Fake EventPage with sequences `[1,1,3]` and matching recomputed batch hash; `reconciliationRejectsDuplicateAndSkippedSequencesEvenWhenBatchHashMatches`; contiguous positive control | RecoveryRequired for malformed range; valid `[1,2,3]` remains accepted | Verified with negative-control stub |
 | FI-EVENT-03 | Reconciliation returns a different persisted Event batch | Tampered EventPage; `reconciliationRejectsPersistedEventBatchHashMismatch` | Reconciliation cannot confirm committed | Verified with negative-control stub |
 | FI-EVENT-04 | Caller expected Event batch hash differs | Wrong expected hash; `reconciliationHonorsCallerExpectedBatchHash` | Reconciliation returns RecoveryRequired | Verified with negative-control stub |
 | FI-RECOVERY-01 | Weak non-execution evidence only | Timeout/process exit/cancellation/log gap/user recollection tests | Rejected; incident remains OPEN; append not called | Verified with negative controls |
@@ -222,6 +223,7 @@ provider. An in-memory PASS is not SQLite/Android durability evidence.
 | FI-RECOVERY-04 | Recovery commit completed, acknowledgement lost | `loseNextAcknowledgement`; `acknowledgementLossIsReconciledWithoutReapplying` | CommitUnknown; read-only reconcile finds one decision | Verified in-memory oracle |
 | FI-RECOVERY-05 | Recovery CommandId reused with another hash | Change RequestHash; `sameCommandDifferentHashConflicts` | Conflict; no second decision | Verified in-memory oracle |
 | FI-RECOVERY-06 | Abandonment after DispatchUnknown | New ActionId + Approval; `riskAcceptanceRequiresNewActionAndApprovalAndPreservesUnknown` | Original DispatchUnknown retained; old Action not retried | Verified with test verifier |
+| FI-RECOVERY-07 | Store returns an Appended/AlreadyApplied record whose fields differ from the exact immutable decision submitted | Mutate returned record reason/evidence/bindings after store acceptance; `storeReturnedRecoveryRecordMustMatchTheRequestedDecision` | RecoveryRequired; never report successful resolution; durable append is not silently undone | Verified with negative-control in-memory oracle |
 
 ### Provider / Runtime cells still NotVerified
 
