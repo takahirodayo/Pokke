@@ -34,6 +34,29 @@ CREATE TABLE writer_state (
     FOREIGN KEY (process_run_id) REFERENCES process_run_index(process_run_id)
 );
 
+CREATE TABLE event_catalog (
+    event_type TEXT NOT NULL,
+    schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+    PRIMARY KEY (event_type, schema_version)
+);
+
+-- Closed allowlist from the current DomainEvent catalog. Unknown type/version
+-- must fail closed; RoundOpened v1 remains Discussion-only at domain validation.
+INSERT INTO event_catalog(event_type, schema_version) VALUES
+    ('WorkCreated', 1),
+    ('WorkCompleted', 1),
+    ('StopRequested', 1),
+    ('StopConfirmed', 1),
+    ('WorkStateChanged', 1),
+    ('RoundOpened', 1),
+    ('RoundOpened', 2),
+    ('OpinionSubmitted', 1),
+    ('RoundClosed', 1),
+    ('DeliverableVersionSubmitted', 1),
+    ('AcceptanceRecorded', 1),
+    ('IntegrityFaultRaised', 1),
+    ('IntegrityFaultCleared', 1);
+
 CREATE TABLE events (
     sequence INTEGER PRIMARY KEY CHECK (sequence > 0),
     event_id TEXT NOT NULL UNIQUE,
@@ -43,7 +66,8 @@ CREATE TABLE events (
     source_id TEXT NOT NULL,
     payload_json TEXT NOT NULL,
     payload_sha256 TEXT NOT NULL CHECK (length(payload_sha256) = 64),
-    created_at_utc TEXT NOT NULL
+    created_at_utc TEXT NOT NULL,
+    FOREIGN KEY (event_type, schema_version) REFERENCES event_catalog(event_type, schema_version)
 );
 
 CREATE TABLE command_receipts (
