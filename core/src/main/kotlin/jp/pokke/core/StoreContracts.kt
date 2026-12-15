@@ -166,6 +166,15 @@ enum class CancellationOutcome { NOT_REQUESTED, CANCEL_REQUESTED, CANCEL_CONFIRM
 
 enum class RecoveryResolutionKind { CONFIRMED_NOT_EXECUTED, ABANDONED_WITH_RISK_ACCEPTED }
 
+/**
+ * Legacy pre-verifier DTO retained only to make the unsafe shape explicit.
+ * A caller-asserted Boolean is not authentication and must never authorize recovery.
+ * Use RecoveryResolutionCommand with RecoverySecurityVerifier instead.
+ */
+@Deprecated(
+    message = "Caller-asserted reauthenticated is not a security proof; use RecoveryResolutionCommand.",
+    level = DeprecationLevel.ERROR
+)
 data class RecoveryResolutionRequest(
     val incidentRef: String,
     val kind: RecoveryResolutionKind,
