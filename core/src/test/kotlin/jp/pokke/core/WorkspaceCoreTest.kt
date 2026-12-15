@@ -242,6 +242,10 @@ class WorkspaceCoreTest {
         val c = core()
         append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
         append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        val roundView = c.viewFor(humanPrincipal).rounds.single()
+        assertEquals(RoundPurpose.DELIVERABLE_REVIEW, roundView.purpose)
+        assertEquals(DeliverableId("d1"), roundView.deliverableId)
+        assertEquals(VersionId("v1"), roundView.versionId)
         append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion")))
         append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
         assertFailsWith<DomainViolation> {
