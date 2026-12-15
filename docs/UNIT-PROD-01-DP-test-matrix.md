@@ -46,8 +46,10 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | `round_target_metadata_is_hidden_when_deliverable_read_is_denied` | Round target IDs are hidden when Deliverable read is denied | Unit-01 |
 | `ai_can_open_and_close_discussion_but_not_deliverable_review_rounds` | AI/Human Round operation authorization | Unit-01 |
 | `deliverable_submitter_provenance_is_internal_and_does_not_block_self_review` | Submitter provenance is internal; no self-review ban | Unit-01 |
-| `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round` | WITHDRAWN to later ACCEPTED requires a distinct review Round | Unit-01 |\n| `acceptance_kind_matrix_enforces_prior_decision_and_additional_semantics` | INITIAL / RECHECK / ADDITIONAL preconditions and append-only behavior | Unit-01 |
-| `authenticated_actor_cannot_submit_opinion_for_another_member` | Authenticated actor/reviewer identity binding | Unit-01 |\n| `dp02_distinct_deliverable_versions_coexist_immutably` | Distinct immutable v1/v2 versions coexist under one Deliverable | Unit-01 |\n| `dp04_complete_round_requires_every_required_reviewer` | COMPLETE closure requires every declared reviewer | Unit-01 |
+| `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round` | WITHDRAWN to later ACCEPTED requires a distinct review Round | Unit-01 |
+| `acceptance_kind_matrix_enforces_prior_decision_and_additional_semantics` | INITIAL / RECHECK / ADDITIONAL preconditions and append-only behavior | Unit-01 |
+| `authenticated_actor_cannot_submit_opinion_for_another_member` | Authenticated actor/reviewer identity binding | Unit-01 |
+| `dp02_distinct_deliverable_versions_coexist_immutably` | Distinct immutable v1/v2 versions coexist under one Deliverable | Unit-01 |\n| `dp04_complete_round_requires_every_required_reviewer` | COMPLETE closure requires every declared reviewer | Unit-01 |
 
 ## Known gaps / follow-up
 
