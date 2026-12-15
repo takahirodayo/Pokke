@@ -132,8 +132,8 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
             val rebuilt = WorkspaceCore(members, principalVerifier, accessPolicy)
             history.forEach { recorded ->
                 val actor = when (recorded.sourceKind) {
-                    EventSourceKind.HUMAN -> PrincipalIdentity(recorded.sourceId ?: throw DomainViolation("missing human source id"), PrincipalKind.HUMAN)
-                    EventSourceKind.AI -> PrincipalIdentity(recorded.sourceId ?: throw DomainViolation("missing AI source id"), PrincipalKind.AI)
+                    EventSourceKind.HUMAN -> PrincipalIdentity(MemberId(recorded.sourceId), PrincipalKind.HUMAN)
+                    EventSourceKind.AI -> PrincipalIdentity(MemberId(recorded.sourceId), PrincipalKind.AI)
                     EventSourceKind.SYSTEM -> PrincipalIdentity(null, PrincipalKind.SYSTEM)
                 }
                 if (recorded.sourceKind != EventSourceKind.SYSTEM) {
