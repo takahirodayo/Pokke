@@ -46,6 +46,18 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         return MemberView(memberId, visibleWorks, roundViews, visibleDeliverables, visibleAcceptances, integrityStatus)
     }
 
+    /** Context readers must use the same explicit member policy as projected resources. */
+    fun canReadContextFor(principal: PrincipalToken, contextRef: BodyRef): Boolean {
+        val identity = principalVerifier.resolve(principal) ?: throw DomainViolation("unauthenticated principal")
+        val memberId = identity.memberId ?: throw DomainViolation("principal is not a workspace member")
+        if (members[memberId] == null || identity.kind.name != members[memberId]!!.name) {
+            throw DomainViolation("principal/member role mismatch")
+        }
+        if (integrityStatus == IntegrityStatus.RESTRICTED) {
+            throw DomainViolation("normal member context is disabled while workspace is restricted")
+        }
+        return accessPolicy.canReadContext(memberId, contextRef)
+    }
     /** Metadata-only diagnostic: enum code and counters only; no payload, body, attachment, or raw exception. */
     fun restrictedDiagnostic(principal: PrincipalToken): RestrictedDiagnostic {
         val identity = principalVerifier.resolve(principal) ?: throw DomainViolation("unauthenticated principal")
