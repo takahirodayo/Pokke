@@ -156,17 +156,33 @@ sealed interface RecoveryAppendResult {
     data class AlreadyApplied(val record: RecoveryResolutionRecord) : RecoveryAppendResult
     data class Conflict(val reasonCode: String) : RecoveryAppendResult
     data class Rejected(val reasonCode: String) : RecoveryAppendResult
-    data class CommitUnknown(val incidentRef: String) : RecoveryAppendResult
+    data class CommitUnknown(val incidentRef: String) : RecoveryAppendResult {
+        init { require(incidentRef.isNotBlank()) }
+    }
 }
 
 sealed interface RecoveryAppendReconciliation {
     data class ConfirmedApplied(val record: RecoveryResolutionRecord) : RecoveryAppendReconciliation
     data class ConfirmedNotApplied(val evidenceRef: String) : RecoveryAppendReconciliation
     data object CommandHashConflict : RecoveryAppendReconciliation
-    data class RemainsUnknown(val incidentRef: String) : RecoveryAppendReconciliation
+    data class RemainsUnknown(val incidentRef: String) : RecoveryAppendReconciliation {
+        init { require(incidentRef.isNotBlank()) }
+    }
 }
 
-/** Append record + terminal incident state atomically; no automatic retry on CommitUnknown. */
+/**
+ * Durable Recovery decision boundary.
+ *
+ * appendIfOpen must atomically compare-and-set the incident from OPEN, append one
+ * immutable decision record, and reserve the unique CommandId/RequestHash. Same
+ * CommandId + same hash returns the original record; same CommandId + different
+ * hash conflicts. No partial record or terminal status may survive a rejected
+ * pre-commit operation. Ambiguous commit/acknowledgement returns CommitUnknown.
+ *
+ * reconcile is read-only and authoritative: ConfirmedNotApplied requires durable
+ * evidence that this CommandId/hash was not committed; if that cannot be proven,
+ * return RemainsUnknown. It must never reapply a decision.
+ */
 interface RecoveryDecisionStore {
     fun loadIncident(incidentRef: String): RecoveryIncidentSnapshot?
     fun appendIfOpen(record: RecoveryResolutionRecord): RecoveryAppendResult
