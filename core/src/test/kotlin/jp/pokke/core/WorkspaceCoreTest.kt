@@ -41,7 +41,7 @@ class WorkspaceCoreTest {
     @Test fun dp05_visible_after_complete_closure() {
         val c = core()
         append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
-        append(c,2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = ai, evidence = ref("ai-opinion")))
+        append(c,2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = ai, evidence = ref("ai-opinion")), aiPrincipal)
         append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("human-opinion", otherHash)))
         append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
         assertEquals(2, c.viewFor(humanPrincipal).rounds.single().visibleOpinions.size)
@@ -54,7 +54,7 @@ class WorkspaceCoreTest {
         append(c,3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.INCOMPLETE))
         append(c,4, DeliverableVersionSubmitted(EventId("e4"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
         assertFailsWith<DomainViolation> {
-            append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+            append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)), aiPrincipal)
         }
     }
 
@@ -126,7 +126,7 @@ class WorkspaceCoreTest {
 
     @Test fun integrity_fault_exposes_only_restricted_metadata() {
         val c = core()
-        append(c,1, IntegrityFaultRaised(EventId("e1"), code = IntegrityFaultCode.EXPLICIT_FAULT))
+        append(c,1, IntegrityFaultRaised(EventId("e1"), code = IntegrityFaultCode.EXPLICIT_FAULT)), systemPrincipal)
         val diagnostic = c.restrictedDiagnostic()
         assertEquals(IntegrityStatus.RESTRICTED, diagnostic.status)
         assertEquals(IntegrityFaultCode.EXPLICIT_FAULT, diagnostic.faultCode)
