@@ -132,10 +132,14 @@ sealed interface CommandReconciliation {
     }
 }
 
+/**
+ * Raw provider read result. Sequence continuity is intentionally NOT enforced
+ * by this transport DTO: the Coordinator must verify every returned row because
+ * provider data is untrusted evidence, not a self-validating assertion.
+ */
 data class EventPage(val events: List<RecordedEvent>, val lastSequence: Long) {
     init {
         require(lastSequence >= 0)
-        require(events.zipWithNext().all { (a, b) -> b.sequence == a.sequence + 1 })
         require(events.isEmpty() || events.last().sequence == lastSequence)
     }
 }
