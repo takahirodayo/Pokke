@@ -3,9 +3,9 @@
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
 - Product branch: `unit-prod-01-domain-contract`
-- Reviewed source HEAD: `0653611dc9f1ea6906e365e6f3639353096561e4`
+- Reviewed source HEAD: `7fd90f02c894ee12cbf70654c3aaffeabeb7ccfc`
 - Test source: `core/src/test/kotlin/jp/pokke/core/WorkspaceCoreTest.kt`
-- Current source contains 46 JUnit `@Test` methods.
+- Current source contains 48 JUnit `@Test` methods.
 - CI Run #100 succeeded for preceding snapshot HEAD `fe3463b006815cb3912260f1d513555139dda33a`: 45/45 PASS on merge ref `342dba6dae213819b7d859d34d687efc8be070b9`. Two additional test cases were added after that run; latest source HEAD `0653611dc9f1ea6906e365e6f3639353096561e4` requires its own CI confirmation.
 
 ## DP mapping
@@ -13,9 +13,9 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | DP | Contract / intended evidence | Current test methods | Unit | Assessment |
 | --- | --- | --- | --- | --- |
 | DP-01 | Work completion is not Acceptance | `dp01_work_completed_is_not_acceptance` | Unit-01 | Direct test present |
-| DP-02 | Deliverable versions are immutable; v1 and v2 remain distinct | `deliverable_version_is_immutable` | Unit-01 | Partial: immutability covered; explicit v1/v2 coexistence assertion should be added |
+| DP-02 | Deliverable versions are immutable; v1 and v2 remain distinct | `deliverable_version_is_immutable`, `dp02_distinct_deliverable_versions_coexist_immutably` | Unit-01 | Direct coverage for immutable v1/v2 coexistence |
 | DP-03 | Acceptance does not inherit to a later Version | `dp03_acceptance_is_not_inherited_by_next_deliverable_version` | Unit-01 | Direct test present |
-| DP-04 | Missing required reviewers are not treated as submitted; incomplete Round cannot be accepted | `dp14_incomplete_round_cannot_accept`, `dp05_incomplete_closed_round_never_discloses_other_opinions` | Unit-01 | Partial: add direct closure/reviewer-ledger assertion for the exact DP-04 oracle |
+| DP-04 | Missing required reviewers are not treated as submitted; incomplete Round cannot be accepted | `dp14_incomplete_round_cannot_accept`, `dp05_incomplete_closed_round_never_discloses_other_opinions`, `dp04_complete_round_requires_every_required_reviewer` | Unit-01 | Direct coverage: missing reviewer blocks COMPLETE; command rejection leaves Core healthy; completion succeeds after all opinions |
 | DP-05 | Initial opinions remain private until all required opinions and COMPLETE closure; unauthorized resource existence is hidden | `dp05_private_until_all_submit`, `dp05_visible_after_complete_closure`, `dp05_incomplete_closed_round_never_discloses_other_opinions`, `dp05_unverified_principal_cannot_select_another_member_view`, `dp05_access_policy_hides_unshared_resource_existence`, `dp05_non_reviewer_cannot_observe_round_existence_before_complete_even_if_policy_allows`, `authenticated_actor_cannot_submit_opinion_for_another_member`, `round_target_metadata_is_hidden_when_deliverable_read_is_denied` | Unit-01 | Direct coverage for Round and Deliverable target metadata privacy |
 | DP-06 | StopRequested alone does not change WorkState | `dp06_stop_requested_does_not_change_work_state` | Unit-01 | Direct test present |
 | DP-07 | Stop confirmation and state observations remain separate; missing/contradictory evidence is not inferred | `dp07_stop_confirmation_and_interruption_observation_are_order_independent`, `dp07_missing_stop_confirmation_or_state_observation_stays_incomplete`, `dp07_work_completion_does_not_imply_stop_confirmation` | Unit-01 | Direct tests present |
@@ -47,7 +47,7 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | `ai_can_open_and_close_discussion_but_not_deliverable_review_rounds` | AI/Human Round operation authorization | Unit-01 |
 | `deliverable_submitter_provenance_is_internal_and_does_not_block_self_review` | Submitter provenance is internal; no self-review ban | Unit-01 |
 | `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round` | WITHDRAWN to later ACCEPTED requires a distinct review Round | Unit-01 |\n| `acceptance_kind_matrix_enforces_prior_decision_and_additional_semantics` | INITIAL / RECHECK / ADDITIONAL preconditions and append-only behavior | Unit-01 |
-| `authenticated_actor_cannot_submit_opinion_for_another_member` | Authenticated actor/reviewer identity binding | Unit-01 |
+| `authenticated_actor_cannot_submit_opinion_for_another_member` | Authenticated actor/reviewer identity binding | Unit-01 |\n| `dp02_distinct_deliverable_versions_coexist_immutably` | Distinct immutable v1/v2 versions coexist under one Deliverable | Unit-01 |\n| `dp04_complete_round_requires_every_required_reviewer` | COMPLETE closure requires every declared reviewer | Unit-01 |
 
 ## Known gaps / follow-up
 
@@ -59,6 +59,6 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 ## Evidence limitations
 
 - This document maps source test names to DP requirements; source-level test count is not a claim that tests passed.
-- Latest additional test commit is pending CI; Run #100 is 45/45 PASS for the preceding snapshot only. Exact JUnit XML and skipped-count evidence remain unverified.
+- Latest source HEAD `7fd90f02c894ee12cbf70654c3aaffeabeb7ccfc` adds DP-02 and DP-04 tests; its PR integration CI is pending. Run #102 was 46/46 PASS for preceding HEAD `59bd749...`. Exact JUnit XML and skipped-count evidence remain unverified.
 - Unit-02 DP-11/DP-17 and Unit-04 Fake Adapter controls are intentionally not claimed as Unit-01 coverage.
 - Unit-01 remains incomplete and PR #1 must remain Draft until the Blocker and acceptance gaps are resolved.
