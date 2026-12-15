@@ -148,14 +148,15 @@ class StoreContractsTest {
 
     @Test
     fun canonicalJsonEscapesControlCharactersAndQuotes() {
-        val json = CanonicalRequestHasher.canonicalJson("Update", null, mapOf("text" to "a\\n\"b"))
-        assertTrue(json.contains("\\"a\\\\n\\\\\"b\\""))
+        val json = CanonicalRequestHasher.canonicalJson("Update", null, mapOf("text" to "a\n\"b"))
+        assertTrue(json.contains("\\n"))
+        assertTrue(json.contains("\\\""))
     }
 
     @Test
     fun canonicalJsonRejectsUnpairedSurrogates() {
         assertFailsWith<IllegalArgumentException> {
-            CanonicalRequestHasher.canonicalJson("Update", null, mapOf("text" to "\\uD800"))
+            CanonicalRequestHasher.canonicalJson("Update", null, mapOf("text" to "\uD800"))
         }
     }
 }
