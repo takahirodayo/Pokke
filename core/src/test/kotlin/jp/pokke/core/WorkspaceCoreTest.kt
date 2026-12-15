@@ -408,6 +408,20 @@ class WorkspaceCoreTest {
         }
     }
 
+    @Test fun dp12_context_access_uses_same_member_policy() {
+        val policy = object : AccessPolicy {
+            override fun canReadWork(memberId: MemberId, workId: WorkId) = false
+            override fun canReadDeliverable(memberId: MemberId, deliverableId: DeliverableId) = false
+            override fun canReadRound(memberId: MemberId, roundId: RoundId) = false
+            override fun canReadAcceptance(memberId: MemberId, record: AcceptanceRecord) = false
+            override fun canReadContext(memberId: MemberId, contextRef: BodyRef) = memberId == human
+        }
+        val c = core(policy)
+        assertTrue(c.canReadContextFor(humanPrincipal, BodyRef("private-context")))
+        assertTrue(!c.canReadContextFor(aiPrincipal, BodyRef("private-context")))
+        assertFailsWith<DomainViolation> { c.canReadContextFor(PrincipalToken("unknown"), BodyRef("private-context")) }
+    }
+
     @Test fun duplicate_event_id_fails_closed() {
         val c = core()
         append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
