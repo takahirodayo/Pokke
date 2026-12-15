@@ -106,6 +106,8 @@ class CommandCoordinator(
                 }
             is CommandReconciliation.ConfirmedNotCommitted ->
                 CoordinatedReconciliationResult.ConfirmedNotCommitted(result.evidenceRef)
+            is CommandReconciliation.CommandHashConflict ->
+                CoordinatedReconciliationResult.Conflict("COMMAND_ID_HASH_MISMATCH")
             is CommandReconciliation.RemainsUnknown ->
                 CoordinatedReconciliationResult.Unknown(result.incidentRef)
         }
@@ -187,6 +189,7 @@ sealed interface CoordinatedCommandResult {
 sealed interface CoordinatedReconciliationResult {
     data class ConfirmedCommitted(val receipt: CommandReceipt) : CoordinatedReconciliationResult
     data class ConfirmedNotCommitted(val evidenceRef: String) : CoordinatedReconciliationResult
+    data class Conflict(val reasonCode: String) : CoordinatedReconciliationResult
     data class Unknown(val incidentRef: String) : CoordinatedReconciliationResult
     data class RecoveryRequired(val reasonCode: String) : CoordinatedReconciliationResult
 }
