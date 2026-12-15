@@ -24,6 +24,7 @@ The provider implementation must use a write transaction that serializes competi
 4. Compare ExpectedSequence with the current committed event tail; mismatch is Rejected/StaleSequence with no mutation.
 5. Validate the complete batch before writing: non-empty, unique EventIds, known event catalog/schema, source role, payload hash/size limits.
 6. Allocate contiguous sequence values from the current tail.
+   The schema rejects skipped Event sequence numbers and requires each Receipt range to begin immediately after the previous Receipt and cover exactly the existing contiguous Event rows. Action identity provenance must point to an Event inside its creating Receipt range.
 7. Insert all Event rows, ApprovalConsumption rows and associated identity/claim updates.
 8. Insert the CommandReceipt with the exact first/last sequence range.
 9. Commit once. Return Committed only when the commit outcome is known.
@@ -46,6 +47,7 @@ If commit acknowledgement is ambiguous, return CommitUnknown. Reopen/read and re
 ApprovalGrant is bound to WorkspaceId, ProcessRunId, ActionId, canonical RequestHash, target VersionId, PolicyVersion, Human principal and unique nonce. It expires at now >= expiresAt using a monotonic clock and cannot exceed five minutes.
 
 Approval consumption must be committed in the same transaction as the durable DispatchStarted intent/receipt. Unique constraints on ApprovalId and nonce prevent reuse. Reauthentication and device credential proof must be validated by the platform security adapter; the current pure JVM module does not implement Keystore/device credential APIs.
+Grant status is one-way: PENDING -> CONSUMED or INVALIDATED. Terminal grants cannot be reopened. Closing/interruption of a ProcessRun invalidates its remaining pending grants. Grant issuance/consumption requires an ACTIVE ProcessRun, and consumption time must satisfy issuedAt <= consumedAt < expiresAt on that ProcessRun's monotonic clock.
 
 ## Recovery
 
@@ -53,7 +55,7 @@ CommitUnknown is resolved by EventStore evidence only. DispatchUnknown is not re
 
 ## Schema
 
-docs/unit-prod-02a-schema-v1.sql contains the proposed schema. scripts/validate_unit_prod_02a_schema.py executes the checked-in SQL and checks key constraints using host Python sqlite3 for Workspace identity, ProcessRun, WriterEpoch, append-only Events, immutable CommandReceipts, ActionId ledger, and one-shot Approval grants/consumptions.
+docs/unit-prod-02a-schema-v1.sql contains the proposed schema. scripts/validate_unit_prod_02a_schema.py executes the checked-in SQL and checks key constraints using host Python sqlite3 for Workspace identity, ProcessRun lifecycle/active-run gating, contiguous Event/Receipt ranges, ActionId creation provenance, WriterEpoch, append-only Events, immutable CommandReceipts, and one-way/expiry-bound Approval grant consumption and restart invalidation.
 
 The schema intentionally does not implement ArtifactStore mode A or B. It also does not claim that SQLite triggers, deferred foreign keys, WAL, fsync, lock behavior, migration behavior or crash durability have been validated on the target Android Runtime/provider. That requires a separate user-authorized device/provider Spike.
 
