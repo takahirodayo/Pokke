@@ -355,9 +355,9 @@ class CommandCoordinatorTest {
     fun reconciliationRejectsDuplicateAndSkippedSequencesEvenWhenBatchHashMatches() {
         val req = request()
         val recorded = listOf(
-            RecordedEvent(1L, WorkCreated(EventId("event-1"), WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
-            RecordedEvent(1L, WorkCreated(EventId("event-2"), WorkId("work-2")), EventSourceKind.HUMAN, "human-1"),
-            RecordedEvent(3L, WorkCreated(EventId("event-3"), WorkId("work-3")), EventSourceKind.HUMAN, "human-1")
+            RecordedEvent(1L, WorkCreated(EventId("event-1"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
+            RecordedEvent(1L, WorkCreated(EventId("event-2"), workId = WorkId("work-2")), EventSourceKind.HUMAN, "human-1"),
+            RecordedEvent(3L, WorkCreated(EventId("event-3"), workId = WorkId("work-3")), EventSourceKind.HUMAN, "human-1")
         )
         val batchHash = EventBatchHasher.hashRecorded(recorded)
         val store = StubEventStore(
@@ -380,9 +380,9 @@ class CommandCoordinatorTest {
     fun reconciliationAcceptsAContiguousMultiEventSequenceRange() {
         val req = request()
         val recorded = listOf(
-            RecordedEvent(1L, WorkCreated(EventId("event-1"), WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
-            RecordedEvent(2L, WorkCreated(EventId("event-2"), WorkId("work-2")), EventSourceKind.HUMAN, "human-1"),
-            RecordedEvent(3L, WorkCreated(EventId("event-3"), WorkId("work-3")), EventSourceKind.HUMAN, "human-1")
+            RecordedEvent(1L, WorkCreated(EventId("event-1"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
+            RecordedEvent(2L, WorkCreated(EventId("event-2"), workId = WorkId("work-2")), EventSourceKind.HUMAN, "human-1"),
+            RecordedEvent(3L, WorkCreated(EventId("event-3"), workId = WorkId("work-3")), EventSourceKind.HUMAN, "human-1")
         )
         val batchHash = EventBatchHasher.hashRecorded(recorded)
         val store = StubEventStore(
