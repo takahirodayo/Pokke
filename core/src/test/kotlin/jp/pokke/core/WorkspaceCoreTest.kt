@@ -169,14 +169,16 @@ class WorkspaceCoreTest {
         assertEquals(rebuild().viewFor(humanPrincipal), rebuild().viewFor(humanPrincipal))
     }
 
-    @Test fun dp09_second_terminal_work_event_fails_closed() {
+    @Test fun command_second_terminal_event_rejects_without_restricting() {
         val c = core()
         append(c, 1, WorkCreated(EventId("e1"), workId = WorkId("w1")))
         append(c, 2, WorkCompleted(EventId("e2"), workId = WorkId("w1")))
         assertFailsWith<DomainViolation> {
             append(c, 3, WorkStateChanged(EventId("e3"), workId = WorkId("w1"), state = WorkState.INTERRUPTED), systemPrincipal)
         }
-        assertEquals(IntegrityFaultCode.DOUBLE_TERMINAL, c.restrictedDiagnostic(systemPrincipal).faultCode)
+        assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
+        append(c, 3, WorkCreated(EventId("e4"), workId = WorkId("w2")))
+        assertEquals(2, c.viewFor(humanPrincipal).works.size)
     }
 
     @Test fun dp10_invalid_evidence_payload_is_rejected_at_construction() {
@@ -189,13 +191,15 @@ class WorkspaceCoreTest {
     }
 
 
-    @Test fun dp09_reverse_sequence_fails_closed() {
+    @Test fun command_reverse_sequence_rejects_without_restricting() {
         val c = core()
         append(c, 1, WorkCreated(EventId("e1"), workId = WorkId("w1")))
         assertFailsWith<DomainViolation> {
             append(c, 1, WorkCompleted(EventId("e2"), workId = WorkId("w1")))
         }
-        assertEquals(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER, c.restrictedDiagnostic(systemPrincipal).faultCode)
+        assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
+        append(c, 2, WorkCompleted(EventId("e2"), workId = WorkId("w1")))
+        assertEquals(WorkState.COMPLETED, c.viewFor(humanPrincipal).works.single().state)
     }
 
     @Test fun dp10_undefined_round_transition_is_rejected() {
