@@ -274,27 +274,25 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> { core().restrictedDiagnostic(systemPrincipal) }
     }
 
-    @Test fun dp09_sequence_gap_fail_closes() {
+    @Test fun command_sequence_rejection_is_atomic_and_does_not_restrict() {
         val c = core()
         assertFailsWith<DomainViolation> {
             append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
         }
-        assertEquals(IntegrityStatus.RESTRICTED, c.restrictedDiagnostic(systemPrincipal).status)
-        assertEquals(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER, c.restrictedDiagnostic(systemPrincipal).faultCode)
-        assertEquals(0, c.restrictedDiagnostic(systemPrincipal).eventCount)
-        assertEquals(setOf("status", "faultCode", "lastAcceptedSequence", "eventCount"), RestrictedDiagnostic::class.java.declaredFields.map { it.name }.toSet())
-        assertFailsWith<DomainViolation> { c.viewFor(humanPrincipal) }
-        assertFailsWith<DomainViolation> {
-            append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
-        }
+        assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
+        assertTrue(c.viewFor(humanPrincipal).rounds.isEmpty())
+        append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+        assertEquals(RoundId("r1"), c.viewFor(humanPrincipal).rounds.single().roundId)
     }
 
-    @Test fun unknown_schema_fails_closed() {
+    @Test fun command_unknown_schema_rejects_without_restricting_or_consuming_sequence() {
         val c = core()
         assertFailsWith<DomainViolation> {
             append(c,1, RoundOpened(EventId("e1"), schemaVersion = 99, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
         }
-        assertEquals(IntegrityFaultCode.UNKNOWN_SCHEMA, c.restrictedDiagnostic(systemPrincipal).faultCode)
+        assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
+        append(c,1, RoundOpened(EventId("e1b"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+        assertEquals(1, c.viewFor(humanPrincipal).rounds.size)
     }
 
     @Test fun acceptance_is_human_only() {
@@ -381,19 +379,21 @@ class WorkspaceCoreTest {
             RecordedEvent(1, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value),
             RecordedEvent(2, WorkCompleted(EventId("e2"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value)
         )
-        val rebuilt = WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, history)
+        val result = WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, history)
+        assertTrue(result is ReplayResult.Healthy)
+        val rebuilt = (result as ReplayResult.Healthy).core
         assertEquals(WorkState.COMPLETED, rebuilt.viewFor(humanPrincipal).works.single().state)
     }
 
     @Test fun replay_rejects_sequence_gap_and_wrong_source_role() {
         val gap = listOf(RecordedEvent(2, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value))
-        assertFailsWith<DomainViolation> {
-            WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, gap)
-        }
+        val gapResult = WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, gap)
+        assertTrue(gapResult is ReplayResult.Restricted)
+        assertEquals(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER, (gapResult as ReplayResult.Restricted).diagnostic.faultCode)
         val wrongRole = listOf(RecordedEvent(1, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.AI, human.value))
-        assertFailsWith<DomainViolation> {
-            WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, wrongRole)
-        }
+        val roleResult = WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, wrongRole)
+        assertTrue(roleResult is ReplayResult.Restricted)
+        assertEquals(IntegrityFaultCode.SOURCE_ROLE_MISMATCH, (roleResult as ReplayResult.Restricted).diagnostic.faultCode)
     }
 
     @Test fun deliverable_review_round_requires_existing_exact_target() {
@@ -437,14 +437,21 @@ class WorkspaceCoreTest {
         assertEquals(RoundId("r1"), c.viewFor(aiPrincipal).rounds.single().roundId)
     }
 
-    @Test fun duplicate_event_id_fails_closed() {
+    @Test fun command_duplicate_event_is_idempotent_only_for_identical_retry() {
         val c = core()
-        append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+        val original = RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human))
+        append(c,1, original)
+        append(c,1, original)
+        assertEquals(1, c.viewFor(humanPrincipal).rounds.size)
         assertFailsWith<DomainViolation> {
-            append(c,2, RoundOpened(EventId("e1"), roundId = RoundId("r2"), requiredReviewers = setOf(human)))
+            append(c,1, original.copy(roundId = RoundId("r2")))
         }
-        assertEquals(IntegrityFaultCode.DUPLICATE_EVENT_ID, c.restrictedDiagnostic(systemPrincipal).faultCode)
-        assertEquals(1, c.restrictedDiagnostic(systemPrincipal).lastAcceptedSequence)
+        assertFailsWith<DomainViolation> {
+            append(c,2, original.copy(roundId = RoundId("r2")))
+        }
+        assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
+        append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r2"), requiredReviewers = setOf(human)))
+        assertEquals(2, c.viewFor(humanPrincipal).rounds.size)
     }
 
     @Test fun round_opened_v1_is_discussion_only_for_append_and_replay() {
@@ -481,6 +488,84 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, replayHistory)
         }
+    }
+
+
+    @Test fun command_double_terminal_rejection_keeps_core_healthy_and_usable() {
+        val c = core()
+        append(c,1, WorkCreated(EventId("e1"), workId = WorkId("w1")))
+        append(c,2, WorkCompleted(EventId("e2"), workId = WorkId("w1")))
+        assertFailsWith<DomainViolation> { append(c,3, WorkCompleted(EventId("e3"), workId = WorkId("w1"))) }
+        assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
+        assertEquals(WorkState.COMPLETED, c.viewFor(humanPrincipal).works.single().state)
+        append(c,3, WorkCreated(EventId("e4"), workId = WorkId("w2")))
+        assertEquals(2, c.viewFor(humanPrincipal).works.size)
+    }
+
+    @Test fun replay_returns_metadata_only_diagnostic_for_unknown_schema_duplicate_and_invalid_transition() {
+        fun replay(events: List<RecordedEvent>) =
+            WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, events)
+        val unknown = replay(listOf(RecordedEvent(1, WorkCreated(EventId("e1"), schemaVersion = 99, workId = WorkId("w1")), EventSourceKind.HUMAN, human.value)))
+        assertTrue(unknown is ReplayResult.Restricted)
+        assertEquals(IntegrityFaultCode.UNKNOWN_SCHEMA, (unknown as ReplayResult.Restricted).diagnostic.faultCode)
+        val duplicate = replay(listOf(
+            RecordedEvent(1, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(2, WorkCompleted(EventId("e1"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value)
+        ))
+        assertTrue(duplicate is ReplayResult.Restricted)
+        assertEquals(IntegrityFaultCode.DUPLICATE_EVENT_ID, (duplicate as ReplayResult.Restricted).diagnostic.faultCode)
+        val invalid = replay(listOf(RecordedEvent(1, WorkCompleted(EventId("e1"), workId = WorkId("missing")), EventSourceKind.HUMAN, human.value)))
+        assertTrue(invalid is ReplayResult.Restricted)
+        assertEquals(IntegrityFaultCode.INVALID_DOMAIN_TRANSITION, (invalid as ReplayResult.Restricted).diagnostic.faultCode)
+        assertEquals(setOf("status", "faultCode", "lastAcceptedSequence", "eventCount"), RestrictedDiagnostic::class.java.declaredFields.map { it.name }.toSet())
+    }
+
+    @Test fun round_target_metadata_is_hidden_when_deliverable_read_is_denied() {
+        val policy = object : AccessPolicy {
+            override fun canReadWork(memberId: MemberId, workId: WorkId) = true
+            override fun canReadDeliverable(memberId: MemberId, deliverableId: DeliverableId) = false
+            override fun canReadRound(memberId: MemberId, roundId: RoundId) = true
+            override fun canReadAcceptance(memberId: MemberId, record: AcceptanceRecord) = true
+            override fun canReadContext(memberId: MemberId, contextRef: BodyRef) = true
+        }
+        val c = core(policy)
+        append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
+        append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        val view = c.viewFor(humanPrincipal).rounds.single()
+        assertNull(view.deliverableId)
+        assertNull(view.versionId)
+        append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion")))
+        append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        assertFailsWith<DomainViolation> {
+            append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        }
+    }
+
+    @Test fun ai_can_open_and_close_discussion_but_not_deliverable_review_rounds() {
+        val c = core()
+        append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("discussion"), requiredReviewers = setOf(human)), aiPrincipal)
+        append(c,2, RoundClosed(EventId("e2"), roundId = RoundId("discussion"), closure = RoundClosure.INCOMPLETE), aiPrincipal)
+        append(c,3, DeliverableVersionSubmitted(EventId("e3"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")), aiPrincipal)
+        assertFailsWith<DomainViolation> {
+            append(c,4, RoundOpened(EventId("e4"), roundId = RoundId("review"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")), aiPrincipal)
+        }
+        append(c,4, RoundOpened(EventId("e5"), roundId = RoundId("review"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,5, OpinionSubmitted(EventId("e6"), roundId = RoundId("review"), reviewerId = human, evidence = ref("opinion")))
+        assertFailsWith<DomainViolation> {
+            append(c,6, RoundClosed(EventId("e7"), roundId = RoundId("review"), closure = RoundClosure.COMPLETE), aiPrincipal)
+        }
+        append(c,6, RoundClosed(EventId("e8"), roundId = RoundId("review"), closure = RoundClosure.COMPLETE))
+    }
+
+    @Test fun deliverable_submitter_provenance_is_internal_and_does_not_block_self_review() {
+        val c = core()
+        append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")), aiPrincipal)
+        val field = WorkspaceCore::class.java.getDeclaredField("deliverableSubmitters")
+        field.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        val provenance = field.get(c) as Map<Pair<DeliverableId, VersionId>, MemberId>
+        assertEquals(ai, provenance[DeliverableId("d1") to VersionId("v1")])
+        assertTrue(c.viewFor(aiPrincipal).deliverables.single().let { it.deliverableId == DeliverableId("d1") })
     }
 
     @Test fun deliverable_version_is_immutable() {
