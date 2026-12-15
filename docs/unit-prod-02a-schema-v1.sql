@@ -131,10 +131,14 @@ CREATE TABLE approval_consumptions (
     nonce_id TEXT NOT NULL UNIQUE,
     command_id TEXT NOT NULL UNIQUE,
     action_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
+    target_version_id TEXT NOT NULL,
+    process_run_id TEXT NOT NULL,
     consumed_monotonic_nanos INTEGER NOT NULL CHECK (consumed_monotonic_nanos >= 0),
     FOREIGN KEY (approval_id) REFERENCES approval_grants(approval_id),
     FOREIGN KEY (command_id) REFERENCES command_receipts(command_id),
-    FOREIGN KEY (action_id) REFERENCES action_identity(action_id)
+    FOREIGN KEY (action_id) REFERENCES action_identity(action_id),
+    FOREIGN KEY (process_run_id) REFERENCES process_run_index(process_run_id)
 );
 
 CREATE INDEX ix_events_event_type ON events(event_type, schema_version);
@@ -285,7 +289,28 @@ WHEN NOT EXISTS (
     WHERE approval_id = NEW.approval_id
       AND nonce_id = NEW.nonce_id
       AND action_id = NEW.action_id
+      AND request_hash = NEW.request_hash
+      AND target_version_id = NEW.target_version_id
+      AND process_run_id = NEW.process_run_id
       AND status = 'CONSUMED'
+      AND EXISTS (
+          SELECT 1 FROM command_receipts
+          WHERE command_id = NEW.command_id
+            AND request_hash = NEW.request_hash
+            AND process_run_id = NEW.process_run_id
+      )
 ) BEGIN
     SELECT RAISE(ABORT, 'Approval grant must match and be consumed');
+END;
+
+CREATE TRIGGER approval_grant_workspace_binding
+BEFORE INSERT ON approval_grants
+WHEN NOT EXISTS (
+    SELECT 1 FROM action_identity
+    WHERE action_id = NEW.action_id AND workspace_id = NEW.workspace_id
+) OR NOT EXISTS (
+    SELECT 1 FROM process_run_index
+    WHERE process_run_id = NEW.process_run_id AND workspace_id = NEW.workspace_id
+) BEGIN
+    SELECT RAISE(ABORT, 'Approval must bind to the same Workspace, Action and ProcessRun');
 END;
