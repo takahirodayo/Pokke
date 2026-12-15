@@ -7,7 +7,9 @@ package jp.pokke.core
 @JvmInline value class EventId(val value: String) { init { require(value.isNotBlank()) } }
 @JvmInline value class BodyRef(val value: String) { init { require(value.isNotBlank()) } }
 @JvmInline value class PrincipalToken(val value: String) { init { require(value.isNotBlank()) } }
-fun interface MemberPrincipalVerifier { fun resolve(token: PrincipalToken): MemberId? }
+enum class PrincipalKind { HUMAN, AI, SYSTEM }
+data class PrincipalIdentity(val memberId: MemberId?, val kind: PrincipalKind)
+fun interface PrincipalVerifier { fun resolve(token: PrincipalToken): PrincipalIdentity? }
 
 enum class MemberKind { HUMAN, AI }
 data class EvidenceRef(val ref: BodyRef, val sha256: String, val byteLength: Long, val mediaType: String) {
