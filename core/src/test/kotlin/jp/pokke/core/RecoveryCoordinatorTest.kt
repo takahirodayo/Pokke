@@ -334,9 +334,13 @@ class RecoveryCoordinatorTest {
 
     @Test fun sameCommandDifferentHashConflicts() {
         val (coordinator, store) = coordinator()
-        coordinator.resolve(command())
-        val changed = command().copy(requestHash = CanonicalRequestHash("c".repeat(64)))
-        assertEquals(RecoveryResolutionResult.Conflict("REQUEST_HASH_MISMATCH"), coordinator.resolve(changed))
+        val original = command()
+        coordinator.resolve(original)
+        val changedUnbound = original.copy(reason = "different but internally canonical request")
+        val changed = changedUnbound.copy(requestHash = RecoveryResolutionHasher.hash(changedUnbound))
+        assertEquals(RecoveryResolutionResult.Conflict("COMMAND_ID_HASH_MISMATCH"), coordinator.resolve(changed))
+        assertEquals(2, store.reconcileCalls)
+        assertEquals(1, store.appendCalls)
         assertEquals(1, store.records().size)
     }
 
