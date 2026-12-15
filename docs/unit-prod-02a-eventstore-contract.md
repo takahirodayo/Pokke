@@ -172,6 +172,8 @@ covers Event type/schema version, EventId, all typed payload fields and source
 provenance (SourceKind/SourceId). Set-valued fields are sorted canonically.
 The ordered batch hash commits to the sequence of envelope hashes.
 
+Before invoking WriterAuthority or the Store, CommandCoordinator snapshots the caller-owned Event batch; later caller mutation cannot replace the submitted batch.
+
 Before reporting a fresh command execution Committed, CommandCoordinator validates:
 - Receipt WriterEpoch and ProcessRunId exactly match the CommandRequest used for this append;
 - Receipt starts exactly at ExpectedLastSequence + 1;
