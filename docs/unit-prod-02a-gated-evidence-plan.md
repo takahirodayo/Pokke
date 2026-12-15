@@ -79,6 +79,10 @@ The above tests are specifications, not currently runnable evidence. Before impl
 - U02-EV-A01 defines the fixed cross-mode Artifact safety invariants only. Mode A/B, capacity, retention, deletion, backup/export, GC implementation and physical durability remain unselected/gated. Do not implement either physical mode under this plan.
 - Multi-process contention is a negative test of the MVP rejection boundary, not a commitment to support concurrent multi-process writing.
 
+### 3.2 Recovery command hash integrity
+
+RecoveryResolutionCommand RequestHash is canonicalized from the incident reference, resolution, reason, Human principal, reauthentication proof reference, monotonic decision timestamp, ordered evidence references/kinds, replacement ActionId, and full replacement Approval binding. CommandId is excluded as the idempotency key. The coordinator recomputes the hash from its immutable evidence snapshot; mismatch is rejected before Store reconciliation, owner authentication, evidence verification, or append. Negative controls must mutate each semantic input while retaining the prior hash and confirm no Store/Verifier call occurs.
+
 ## 4. Requirement-to-evidence traceability
 
 This plan reuses existing requirement IDs and does not create or promote new P0 requirements.
