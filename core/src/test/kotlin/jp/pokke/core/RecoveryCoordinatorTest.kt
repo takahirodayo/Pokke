@@ -67,8 +67,16 @@ class RecoveryCoordinatorTest {
 
         override fun verifyReplacementApproval(
             grant: ApprovalGrant, workspaceId: WorkspaceId, replacementActionId: ActionId
-        ): Boolean = replacementApprovalAllowed && grant.workspaceId == workspaceId &&
-            grant.actionId == replacementActionId
+        ): Boolean = replacementApprovalAllowed &&
+            grant.workspaceId == workspaceId &&
+            grant.actionId == replacementActionId &&
+            grant.processRunId == ProcessRunId("run-current") &&
+            grant.requestHash == CanonicalRequestHash("b".repeat(64)) &&
+            grant.targetVersionId == VersionId("version-new") &&
+            grant.policyVersion == PolicyVersion("policy-v1") &&
+            grant.principalId == MemberId("owner-1") &&
+            grant.nonceId.isNotBlank() &&
+            grant.isUsable(ProcessRunId("run-current"), 500L)
     }
 
     private class InMemoryRecoveryDecisionStore(initial: RecoveryIncidentSnapshot) : RecoveryDecisionStore {
@@ -319,6 +327,33 @@ class RecoveryCoordinatorTest {
         )))
         assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
     }
+    @Test fun replacementApprovalMustMatchEveryBoundContextAndBeUnexpired() {
+        val newAction = ActionId("action-new")
+        val valid = approval(newAction)
+        val invalidGrants = listOf(
+            valid.copy(processRunId = ProcessRunId("run-old")),
+            valid.copy(requestHash = CanonicalRequestHash("c".repeat(64))),
+            valid.copy(targetVersionId = VersionId("version-old")),
+            valid.copy(policyVersion = PolicyVersion("policy-old")),
+            valid.copy(principalId = MemberId("other-human")),
+            valid.copy(expiresAtMonotonicNanos = 500L)
+        )
+
+        invalidGrants.forEach { invalidGrant ->
+            val (coordinator, store) = coordinator()
+            assertEquals(
+                RecoveryResolutionResult.Rejected("REPLACEMENT_APPROVAL_INVALID"),
+                coordinator.resolve(command(
+                    resolution = RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED,
+                    action = newAction,
+                    grant = invalidGrant
+                ))
+            )
+            assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+            assertTrue(store.records().isEmpty())
+        }
+    }
+
 
     @Test fun terminalIncidentCannotBeResolvedAgain() {
         val (coordinator, store) = coordinator(initial = incident(status = RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED))
