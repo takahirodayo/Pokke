@@ -62,7 +62,7 @@ data class IntegrityFaultRaised(override val eventId: EventId, override val sche
 data class IntegrityFaultCleared(override val eventId: EventId, override val schemaVersion: Int = 1, val recoveryReference: BodyRef) : DomainEvent
 data class StopRequestView(val stopRequestId: StopRequestId, val resolution: StopResolution)
 data class WorkView(val workId: WorkId, val state: WorkState, val stopRequests: List<StopRequestView>)
-data class RoundView(val roundId: RoundId, val closure: RoundClosure?, val ownOpinion: EvidenceRef?, val visibleOpinions: Map<MemberId, EvidenceRef>)
+data class RoundView(val roundId: RoundId, val closure: RoundClosure?, val ownOpinion: EvidenceRef?, val visibleOpinions: Map<MemberId, EvidenceRef>, val purpose: RoundPurpose, val deliverableId: DeliverableId?, val versionId: VersionId?)
 data class MemberView(val memberId: MemberId, val works: List<WorkView>, val rounds: List<RoundView>, val deliverables: List<DeliverableVersion>, val effectiveAcceptances: List<AcceptanceRecord>, val integrityStatus: IntegrityStatus)
 data class RestrictedDiagnostic(val status: IntegrityStatus, val faultCode: IntegrityFaultCode?, val lastAcceptedSequence: Long, val eventCount: Int)
 class DomainViolation(message: String) : IllegalStateException(message)
