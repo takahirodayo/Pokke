@@ -135,7 +135,10 @@ rewrite the original operation outcome.
   that ActionId and Workspace. The record retains original `DISPATCH_UNKNOWN`;
   the old Action is not retried or rewritten.
 - The decision store must atomically append the immutable resolution record and
-  advance the incident from OPEN to its terminal state. Same CommandId + same
+  advance the incident from OPEN to its terminal state.
+  The Coordinator must compare the complete Store-returned `RecoveryResolutionRecord`
+  for both `Appended` and `AlreadyApplied` with the exact immutable decision submitted.
+  A mismatch after append is `RecoveryRequired`, never a successful resolution. Same CommandId + same
   RequestHash is idempotent; a different hash conflicts. Acknowledgement loss
   is `CommitUnknown`; reconciliation is read-only and does not reapply the
   resolution.
@@ -179,6 +182,7 @@ Before reporting a fresh command execution Committed, CommandCoordinator validat
 - Receipt starts exactly at ExpectedLastSequence + 1;
 - Receipt command/hash/canonicalization/result code and event count match;
 - the persisted EventPage covers the exact Receipt sequence range contiguously;
+- every returned Event at zero-based offset `i` has `sequence == firstSequence + i`; count, first/last metadata and aggregate hash alone do not prove continuity;
 - the hash recomputed from persisted Events equals Receipt.eventBatchHash and
   the original pending batch hash.
 
