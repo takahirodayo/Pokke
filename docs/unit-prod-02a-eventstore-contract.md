@@ -179,3 +179,62 @@ Read-only reconciliation repeats the Receipt/Event range check. Missing,
 truncated, shifted, reordered, source-mutated or payload-mutated Event rows are
 not reported as Committed. Provider read failure remains unverified/unknown.
 The DDL proposal stores the aggregate as command_receipts.event_batch_sha256.
+
+
+## Failure Model × Persistence Point × Operation matrix (v0.1)
+
+This matrix separates failures exercised by the provider-neutral in-memory
+contract oracles from failures that require the still-unselected persistent
+provider. An in-memory PASS is not SQLite/Android durability evidence.
+
+| ID | Operation / persistence point | Injector / test | Oracle and negative control | Evidence status |
+|---|---|---|---|---|
+| FI-CMD-01 | Writer preflight before Store call | Advance WriterEpoch; `staleWriterIsRejectedBeforeStoreIsCalled` | Rejected; Store execute call count remains zero | Verified by current same-HEAD CI |
+| FI-CMD-02 | Empty batch before Store call | Empty event list; `emptyBatchIsRejectedBeforeStoreIsCalled` | Rejected; Store execute call count remains zero | Verified by current same-HEAD CI |
+| FI-STORE-01 | Event rows staged, before Receipt staging | `AFTER_EVENT_STAGING`; `preCommitFailuresAtEachStagingBoundaryLeaveNoPartialRowsAndCanBeRetried` | Event/Receipt snapshots unchanged; same CommandId can commit once afterward | Verified in-memory oracle |
+| FI-STORE-02 | Receipt staged, before atomic publication | `AFTER_RECEIPT_STAGING`; same test | Event/Receipt snapshots unchanged; no partial publication | Verified in-memory oracle |
+| FI-STORE-03 | Commit completed, acknowledgement lost | `loseNextCommitAcknowledgement`; `commitUnknownCanBeReconciledWithoutReexecution` | CommitUnknown; read-only reconcile finds original Receipt; one Event only | Verified in-memory oracle |
+| FI-STORE-04 | Duplicate EventId within batch | Duplicate EventId; `duplicateEventIdBatchIsRejectedAtomically` | Rejected; no Event or Receipt rows | Verified in-memory oracle |
+| FI-STORE-05 | Existing CommandId with different RequestHash | Change hash; `sameCommandWithDifferentHashConflictsWithoutMutation` | Conflict; before/after snapshots equal | Verified in-memory oracle |
+| FI-STORE-06 | ExpectedSequence is stale | Stale sequence; `staleSequenceIsRejectedAndStateNeutral` | Rejected; before/after snapshots equal | Verified in-memory oracle |
+| FI-RECEIPT-01 | Receipt firstSequence does not follow ExpectedLastSequence | Fake mismatched Receipt; `receiptFirstSequenceMustFollowExpectedSequenceTail` | RecoveryRequired; never report Committed | Verified with negative-control stub |
+| FI-RECEIPT-02 | Receipt sequence range has wrong event count | Fake range; `receiptSequenceRangeMustMatchEventBatchSize` | RecoveryRequired | Verified with negative-control stub |
+| FI-EVENT-01 | Persisted Event payload/source differs from submitted batch | Tampered EventPage; `committedReceiptRequiresMatchingPersistedEventPayloadAndSource` | Recomputed Event batch hash mismatch; RecoveryRequired | Verified with negative-control stub |
+| FI-EVENT-02 | Store changes both Receipt hash and persisted Events | Changed batch hash + matching tampered page; `receiptAndPersistedEventsCannotAgreeOnAChangedBatch` | Receipt hash differs from original submitted batch; RecoveryRequired | Verified with negative-control stub |
+| FI-EVENT-03 | Reconciliation returns a different persisted Event batch | Tampered EventPage; `reconciliationRejectsPersistedEventBatchHashMismatch` | Reconciliation cannot confirm committed | Verified with negative-control stub |
+| FI-EVENT-04 | Caller expected Event batch hash differs | Wrong expected hash; `reconciliationHonorsCallerExpectedBatchHash` | Reconciliation returns RecoveryRequired | Verified with negative-control stub |
+| FI-RECOVERY-01 | Weak non-execution evidence only | Timeout/process exit/cancellation/log gap/user recollection tests | Rejected; incident remains OPEN; append not called | Verified with negative controls |
+| FI-RECOVERY-02 | Owner Human reauthentication denied | Owner verifier false; `ownerReauthenticationIsMandatory` | Rejected; no decision append | Verified with test verifier |
+| FI-RECOVERY-03 | Recovery decision fails before atomic publication | `failBeforeCommit`; `preCommitFailureLeavesIncidentOpenAndNoDecision` | Incident remains OPEN; no decision record | Verified in-memory oracle |
+| FI-RECOVERY-04 | Recovery commit completed, acknowledgement lost | `loseNextAcknowledgement`; `acknowledgementLossIsReconciledWithoutReapplying` | CommitUnknown; read-only reconcile finds one decision | Verified in-memory oracle |
+| FI-RECOVERY-05 | Recovery CommandId reused with another hash | Change RequestHash; `sameCommandDifferentHashConflicts` | Conflict; no second decision | Verified in-memory oracle |
+| FI-RECOVERY-06 | Abandonment after DispatchUnknown | New ActionId + Approval; `riskAcceptanceRequiresNewActionAndApprovalAndPreservesUnknown` | Original DispatchUnknown retained; old Action not retried | Verified with test verifier |
+
+### Provider / Runtime cells still NotVerified
+
+| ID | Operation / persistence point | Required injector | Required oracle / negative control | Status |
+|---|---|---|---|---|
+| FI-PROVIDER-01 | SQLite transaction begin / lock acquisition | Provider transaction-begin failure | No Event, Receipt, Approval or sequence mutation | NotVerified; provider not selected |
+| FI-PROVIDER-02 | After physical Event INSERT, before Receipt INSERT | Abort/kill at exact transaction point | Full rollback; no partial rows after reopen | NotVerified; provider not selected |
+| FI-PROVIDER-03 | After Receipt INSERT, before COMMIT | Abort/kill at exact transaction point | Full rollback; no partial rows after reopen | NotVerified; provider not selected |
+| FI-PROVIDER-04 | COMMIT returned by SQLite, process killed before app acknowledgement | Process kill at commit/ack boundary | Reopen and reconcile exactly one Receipt/Event batch | NotVerified; device Spike separately gated |
+| FI-PROVIDER-05 | WAL/fsync/power-loss boundary | Platform-level interruption | Durable commit or explicit unknown; never false NotCommitted | NotVerified; device Spike separately gated |
+| FI-PROVIDER-06 | Competing process / stale WriterEpoch | Two real processes and stale epoch | Provider transaction fences stale writer atomically | NotVerified; MVP multi-process unsupported |
+| FI-PROVIDER-07 | Restart and Receipt/Event reconciliation | Process restart with persisted DB | Exact sequence/hash/range verification after reopen | NotVerified; provider not selected |
+| FI-SECURITY-01 | Workspace Owner Human / reauthentication | Real platform credential verifier | Non-Human, non-Owner, stale proof and replayed proof all fail closed | NotVerified; Keystore/device API separately gated |
+| FI-SECURITY-02 | Executor attestation authenticity | Invalid signature, wrong Action, stale query, wrong target | Evidence rejected; incident remains OPEN | NotVerified; trusted Executor adapter absent |
+| FI-DISPATCH-01 | DispatchStarted / external side-effect ambiguity | Kill around real Executor call | DispatchUnknown never auto-redispatched; NotExecuted needs target attestation | NotVerified; External Executor separately gated |
+| FI-ARTIFACT-01 | Artifact publish/read/GC/backup crash boundaries | Blob store crash/rename/fsync/backup faults | No dangling published ref; hash/size mismatch fails closed | NotVerified; ArtifactStore A/B unselected |
+| FI-CLONE-01 | Clone/Restore RecoveryFork | Clone/restore with unresolved Action/Approval | New WorkspaceId; inherited unresolved Actions cannot dispatch | NotVerified; provider/fork implementation absent |
+
+### Evidence interpretation
+
+- “Verified in-memory oracle” means only the deterministic JVM test double behaved
+  as specified. It does not establish persistence, process-crash behavior, fsync,
+  WAL, cross-process fencing or platform credential authenticity.
+- “Verified with negative-control stub” means the Coordinator rejected deliberately
+  inconsistent provider evidence. It does not establish that a real provider
+  produces authentic evidence.
+- Provider/Runtime/security/dispatch/artifact cells remain NotVerified until their
+  separately gated implementation and fault injection exist. No unrun cell is
+  inferred from a neighboring passing test.
