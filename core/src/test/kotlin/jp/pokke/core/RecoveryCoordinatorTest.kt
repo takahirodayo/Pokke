@@ -84,6 +84,7 @@ class RecoveryCoordinatorTest {
         private val byCommand = mutableMapOf<CommandId, RecoveryResolutionRecord>()
         private val hashes = mutableMapOf<CommandId, CanonicalRequestHash>()
         var failBeforeCommit = false
+        var mutateDispatchFactsBeforeAppend = false
         var throwOnAppend = false
         var loseNextAcknowledgement = false
         var appendCalls = 0
@@ -95,6 +96,10 @@ class RecoveryCoordinatorTest {
 
         override fun appendIfOpen(record: RecoveryResolutionRecord): RecoveryAppendResult {
             appendCalls++
+            if (mutateDispatchFactsBeforeAppend) {
+                mutateDispatchFactsBeforeAppend = false
+                incident = incident.copy(dispatchOutcome = DispatchOutcome.CONFIRMED_RESULT)
+            }
             if (throwOnAppend) {
                 throwOnAppend = false
                 throw IllegalStateException("simulated ambiguous append failure")
@@ -107,6 +112,9 @@ class RecoveryCoordinatorTest {
                 incident.workspaceId != record.workspaceId ||
                 incident.originalActionId != record.originalActionId
             ) return RecoveryAppendResult.Rejected("INCIDENT_BINDING_MISMATCH")
+            if (incident.dispatchOutcome != record.originalDispatchOutcome ||
+                incident.dispatchStartedRecorded != record.originalDispatchStartedRecorded
+            ) return RecoveryAppendResult.Rejected("INCIDENT_DISPATCH_SNAPSHOT_MISMATCH")
             if (incident.status != RecoveryIncidentStatus.OPEN) {
                 return RecoveryAppendResult.Conflict("INCIDENT_ALREADY_RESOLVED")
             }
@@ -469,6 +477,18 @@ class RecoveryCoordinatorTest {
         assertEquals(1, store.appendCalls)
     }
 
+
+    @Test fun appendRejectsWhenDispatchFactsChangeAfterVerificationSnapshot() {
+        val (coordinator, store) = coordinator()
+        store.mutateDispatchFactsBeforeAppend = true
+
+        assertEquals(
+            RecoveryResolutionResult.Rejected("INCIDENT_DISPATCH_SNAPSHOT_MISMATCH"),
+            coordinator.resolve(command())
+        )
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+        assertTrue(store.records().isEmpty())
+    }
     @Test fun preCommitFailureLeavesIncidentOpenAndNoDecision() {
         val (coordinator, store) = coordinator()
         store.failBeforeCommit = true
