@@ -51,7 +51,11 @@ class CommandCoordinator(
 
         return when (result) {
             is CommandExecutionResult.Committed ->
-                if (!receiptMatches(request, result.receipt, batch.size, expectedBatchHash)) {
+                if (result.receipt.writerEpoch != request.writerEpoch ||
+                    result.receipt.processRunId != request.processRunId
+                ) {
+                    CoordinatedCommandResult.RecoveryRequired("RECEIPT_WRITER_BINDING_MISMATCH")
+                } else if (!receiptMatches(request, result.receipt, batch.size, expectedBatchHash)) {
                     CoordinatedCommandResult.RecoveryRequired("RECEIPT_MISMATCH")
                 } else when (verifyEventRange(result.receipt, expectedBatchHash)) {
                     EventRangeVerification.VERIFIED -> CoordinatedCommandResult.Committed(result.receipt)
