@@ -94,9 +94,12 @@ class RecoveryCoordinatorTest {
         var forceUnknownReconciliation = false
         var tamperReconcileReason = false
         var tamperReconcileWorkspace = false
+        var tamperIncidentStatus: RecoveryIncidentStatus? = null
 
         override fun loadIncident(incidentRef: String): RecoveryIncidentSnapshot? =
-            incident.takeIf { it.incidentRef == incidentRef }
+            incident.takeIf { it.incidentRef == incidentRef }?.let { snapshot ->
+                tamperIncidentStatus?.let { snapshot.copy(status = it) } ?: snapshot
+            }
 
         private fun returnedRecord(record: RecoveryResolutionRecord): RecoveryResolutionRecord {
             if (!tamperReturnedRecord) return record
@@ -560,6 +563,24 @@ class RecoveryCoordinatorTest {
         val result = coordinator.reconcile(cmd)
         assertIs<RecoveryResolutionReconciliation.RecoveryRequired>(result)
         assertEquals("RECONCILED_RECOVERY_RECORD_MISMATCH", result.reasonCode)
+    }
+
+    @Test fun reconciliationRejectsOpenOrOppositeTerminalIncidentStatus() {
+        val (coordinator, store) = coordinator()
+        val cmd = command()
+        assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(cmd))
+
+        // A committed resolution record is not sufficient if the incident
+        // projection is still OPEN.
+        store.tamperIncidentStatus = RecoveryIncidentStatus.OPEN
+        assertIs<RecoveryResolutionReconciliation.RecoveryRequired>(coordinator.reconcile(cmd))
+        assertIs<RecoveryResolutionResult.RecoveryRequired>(coordinator.resolve(cmd))
+
+        // Nor may a different terminal resolution be accepted as this record.
+        store.tamperIncidentStatus = RecoveryIncidentStatus.ABANDONED_WITH_RISK_ACCEPTED
+        assertIs<RecoveryResolutionReconciliation.RecoveryRequired>(
+            coordinator.reconcile(cmd.commandId, cmd.requestHash)
+        )
     }
 
     @Test fun legacyReconcileByKeyValidatesIncidentBinding() {
