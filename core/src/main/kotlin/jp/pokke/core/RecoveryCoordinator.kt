@@ -207,7 +207,7 @@ class RecoveryCoordinator(
             }
 
             RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED -> {
-                if (incident.dispatchOutcome != DispatchOutcome.DISPATCH_UNKNOWN) {
+                if (incident.dispatchOutcome != DispatchOutcome.DISPATCH_UNKNOWN || !incident.dispatchStartedRecorded) {
                     return RecoveryResolutionResult.Rejected("RISK_ACCEPTANCE_REQUIRES_DISPATCH_UNKNOWN")
                 }
                 val newAction = command.replacementActionId
