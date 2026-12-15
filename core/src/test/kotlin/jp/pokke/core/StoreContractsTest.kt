@@ -69,14 +69,26 @@ class StoreContractsTest {
     }
 
     @Test
-    fun eventPageRequiresContiguousSequenceAndMatchingTail() {
+    fun eventPageCarriesRawNonContiguousRowsForCoordinatorVerification() {
+        val page = EventPage(
+            events = listOf(
+                RecordedEvent(2L, WorkCreated(EventId("event-1"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
+                RecordedEvent(4L, WorkCompleted(EventId("event-2"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1")
+            ),
+            lastSequence = 4L
+        )
+        assertEquals(listOf(2L, 4L), page.events.map { it.sequence })
+        assertEquals(4L, page.lastSequence)
+    }
+
+    @Test
+    fun eventPageStillRejectsAnInconsistentLastSequenceMarker() {
         assertFailsWith<IllegalArgumentException> {
             EventPage(
                 events = listOf(
-                    RecordedEvent(2L, WorkCreated(EventId("event-1"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
-                    RecordedEvent(4L, WorkCompleted(EventId("event-2"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1")
+                    RecordedEvent(1L, WorkCreated(EventId("event-1"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1")
                 ),
-                lastSequence = 4L
+                lastSequence = 2L
             )
         }
     }
