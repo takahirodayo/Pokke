@@ -3,7 +3,7 @@
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
 - Product branch: `unit-prod-01-domain-contract`
-- Latest product branch HEAD: `8c849d0b99f3d8517792c51c3974fd15e085c9e8`.
+- Latest product branch HEAD: `200aac7ba0aa71efc2fb23253df7cc1b732a28f9` (docs-only evidence update after product code HEAD `8c849d0b99f3d8517792c51c3974fd15e085c9e8`).
 - Test source: `core/src/test/kotlin/jp/pokke/core/WorkspaceCoreTest.kt` (58 JUnit `@Test` methods).
 - F-1 regression tests cover: pre-completed Round rejection + later Round success, ADDITIONAL Round reuse rejection, and Replay rejection of invalid persisted history.
 - Latest PR CI Run #125: `49567518671` completed/success for HEAD `8c849d0b99f3d8517792c51c3974fd15e085c9e8`; `gradle --no-daemon clean test` BUILD SUCCESSFUL, 58/58 PASS, 0 failed, 0 skipped. Run: https://github.com/takahirodayo/Pokke/actions/runs/49567518671.
@@ -54,9 +54,6 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | `authenticated_actor_cannot_submit_opinion_for_another_member` | Authenticated actor/reviewer identity binding | Unit-01 |
 | `dp02_distinct_deliverable_versions_coexist_immutably` | Distinct immutable v1/v2 versions coexist under one Deliverable | Unit-01 |
 | `dp04_complete_round_requires_every_required_reviewer` | COMPLETE closure requires every declared reviewer | Unit-01 |
-| `jvm_value_class_getters_preserve_identifier_values` | Public JVM getters preserve inline identifier values for Java interop | Unit-01 |
-| `work_state_active_is_allowed_before_terminal_and_rejected_after_terminal` | ACTIVE is allowed only before terminal state | Unit-01 |
-| `integrity_fault_cleared_remains_unavailable_and_does_not_consume_sequence` | Reserved recovery event remains unavailable in Unit-01 | Unit-01 |
 | `acceptance_initial_cannot_be_recorded_twice_in_same_review_round` | At most one decision-bearing record per review Round | Unit-01 |
 | `recorded_event_constructor_rejects_non_positive_sequence` | RecordedEvent constructor rejects non-positive sequence before Replay | Unit-01 |
 | `replay_accepts_round_opened_v2_and_rejects_other_event_v2` | Schema v2 is accepted only for RoundOpened | Unit-01 |
@@ -74,4 +71,4 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 - This document maps source test names to DP requirements; source-level test count is not a claim that tests passed.
 - F-1 test source at HEAD `8c849d0` contains 58 JUnit tests. Product PR Run #125 logs confirm 58 PASS, 0 FAILED, 0 SKIPPED. Isolated MutKt Run #8 clean-test JUnit artifact `16895555078` also confirms 58 tests. Mutation artifact `16895081114` contains HTML/JSON/SARIF/TXT; full report was inspected to classify all three survivors. The instrumented-class baseline failure caused whole-suite fallback; `NO_COVERAGE=0` is not a claim of complete line coverage.
 - Unit-02 DP-11/DP-17 and Unit-04 Fake Adapter controls are intentionally not claimed as Unit-01 coverage.
-- Unit-01 remains incomplete and PR #1 must remain Draft until the Blocker and acceptance gaps are resolved.
+- Unit-01 remains incomplete and PR #1 remains Draft pending the independent Kuro review / adjudication, explicit user Ready/merge authorization, and final evidence-gate review. F-1 is implemented and its CI/Mutation evidence is recorded above; do not retain the superseded generic “Blocker and acceptance gaps” wording as the current blocker.
