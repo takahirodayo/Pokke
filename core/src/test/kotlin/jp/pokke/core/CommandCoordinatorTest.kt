@@ -63,9 +63,11 @@ class CommandCoordinatorTest {
     ) : TransactionalEventStore {
         var executeCalls = 0
         var reconcileCalls = 0
+        var observedEvents: List<PendingEvent> = emptyList()
 
         override fun execute(request: CommandRequest, events: List<PendingEvent>): CommandExecutionResult {
             executeCalls++
+            observedEvents = events.toList()
             if (throwOnExecute) throw IllegalStateException("simulated ambiguous provider failure")
             return executeResult
         }
@@ -160,6 +162,32 @@ class CommandCoordinatorTest {
         assertEquals(CoordinatedCommandResult.Rejected("EMPTY_EVENT_BATCH"), result)
         assertEquals(0, store.executeCalls)
     }
+    @Test
+    fun callerCannotReplaceEventBatchDuringWriterPreflight() {
+        val original = events().single()
+        val replacement = PendingEvent(
+            WorkCreated(EventId("event-replaced"), workId = WorkId("work-replaced")),
+            EventSourceKind.HUMAN,
+            "human-2"
+        )
+        val callerOwnedBatch = mutableListOf(original)
+        val authority = object : WriterAuthority {
+            override fun acquire(workspaceId: WorkspaceId, processRunId: ProcessRunId): WriterClaim =
+                WriterClaim(workspaceId, processRunId, WriterEpoch(1L))
+
+            override fun assertCurrent(claim: WriterClaim) {
+                callerOwnedBatch.clear()
+                callerOwnedBatch.add(replacement)
+            }
+        }
+        val store = StubEventStore(executeResult = CommandExecutionResult.Rejected("STOP_AFTER_CAPTURE"))
+        val result = CommandCoordinator(authority, store).execute(request(), claim(), callerOwnedBatch)
+
+        assertEquals(CoordinatedCommandResult.Rejected("STOP_AFTER_CAPTURE"), result)
+        assertEquals(listOf(original), store.observedEvents)
+        assertEquals(listOf(replacement), callerOwnedBatch)
+    }
+
 
     @Test
     fun mismatchedReceiptRequiresRecoveryAndIsNotReportedCommitted() {
