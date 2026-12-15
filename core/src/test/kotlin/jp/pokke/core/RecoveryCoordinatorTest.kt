@@ -86,6 +86,7 @@ class RecoveryCoordinatorTest {
         private val hashes = mutableMapOf<CommandId, CanonicalRequestHash>()
         var failBeforeCommit = false
         var mutateDispatchFactsBeforeAppend = false
+        var tamperReturnedRecord = false
         var throwOnAppend = false
         var loseNextAcknowledgement = false
         var appendCalls = 0
@@ -94,6 +95,12 @@ class RecoveryCoordinatorTest {
 
         override fun loadIncident(incidentRef: String): RecoveryIncidentSnapshot? =
             incident.takeIf { it.incidentRef == incidentRef }
+
+        private fun returnedRecord(record: RecoveryResolutionRecord): RecoveryResolutionRecord {
+            if (!tamperReturnedRecord) return record
+            tamperReturnedRecord = false
+            return record.copy(reason = "store-returned-tampered-reason")
+        }
 
         override fun appendIfOpen(record: RecoveryResolutionRecord): RecoveryAppendResult {
             appendCalls++
@@ -107,7 +114,7 @@ class RecoveryCoordinatorTest {
             }
             val existing = byCommand[record.commandId]
             if (existing != null) return if (hashes[record.commandId] == record.requestHash) {
-                RecoveryAppendResult.AlreadyApplied(existing)
+                RecoveryAppendResult.AlreadyApplied(returnedRecord(existing))
             } else RecoveryAppendResult.Conflict("COMMAND_ID_HASH_MISMATCH")
             if (incident.incidentRef != record.incidentRef ||
                 incident.workspaceId != record.workspaceId ||
@@ -134,7 +141,7 @@ class RecoveryCoordinatorTest {
                 loseNextAcknowledgement = false
                 return RecoveryAppendResult.CommitUnknown("recovery-ack-lost:" + record.commandId.value)
             }
-            return RecoveryAppendResult.Appended(record)
+            return RecoveryAppendResult.Appended(returnedRecord(record))
         }
 
         override fun reconcile(
@@ -505,6 +512,19 @@ class RecoveryCoordinatorTest {
         assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
         assertTrue(store.records().isEmpty())
     }
+    @Test fun storeReturnedRecoveryRecordMustMatchTheRequestedDecision() {
+        val (coordinator, store) = coordinator()
+        store.tamperReturnedRecord = true
+
+        assertEquals(
+            RecoveryResolutionResult.RecoveryRequired("APPENDED_RECOVERY_RECORD_MISMATCH"),
+            coordinator.resolve(command())
+        )
+        assertEquals(1, store.records().size)
+        assertEquals("Reviewed evidence and recovery decision", store.records().single().reason)
+        assertEquals(RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED, store.snapshot().status)
+    }
+
     @Test fun preCommitFailureLeavesIncidentOpenAndNoDecision() {
         val (coordinator, store) = coordinator()
         store.failBeforeCommit = true
