@@ -90,6 +90,8 @@ data class RecoveryResolutionRecord(
     val originalActionId: ActionId,
     val resolution: RecoveryResolutionKind,
     val ownerPrincipalId: MemberId,
+    /** Durable reference to the fresh authentication proof used for this decision. */
+    val reauthenticationProofRef: BodyRef,
     val reason: String,
     val evidence: List<RecoveryEvidenceReference>,
     val decidedAtMonotonicNanos: Long,
@@ -106,20 +108,42 @@ sealed interface RecoveryEvidenceVerification {
 }
 
 interface RecoverySecurityVerifier {
-    /** Verifies authenticated HUMAN identity, Workspace Owner authority and fresh reauthentication. */
+    /**
+     * Fail closed unless the proof authenticates this exact principal as HUMAN,
+     * establishes current Workspace Owner authority for this Workspace, is fresh
+     * for this decision, and is bound to a one-time/replay-resistant challenge.
+     * Caller-supplied role flags or a non-empty reference alone are never proof.
+     * Verifier unavailability, cancellation, stale proof, or replay must return false.
+     */
     fun verifyWorkspaceOwnerHumanAndReauthenticated(
         workspaceId: WorkspaceId,
         principalId: MemberId,
         reauthenticationProofRef: BodyRef
     ): Boolean
 
-    /** Verifies evidence authenticity, scope, incident binding and freshness. */
+    /**
+     * Verify the referenced evidence bytes and their provenance, authenticity,
+     * freshness, non-replay, and exact Workspace/incident/original-Action scope.
+     * PRE_DISPATCH_INVOKE_IMPOSSIBLE must establish that Executor invocation was
+     * impossible before durable DispatchStarted; EXECUTOR_ATTESTED_NOT_EXECUTED
+     * must be an authoritative target-side attestation/query, not a local timeout
+     * or process observation. Return VerifiedNotExecuted only with a durable,
+     * non-blank verification reference; otherwise fail closed.
+     */
     fun verifyNotExecutedEvidence(
         incident: RecoveryIncidentSnapshot,
         evidence: List<RecoveryEvidenceReference>
     ): RecoveryEvidenceVerification
 
-    /** Verifies a fresh, unused Approval bound to the replacement Action. */
+    /**
+     * Verify that the grant is authentic, unused, unexpired on the current
+     * ProcessRun's monotonic clock, and exactly bound to Workspace, replacement
+     * ActionId, canonical replacement RequestHash, target Version, PolicyVersion,
+     * issuing Human principal, nonce, and current ProcessRun. Expiry is exclusive:
+     * now >= expiresAt is invalid. The verifier must fail closed on unavailable
+     * ledger/clock or replay. This check does not consume the grant; consumption
+     * belongs atomically with the replacement Command's Event/Receipt commit.
+     */
     fun verifyReplacementApproval(
         grant: ApprovalGrant,
         workspaceId: WorkspaceId,
@@ -162,7 +186,10 @@ sealed interface RecoveryResolutionReconciliation {
     data class ConfirmedApplied(val record: RecoveryResolutionRecord) : RecoveryResolutionReconciliation
     data class ConfirmedNotApplied(val evidenceRef: String) : RecoveryResolutionReconciliation
     data class Conflict(val reasonCode: String) : RecoveryResolutionReconciliation
-    data class Unknown(val incidentRef: String) : RecoveryResolutionReconciliation
+    /** reference is an incident reference when known, otherwise an opaque diagnostic reference. */
+    data class Unknown(val reference: String) : RecoveryResolutionReconciliation {
+        init { require(reference.isNotBlank()) }
+    }
 }
 
 class RecoveryCoordinator(
@@ -275,14 +302,15 @@ class RecoveryCoordinator(
 
         val record = RecoveryResolutionRecord(
             stableCommand.commandId, stableCommand.requestHash, incident.incidentRef, incident.workspaceId,
-            incident.originalActionId, stableCommand.resolution, stableCommand.humanPrincipalId, stableCommand.reason,
+            incident.originalActionId, stableCommand.resolution, stableCommand.humanPrincipalId,
+            stableCommand.reauthenticationProofRef, stableCommand.reason,
             evidenceSnapshot, stableCommand.decidedAtMonotonicNanos, incident.dispatchOutcome,
             evidenceVerificationRef, replacementActionId, replacementApprovalId
         )
         val appended = try {
             decisionStore.appendIfOpen(record)
         } catch (_: Exception) {
-            return RecoveryResolutionResult.CommitUnknown("recovery-append-exception:" + stableCommand.commandId.value)
+            return RecoveryResolutionResult.CommitUnknown(stableCommand.incidentRef)
         }
         return when (appended) {
             is RecoveryAppendResult.Appended -> RecoveryResolutionResult.Appended(appended.record)
