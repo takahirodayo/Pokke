@@ -524,6 +524,13 @@ class WorkspaceCoreTest {
         val invalid = replay(listOf(RecordedEvent(1, WorkCompleted(EventId("e1"), workId = WorkId("missing")), EventSourceKind.HUMAN, human.value)))
         assertTrue(invalid is ReplayResult.Restricted)
         assertEquals(IntegrityFaultCode.INVALID_DOMAIN_TRANSITION, (invalid as ReplayResult.Restricted).diagnostic.faultCode)
+        val doubleTerminal = replay(listOf(
+            RecordedEvent(1, WorkCreated(EventId("e1a"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(2, WorkCompleted(EventId("e1b"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(3, WorkCompleted(EventId("e1c"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value)
+        ))
+        assertTrue(doubleTerminal is ReplayResult.Restricted)
+        assertEquals(IntegrityFaultCode.INVALID_DOMAIN_TRANSITION, (doubleTerminal as ReplayResult.Restricted).diagnostic.faultCode)
         assertEquals(setOf("status", "faultCode", "lastAcceptedSequence", "eventCount"), RestrictedDiagnostic::class.java.declaredFields.map { it.name }.toSet())
     }
 
@@ -598,6 +605,31 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             append(c,14, AcceptanceRecorded(EventId("e14"), roundId = RoundId("r3"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.WITHDRAWN, null)))
         }
+        assertEquals(AcceptanceDecision.ACCEPTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
+    }
+
+
+    @Test fun acceptance_kind_matrix_enforces_prior_decision_and_additional_semantics() {
+        val c = core()
+        append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
+        append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion")))
+        append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        assertFailsWith<DomainViolation> {
+            append(c,5, AcceptanceRecorded(EventId("e5-add-before-initial"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.ACCEPTED, null)))
+        }
+        assertFailsWith<DomainViolation> {
+            append(c,5, AcceptanceRecorded(EventId("e5-recheck-before-initial"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.RECHECK_REPLACEMENT, AcceptanceDecision.ACCEPTED, null)))
+        }
+        assertFailsWith<DomainViolation> {
+            append(c,5, AcceptanceRecorded(EventId("e5-initial-withdrawn"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.WITHDRAWN, null)))
+        }
+        append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        assertFailsWith<DomainViolation> {
+            append(c,6, AcceptanceRecorded(EventId("e6-add-withdrawn"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.WITHDRAWN, null)))
+        }
+        append(c,6, AcceptanceRecorded(EventId("e6-additional"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.REJECTED, null)))
+        append(c,7, AcceptanceRecorded(EventId("e7-additional"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.ACCEPTED, null)))
         assertEquals(AcceptanceDecision.ACCEPTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
     }
 
