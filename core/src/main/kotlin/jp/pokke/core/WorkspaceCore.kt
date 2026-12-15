@@ -63,7 +63,10 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
     }
 
     /** Metadata-only diagnostic: enum code and counters only; no payload, body, attachment, or raw exception. */
-    fun restrictedDiagnostic() = RestrictedDiagnostic(integrityStatus, faultCode, lastSequence, eventIds.size)
+    fun restrictedDiagnostic(): RestrictedDiagnostic {
+        if (integrityStatus != IntegrityStatus.RESTRICTED) throw DomainViolation("restricted diagnostics require IntegrityFault")
+        return RestrictedDiagnostic(integrityStatus, faultCode, lastSequence, eventIds.size)
+    }
 
     private fun validateActor(actor: PrincipalIdentity, event: DomainEvent) {
         when (event) {
