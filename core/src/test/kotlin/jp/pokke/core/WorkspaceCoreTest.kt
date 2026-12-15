@@ -536,9 +536,8 @@ class WorkspaceCoreTest {
         assertNull(view.versionId)
         append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion")))
         append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
-        assertFailsWith<DomainViolation> {
-            append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
-        }
+        append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        assertEquals(AcceptanceDecision.ACCEPTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
     }
 
     @Test fun ai_can_open_and_close_discussion_but_not_deliverable_review_rounds() {
@@ -566,6 +565,33 @@ class WorkspaceCoreTest {
         val provenance = field.get(c) as Map<Pair<DeliverableId, VersionId>, MemberId>
         assertEquals(ai, provenance[DeliverableId("d1") to VersionId("v1")])
         assertTrue(c.viewFor(aiPrincipal).deliverables.single().let { it.deliverableId == DeliverableId("d1") })
+        append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(ai), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = ai, evidence = ref("ai-review")), aiPrincipal)
+        append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        assertEquals(AcceptanceDecision.ACCEPTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
+    }
+
+    @Test fun acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round() {
+        val c = core()
+        append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
+        append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("op1")))
+        append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.REJECTED, null)))
+        append(c,6, RoundOpened(EventId("e6"), roundId = RoundId("r2"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,7, OpinionSubmitted(EventId("e7"), roundId = RoundId("r2"), reviewerId = human, evidence = ref("op2")))
+        append(c,8, RoundClosed(EventId("e8"), roundId = RoundId("r2"), closure = RoundClosure.COMPLETE))
+        append(c,9, AcceptanceRecorded(EventId("e9"), roundId = RoundId("r2"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.RECHECK_REPLACEMENT, AcceptanceDecision.WITHDRAWN, null)))
+        append(c,10, RoundOpened(EventId("e10"), roundId = RoundId("r3"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,11, OpinionSubmitted(EventId("e11"), roundId = RoundId("r3"), reviewerId = human, evidence = ref("op3")))
+        append(c,12, RoundClosed(EventId("e12"), roundId = RoundId("r3"), closure = RoundClosure.COMPLETE))
+        append(c,13, AcceptanceRecorded(EventId("e13"), roundId = RoundId("r3"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.RECHECK_REPLACEMENT, AcceptanceDecision.ACCEPTED, null)))
+        assertEquals(AcceptanceDecision.ACCEPTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
+        assertFailsWith<DomainViolation> {
+            append(c,14, AcceptanceRecorded(EventId("e14"), roundId = RoundId("r3"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.WITHDRAWN, null)))
+        }
+        assertEquals(AcceptanceDecision.ACCEPTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
     }
 
     @Test fun deliverable_version_is_immutable() {
