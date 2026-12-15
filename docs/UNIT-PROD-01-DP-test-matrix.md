@@ -3,10 +3,10 @@
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
 - Product branch: `unit-prod-01-domain-contract`
-- Reviewed HEAD: `e0365849a9fc3975b7aa53d9aa17b1e85f1b85ad`
+- Reviewed source HEAD: `0653611dc9f1ea6906e365e6f3639353096561e4`
 - Test source: `core/src/test/kotlin/jp/pokke/core/WorkspaceCoreTest.kt`
-- Current source contains 45 JUnit `@Test` methods.
-- CI Run #98 was triggered for the preceding code snapshot; the current HEAD `e0365849a9fc3975b7aa53d9aa17b1e85f1b85ad` has a newer test-only commit and its CI result must be checked separately. No test execution result is claimed in this document.
+- Current source contains 46 JUnit `@Test` methods.
+- CI Run #100 succeeded for preceding snapshot HEAD `fe3463b006815cb3912260f1d513555139dda33a`: 45/45 PASS on merge ref `342dba6dae213819b7d859d34d687efc8be070b9`. Two additional test cases were added after that run; latest source HEAD `0653611dc9f1ea6906e365e6f3639353096561e4` requires its own CI confirmation.
 
 ## DP mapping
 
@@ -20,11 +20,11 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | DP-06 | StopRequested alone does not change WorkState | `dp06_stop_requested_does_not_change_work_state` | Unit-01 | Direct test present |
 | DP-07 | Stop confirmation and state observations remain separate; missing/contradictory evidence is not inferred | `dp07_stop_confirmation_and_interruption_observation_are_order_independent`, `dp07_missing_stop_confirmation_or_state_observation_stays_incomplete`, `dp07_work_completion_does_not_imply_stop_confirmation` | Unit-01 | Direct tests present |
 | DP-08 | Same trusted event history deterministically rebuilds the same projection | `dp08_same_event_sequence_rebuilds_identical_projection`, `dp08_replay_rebuilds_projection_without_command_ingress` | Unit-01 | Direct healthy and structured restricted-result coverage present |
-| DP-09 | Persisted history sequence/order, duplicate EventId, and terminal-transition corruption is detected | `command_second_terminal_event_rejects_without_restricting`, `command_reverse_sequence_rejects_without_restricting`, `command_sequence_rejection_is_atomic_and_does_not_restrict`, `command_duplicate_event_is_idempotent_only_for_identical_retry`, `replay_rejects_sequence_gap_and_wrong_source_role`, `replay_returns_metadata_only_diagnostic_for_unknown_schema_duplicate_and_invalid_transition` | Unit-01 | Command rejection remains healthy/state-neutral; persisted-history corruption returns structured diagnostics |
+| DP-09 | Persisted history sequence/order, duplicate EventId, and terminal-transition corruption is detected | `command_second_terminal_event_rejects_without_restricting`, `command_reverse_sequence_rejects_without_restricting`, `command_sequence_rejection_is_atomic_and_does_not_restrict`, `command_duplicate_event_is_idempotent_only_for_identical_retry`, `replay_rejects_sequence_gap_and_wrong_source_role`, `replay_returns_metadata_only_diagnostic_for_unknown_schema_duplicate_and_invalid_transition` (including double-terminal history) | Unit-01 | Command rejection remains healthy/state-neutral; persisted-history corruption returns structured diagnostics |
 | DP-10 | Invalid payload, unknown schema, and undefined domain transitions fail closed | `dp10_invalid_evidence_payload_is_rejected_at_construction`, `dp10_undefined_round_transition_is_rejected`, `command_unknown_schema_rejects_without_restricting_or_consuming_sequence`, `round_opened_v1_is_discussion_only_for_append_and_replay` | Unit-01 | Command schema rejection is state-neutral; legacy persisted invalid schema transition returns a structured Replay diagnostic |
 | DP-11 | Legacy ApprovalGranted v0 without ActionId remains HistoricalOnly; no guessed binding | No Unit-01 test | Unit-02 | Correctly out of Unit-01 scope |
 | DP-12 | Context access applies the same member authorization policy | `dp12_context_access_uses_same_member_policy` | Unit-01 | Direct test present |
-| DP-13 | Acceptance recheck / withdrawal history is append-only; effective decision is derived without overwriting history | `dp13_withdrawal_is_an_append_only_replacement`, `dp13_recheck_replaces_effective_decision_and_additional_does_not`, `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round` | Unit-01 | Covers withdrawal, distinct-round replacement, same-round duplicate rejection, and ADDITIONAL non-replacement |
+| DP-13 | Acceptance recheck / withdrawal history is append-only; effective decision is derived without overwriting history | `dp13_withdrawal_is_an_append_only_replacement`, `dp13_recheck_replaces_effective_decision_and_additional_does_not`, `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round`, `acceptance_kind_matrix_enforces_prior_decision_and_additional_semantics` | Unit-01 | Covers withdrawal, distinct-round replacement, same-round duplicate rejection, and ADDITIONAL non-replacement |
 | DP-14 | Incomplete Round cannot produce normal Acceptance | `dp14_incomplete_round_cannot_accept` | Unit-01 | Direct test present |
 | DP-15 | Acceptance contentHash matches the exact immutable Version | `dp15_acceptance_bound_to_content_hash`, `acceptance_must_match_round_bound_target`, `deliverable_review_round_requires_existing_exact_target`, `deliverable_submitter_provenance_is_internal_and_does_not_block_self_review` | Unit-01 | Target/hash checks and internal submitter provenance covered; self-review remains permitted |
 | DP-16 | IntegrityFault stops normal reads/writes and exposes only limited authenticated diagnostic metadata | `restricted_diagnostic_is_unavailable_while_healthy`, `restricted_diagnostic_requires_authenticated_system_principal`, `integrity_fault_exposes_only_restricted_metadata`, `member_principals_cannot_raise_system_integrity_fault`, `system_principal_cannot_append_member_command_events` | Unit-01 | Metadata-only diagnostics and Command/Replay fault separation covered. No auto-clear is intentional under the current Fix |
@@ -46,7 +46,7 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | `round_target_metadata_is_hidden_when_deliverable_read_is_denied` | Round target IDs are hidden when Deliverable read is denied | Unit-01 |
 | `ai_can_open_and_close_discussion_but_not_deliverable_review_rounds` | AI/Human Round operation authorization | Unit-01 |
 | `deliverable_submitter_provenance_is_internal_and_does_not_block_self_review` | Submitter provenance is internal; no self-review ban | Unit-01 |
-| `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round` | WITHDRAWN to later ACCEPTED requires a distinct review Round | Unit-01 |
+| `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round` | WITHDRAWN to later ACCEPTED requires a distinct review Round | Unit-01 |\n| `acceptance_kind_matrix_enforces_prior_decision_and_additional_semantics` | INITIAL / RECHECK / ADDITIONAL preconditions and append-only behavior | Unit-01 |
 | `authenticated_actor_cannot_submit_opinion_for_another_member` | Authenticated actor/reviewer identity binding | Unit-01 |
 
 ## Known gaps / follow-up
@@ -59,6 +59,6 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 ## Evidence limitations
 
 - This document maps source test names to DP requirements; source-level test count is not a claim that tests passed.
-- Latest code CI is pending/being checked; earlier successful CI runs apply only to their recorded snapshots. Exact JUnit XML and skipped-count evidence remain unverified.
+- Latest additional test commit is pending CI; Run #100 is 45/45 PASS for the preceding snapshot only. Exact JUnit XML and skipped-count evidence remain unverified.
 - Unit-02 DP-11/DP-17 and Unit-04 Fake Adapter controls are intentionally not claimed as Unit-01 coverage.
 - Unit-01 remains incomplete and PR #1 must remain Draft until the Blocker and acceptance gaps are resolved.
