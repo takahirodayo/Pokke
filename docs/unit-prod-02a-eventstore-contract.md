@@ -53,7 +53,7 @@ CommitUnknown is resolved by EventStore evidence only. DispatchUnknown is not re
 
 ## Schema
 
-docs/unit-prod-02a-schema-v1.sql contains the proposed schema for Workspace identity, ProcessRun, WriterEpoch, append-only Events, immutable CommandReceipts, ActionId ledger, and one-shot Approval grants/consumptions.
+docs/unit-prod-02a-schema-v1.sql contains the proposed schema. scripts/validate_unit_prod_02a_schema.py executes the checked-in SQL and checks key constraints using host Python sqlite3 for Workspace identity, ProcessRun, WriterEpoch, append-only Events, immutable CommandReceipts, ActionId ledger, and one-shot Approval grants/consumptions.
 
 The schema intentionally does not implement ArtifactStore mode A or B. It also does not claim that SQLite triggers, deferred foreign keys, WAL, fsync, lock behavior, migration behavior or crash durability have been validated on the target Android Runtime/provider. That requires a separate user-authorized device/provider Spike.
 
