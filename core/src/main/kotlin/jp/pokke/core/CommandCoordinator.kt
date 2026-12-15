@@ -148,7 +148,10 @@ class CommandCoordinator(
         }
         if (page.events.size != count.toInt() ||
             page.events.firstOrNull()?.sequence != receipt.firstSequence ||
-            page.lastSequence != receipt.lastSequence
+            page.lastSequence != receipt.lastSequence ||
+            page.events.withIndex().any { (index, event) ->
+                event.sequence != receipt.firstSequence + index.toLong()
+            }
         ) return EventRangeVerification.MISMATCH
         val actualHash = try {
             EventBatchHasher.hashRecorded(page.events)
