@@ -254,6 +254,25 @@ def main() -> None:
                    'version-1', 'run-1', 2000)""",
         (HASH_B,),
     )
+    connection.execute(
+        """INSERT INTO approval_grants
+           VALUES ('approval-expired', 'workspace-1', 'run-1', 'action-1', ?,
+                   'version-1', 'policy-v1', 'human-1', 'nonce-expired',
+                   1000, 2000, 'PENDING')""",
+        (HASH_B,),
+    )
+    connection.execute(
+        "UPDATE approval_grants SET status = 'CONSUMED' WHERE approval_id = 'approval-expired'"
+    )
+    expect_integrity_error(
+        "Approval cannot be consumed at its expiry boundary",
+        lambda: connection.execute(
+            """INSERT INTO approval_consumptions
+               VALUES ('approval-expired', 'nonce-expired', 'command-2', 'action-1', ?,
+                       'version-1', 'run-1', 2000)""",
+            (HASH_B,),
+        ),
+    )
     expect_integrity_error(
         "Approval consumption is one-shot",
         lambda: connection.execute(
@@ -270,6 +289,34 @@ def main() -> None:
         "UPDATE process_run_index SET status = 'INTERRUPTED', ended_at_utc = ? WHERE process_run_id = 'run-1'",
         ("2026-12-15T00:05:00Z",),
     )
+    expect_integrity_error(
+        "Approval cannot be granted to a terminal ProcessRun",
+        lambda: connection.execute(
+            """INSERT INTO approval_grants
+               VALUES ('approval-closed-run', 'workspace-1', 'run-1', 'action-1', ?,
+                       'version-1', 'policy-v1', 'human-1', 'nonce-closed-run',
+                       1000, 2000, 'PENDING')""",
+            (HASH_B,),
+        ),
+    )
+    connection.execute("SAVEPOINT closed_run_receipt")
+    connection.execute(
+        """INSERT INTO events
+           VALUES (3, 'event-closed-run', 'WorkCreated', 1, 'HUMAN', 'human-1',
+                   '{}', ?, '2026-12-15T00:05:01Z')""",
+        (HASH_C,),
+    )
+    expect_integrity_error(
+        "Command Receipt cannot be committed by a terminal ProcessRun",
+        lambda: connection.execute(
+            """INSERT INTO command_receipts
+               VALUES ('command-closed-run', ?, ?, 1, 3, 3, 'COMMITTED', NULL, 2,
+                       'run-1', '2026-12-15T00:05:01Z')""",
+            (HASH_B, HASH_C),
+        ),
+    )
+    connection.execute("ROLLBACK TO closed_run_receipt")
+    connection.execute("RELEASE closed_run_receipt")
     approval_status = connection.execute(
         "SELECT status FROM approval_grants WHERE approval_id = 'approval-pending-restart'"
     ).fetchone()[0]
