@@ -1,0 +1,129 @@
+-- UNIT-PROD-02A schema proposal v1.
+-- SQLite syntax only. This is a reviewed DDL artifact, NOT a claim that the
+-- Android Runtime/Native SQLite provider has been validated.
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE workspace_meta (
+    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+    workspace_id TEXT NOT NULL UNIQUE,
+    schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+    created_at_utc TEXT NOT NULL
+);
+
+CREATE TABLE process_run_index (
+    process_run_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    started_at_utc TEXT NOT NULL,
+    ended_at_utc TEXT,
+    status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'CLOSED', 'INTERRUPTED')),
+    FOREIGN KEY (workspace_id) REFERENCES workspace_meta(workspace_id),
+    CHECK (ended_at_utc IS NULL OR ended_at_utc >= started_at_utc)
+);
+
+-- One current writer per Workspace DB. Epoch only increases; a process restart
+-- must acquire a new epoch. The provider must serialize acquisition and command
+-- commits in SQLite transactions and reject stale epochs.
+CREATE TABLE writer_state (
+    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+    writer_epoch INTEGER NOT NULL CHECK (writer_epoch >= 1),
+    process_run_id TEXT NOT NULL,
+    acquired_at_utc TEXT NOT NULL,
+    FOREIGN KEY (process_run_id) REFERENCES process_run_index(process_run_id)
+);
+
+CREATE TABLE events (
+    sequence INTEGER PRIMARY KEY CHECK (sequence > 0),
+    event_id TEXT NOT NULL UNIQUE,
+    event_type TEXT NOT NULL,
+    schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('HUMAN', 'AI', 'SYSTEM')),
+    source_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    payload_sha256 TEXT NOT NULL CHECK (length(payload_sha256) = 64),
+    created_at_utc TEXT NOT NULL
+);
+
+CREATE TABLE command_receipts (
+    command_id TEXT PRIMARY KEY,
+    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
+    canonicalization_version INTEGER NOT NULL CHECK (canonicalization_version >= 1),
+    first_sequence INTEGER NOT NULL CHECK (first_sequence > 0),
+    last_sequence INTEGER NOT NULL CHECK (last_sequence >= first_sequence),
+    result_code TEXT NOT NULL,
+    result_ref TEXT,
+    writer_epoch INTEGER NOT NULL CHECK (writer_epoch >= 1),
+    process_run_id TEXT NOT NULL,
+    committed_at_utc TEXT NOT NULL,
+    FOREIGN KEY (first_sequence) REFERENCES events(sequence) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (last_sequence) REFERENCES events(sequence) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (process_run_id) REFERENCES process_run_index(process_run_id)
+);
+
+CREATE TABLE action_identity (
+    action_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    created_by_command_id TEXT NOT NULL,
+    created_sequence INTEGER NOT NULL,
+    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
+    FOREIGN KEY (workspace_id) REFERENCES workspace_meta(workspace_id),
+    FOREIGN KEY (created_by_command_id) REFERENCES command_receipts(command_id),
+    FOREIGN KEY (created_sequence) REFERENCES events(sequence)
+);
+
+CREATE TABLE approval_grants (
+    approval_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    process_run_id TEXT NOT NULL,
+    action_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
+    target_version_id TEXT NOT NULL,
+    policy_version TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    nonce_id TEXT NOT NULL UNIQUE,
+    issued_monotonic_nanos INTEGER NOT NULL CHECK (issued_monotonic_nanos >= 0),
+    expires_monotonic_nanos INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('PENDING', 'CONSUMED', 'INVALIDATED')),
+    FOREIGN KEY (workspace_id) REFERENCES workspace_meta(workspace_id),
+    FOREIGN KEY (process_run_id) REFERENCES process_run_index(process_run_id),
+    FOREIGN KEY (action_id) REFERENCES action_identity(action_id),
+    CHECK (expires_monotonic_nanos > issued_monotonic_nanos),
+    CHECK (expires_monotonic_nanos - issued_monotonic_nanos <= 300000000000)
+);
+
+CREATE TABLE approval_consumptions (
+    approval_id TEXT PRIMARY KEY,
+    nonce_id TEXT NOT NULL UNIQUE,
+    command_id TEXT NOT NULL UNIQUE,
+    action_id TEXT NOT NULL,
+    consumed_monotonic_nanos INTEGER NOT NULL CHECK (consumed_monotonic_nanos >= 0),
+    FOREIGN KEY (approval_id) REFERENCES approval_grants(approval_id),
+    FOREIGN KEY (command_id) REFERENCES command_receipts(command_id),
+    FOREIGN KEY (action_id) REFERENCES action_identity(action_id)
+);
+
+CREATE INDEX ix_events_event_type ON events(event_type, schema_version);
+CREATE INDEX ix_approvals_process_run_status ON approval_grants(process_run_id, status);
+CREATE INDEX ix_action_identity_workspace ON action_identity(workspace_id, action_id);
+
+-- Append-only invariants. These triggers are syntactically SQLite-compatible,
+-- but exact Runtime/provider behavior remains gated on the separately approved
+-- Android SQLite/provider Spike.
+CREATE TRIGGER events_no_update
+BEFORE UPDATE ON events BEGIN
+    SELECT RAISE(ABORT, 'events are append-only');
+END;
+
+CREATE TRIGGER events_no_delete
+BEFORE DELETE ON events BEGIN
+    SELECT RAISE(ABORT, 'events are append-only');
+END;
+
+CREATE TRIGGER receipts_no_update
+BEFORE UPDATE ON command_receipts BEGIN
+    SELECT RAISE(ABORT, 'command receipts are immutable');
+END;
+
+CREATE TRIGGER receipts_no_delete
+BEFORE DELETE ON command_receipts BEGIN
+    SELECT RAISE(ABORT, 'command receipts are immutable');
+END;
