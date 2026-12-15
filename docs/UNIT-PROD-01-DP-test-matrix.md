@@ -3,9 +3,9 @@
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
 - Product branch: `unit-prod-01-domain-contract`
-- Test source commit: `cc543f6e9f4c1232ba72d2caf9f648cb2aa1c7a6`.
+- Test source commit: `8d0e1dba5b99f06a610a8413e3028d43f790691a`.
 - Test source: `core/src/test/kotlin/jp/pokke/core/WorkspaceCoreTest.kt`
-- Current source contains 52 JUnit `@Test` methods.
+- Current source contains 55 JUnit `@Test` methods.
 - CI Run #102 succeeded for preceding snapshot HEAD `59bd749f3b5a09a05525dbd58c2f0d61df541313`: 46/46 PASS on merge ref `2808103f6b0225985fc44a9a12d5f5472fd51919`. DP-02/04 and Mutation survivor regression tests have since been added; latest branch CI is pending.
 
 ## DP mapping
@@ -24,7 +24,7 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | DP-10 | Invalid payload, unknown schema, and undefined domain transitions fail closed | `dp10_invalid_evidence_payload_is_rejected_at_construction`, `dp10_undefined_round_transition_is_rejected`, `command_unknown_schema_rejects_without_restricting_or_consuming_sequence`, `round_opened_v1_is_discussion_only_for_append_and_replay` | Unit-01 | Command schema rejection is state-neutral; legacy persisted invalid schema transition returns a structured Replay diagnostic |
 | DP-11 | Legacy ApprovalGranted v0 without ActionId remains HistoricalOnly; no guessed binding | No Unit-01 test | Unit-02 | Correctly out of Unit-01 scope |
 | DP-12 | Context access applies the same member authorization policy | `dp12_context_access_uses_same_member_policy` | Unit-01 | Direct test present |
-| DP-13 | Acceptance recheck / withdrawal history is append-only; effective decision is derived without overwriting history | `dp13_withdrawal_is_an_append_only_replacement`, `dp13_recheck_replaces_effective_decision_and_additional_does_not`, `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round`, `acceptance_kind_matrix_enforces_prior_decision_and_additional_semantics` (non-null reasonRef projection assertion) | Unit-01 | Covers withdrawal, distinct-round replacement, same-round duplicate rejection, and ADDITIONAL non-replacement |
+| DP-13 | Acceptance recheck / withdrawal history is append-only; effective decision is derived without overwriting history | `dp13_withdrawal_is_an_append_only_replacement`, `dp13_recheck_replaces_effective_decision_and_additional_does_not`, `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round`, `acceptance_kind_matrix_enforces_prior_decision_and_additional_semantics`, `acceptance_initial_cannot_be_recorded_twice_in_same_review_round` (non-null reasonRef projection assertion) | Unit-01 | Covers withdrawal, distinct-round replacement, same-round duplicate rejection, and ADDITIONAL non-replacement |
 | DP-14 | Incomplete Round cannot produce normal Acceptance | `dp14_incomplete_round_cannot_accept` | Unit-01 | Direct test present |
 | DP-15 | Acceptance contentHash matches the exact immutable Version | `dp15_acceptance_bound_to_content_hash`, `acceptance_must_match_round_bound_target`, `deliverable_review_round_requires_existing_exact_target`, `deliverable_submitter_provenance_is_internal_and_does_not_block_self_review` | Unit-01 | Target/hash checks and internal submitter provenance covered; self-review remains permitted |
 | DP-16 | IntegrityFault stops normal reads/writes and exposes only limited authenticated diagnostic metadata | `restricted_diagnostic_is_unavailable_while_healthy`, `restricted_diagnostic_requires_authenticated_system_principal`, `integrity_fault_exposes_only_restricted_metadata`, `member_principals_cannot_raise_system_integrity_fault`, `system_principal_cannot_append_member_command_events` | Unit-01 | Metadata-only diagnostics and Command/Replay fault separation covered. No auto-clear is intentional under the current Fix |
@@ -40,7 +40,7 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | `member_principals_cannot_raise_system_integrity_fault` | HUMAN/AI cannot forge integrity faults | Unit-01 |
 | `deliverable_review_round_requires_existing_exact_target` | Round target must already exist | Unit-01 |
 | `acceptance_must_match_round_bound_target` | Acceptance target must match its Round | Unit-01 |
-| `round_opened_v1_is_discussion_only_for_append_and_replay` | Legacy schema v1 compatibility | Unit-01 |
+| `round_opened_v1_is_discussion_only_for_append_and_replay`, `replay_accepts_round_opened_v2_and_rejects_other_event_v2` | Legacy schema v1 / v2 compatibility | Unit-01 |
 | `command_second_terminal_event_rejects_without_restricting` | Double-terminal Command rejection is state-neutral | Unit-01 |
 | `command_duplicate_event_is_idempotent_only_for_identical_retry` | Idempotent resend and conflicting EventId rejection | Unit-01 |
 | `round_target_metadata_is_hidden_when_deliverable_read_is_denied` | Round target IDs are hidden when Deliverable read is denied | Unit-01 |
@@ -54,6 +54,9 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | `jvm_value_class_getters_preserve_identifier_values` | Public JVM getters preserve inline identifier values for Java interop | Unit-01 |
 | `work_state_active_is_allowed_before_terminal_and_rejected_after_terminal` | ACTIVE is allowed only before terminal state | Unit-01 |
 | `integrity_fault_cleared_remains_unavailable_and_does_not_consume_sequence` | Reserved recovery event remains unavailable in Unit-01 | Unit-01 |
+| `acceptance_initial_cannot_be_recorded_twice_in_same_review_round` | At most one decision-bearing record per review Round | Unit-01 |
+| `replay_rejects_zero_sequence_as_malformed_envelope` | Sequence zero is a malformed persisted envelope, not a generic gap | Unit-01 |
+| `replay_accepts_round_opened_v2_and_rejects_other_event_v2` | Schema v2 is accepted only for RoundOpened | Unit-01 |
 | `jvm_value_class_getters_preserve_identifier_values` | Public JVM getters preserve inline identifier values for Java interop | Unit-01 |
 | `work_state_active_is_allowed_before_terminal_and_rejected_after_terminal` | ACTIVE is allowed only before terminal state | Unit-01 |
 | `integrity_fault_cleared_remains_unavailable_and_does_not_consume_sequence` | Reserved recovery event remains unavailable in Unit-01 | Unit-01 |
@@ -66,6 +69,6 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 ## Evidence limitations
 
 - This document maps source test names to DP requirements; source-level test count is not a claim that tests passed.
-- Test source commit `cc543f6e9f4c1232ba72d2caf9f648cb2aa1c7a6` contains 52 JUnit tests, including DP-02/04 and Mutation survivor regression tests. Run #112 logs confirm 52 PASS, 0 FAILED, 0 SKIPPED. Product workflow does not upload JUnit XML as an artifact; counts were verified from the Actions job log.
+- Test source commit `cc543f6e9f4c1232ba72d2caf9f648cb2aa1c7a6` contains 52 JUnit tests, including DP-02/04 and Mutation survivor regression tests. Run #113 logs confirm 52 PASS, 0 FAILED, 0 SKIPPED. Three additional mutation-boundary tests were added in source commit `8d0e1dba...`; latest CI is pending. Product workflow does not upload JUnit XML as an artifact; counts were verified from the Actions job log.
 - Unit-02 DP-11/DP-17 and Unit-04 Fake Adapter controls are intentionally not claimed as Unit-01 coverage.
 - Unit-01 remains incomplete and PR #1 must remain Draft until the Blocker and acceptance gaps are resolved.
