@@ -229,6 +229,24 @@ class RecoveryCoordinatorTest {
         assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
     }
 
+    @Test fun riskAcceptanceRequiresRecordedDispatchStart() {
+        val (coordinator, store) = coordinator(incident(DispatchOutcome.DISPATCH_UNKNOWN, false))
+        val newAction = ActionId("action-new")
+        val result = coordinator.resolve(command(
+            resolution = RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED,
+            action = newAction,
+            grant = approval(newAction),
+            evidence = listOf(RecoveryEvidenceReference(BodyRef("risk-context"), RecoveryEvidenceKind.OTHER))
+        ))
+
+        assertEquals(
+            RecoveryResolutionResult.Rejected("RISK_ACCEPTANCE_REQUIRES_DISPATCH_UNKNOWN"),
+            result
+        )
+        assertEquals(0, store.appendCalls)
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
     @Test fun riskAcceptanceRequiresNewActionAndApprovalAndPreservesUnknown() {
         val (coordinator, store) = coordinator()
         val newAction = ActionId("action-new")
