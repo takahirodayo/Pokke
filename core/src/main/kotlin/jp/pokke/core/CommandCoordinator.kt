@@ -25,7 +25,14 @@ class CommandCoordinator(
         ) {
             return CoordinatedCommandResult.Rejected("WRITER_CLAIM_MISMATCH")
         }
-        if (events.isEmpty()) return CoordinatedCommandResult.Rejected("EMPTY_EVENT_BATCH")
+        // Snapshot caller-owned input before any external authority call. A caller
+        // must not be able to replace the batch between validation and dispatch.
+        val batch = try {
+            snapshotEvents(events)
+        } catch (_: Exception) {
+            return CoordinatedCommandResult.Rejected("INVALID_EVENT_BATCH_SNAPSHOT")
+        }
+        if (batch.isEmpty()) return CoordinatedCommandResult.Rejected("EMPTY_EVENT_BATCH")
 
         try {
             writerAuthority.assertCurrent(claim)
@@ -35,7 +42,6 @@ class CommandCoordinator(
             return CoordinatedCommandResult.Rejected("WRITER_AUTHORITY_UNAVAILABLE")
         }
 
-        val batch = snapshotEvents(events)
         val expectedBatchHash = try {
             EventBatchHasher.hashPending(batch)
         } catch (_: Exception) {
