@@ -54,6 +54,8 @@ class WorkspaceCoreTest {
         append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("human-opinion", otherHash)))
         append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
         assertEquals(2, c.viewFor(humanPrincipal).rounds.single().visibleOpinions.size)
+        assertEquals(RoundPurpose.DISCUSSION, c.viewFor(humanPrincipal).rounds.single().purpose)
+        assertNull(c.viewFor(humanPrincipal).rounds.single().deliverableId)
     }
 
 
