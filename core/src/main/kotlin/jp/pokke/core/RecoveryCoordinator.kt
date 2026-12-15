@@ -95,8 +95,9 @@ data class RecoveryResolutionRecord(
     val reason: String,
     val evidence: List<RecoveryEvidenceReference>,
     val decidedAtMonotonicNanos: Long,
-    /** Original dispatch fact, retained unchanged by either resolution. */
+    /** Original dispatch facts, retained unchanged by either resolution. */
     val originalDispatchOutcome: DispatchOutcome,
+    val originalDispatchStartedRecorded: Boolean,
     val evidenceVerificationRef: String? = null,
     val replacementActionId: ActionId? = null,
     val replacementApprovalId: ApprovalId? = null
@@ -321,7 +322,7 @@ class RecoveryCoordinator(
             incident.originalActionId, stableCommand.resolution, stableCommand.humanPrincipalId,
             stableCommand.reauthenticationProofRef, stableCommand.reason,
             evidenceSnapshot, stableCommand.decidedAtMonotonicNanos, incident.dispatchOutcome,
-            evidenceVerificationRef, replacementActionId, replacementApprovalId
+            incident.dispatchStartedRecorded, evidenceVerificationRef, replacementActionId, replacementApprovalId
         )
         val appended = try {
             decisionStore.appendIfOpen(record)
