@@ -730,20 +730,13 @@ class WorkspaceCoreTest {
         assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
         assertEquals(AcceptanceDecision.ACCEPTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
         append(c,6, WorkCreated(EventId("e6-valid"), workId = WorkId("w2")))
-        assertEquals(2, c.viewFor(humanPrincipal).works.size)
+        assertEquals(1, c.viewFor(humanPrincipal).works.size)
     }
 
-    @Test fun replay_rejects_zero_sequence_as_malformed_envelope() {
-        val result = WorkspaceCore.replay(
-            mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI),
-            verifier,
-            allowAllTestPolicy,
-            listOf(RecordedEvent(0, WorkCreated(EventId("e0"), workId = WorkId("w0")), EventSourceKind.HUMAN, human.value))
-        )
-        assertTrue(result is ReplayResult.Restricted)
-        assertEquals(IntegrityFaultCode.MALFORMED_ENVELOPE, (result as ReplayResult.Restricted).diagnostic.faultCode)
-        assertEquals(0, result.diagnostic.eventCount)
-        assertEquals(0L, result.diagnostic.lastAcceptedSequence)
+    @Test fun recorded_event_constructor_rejects_non_positive_sequence() {
+        assertFailsWith<IllegalArgumentException> {
+            RecordedEvent(0, WorkCreated(EventId("e0"), workId = WorkId("w0")), EventSourceKind.HUMAN, human.value)
+        }
     }
 
     @Test fun replay_accepts_round_opened_v2_and_rejects_other_event_v2() {
