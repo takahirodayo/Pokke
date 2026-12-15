@@ -13,10 +13,11 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
     private var faultCode: IntegrityFaultCode? = null
     init { require(this.members.isNotEmpty()) }
 
-    fun append(event: DomainEvent) {
+    /** Sequence is assigned by the EventStore; it is not part of the domain event payload. */
+    fun append(sequence: Long, event: DomainEvent) {
         if (integrityStatus == IntegrityStatus.RESTRICTED) throw DomainViolation("workspace is restricted")
         if (event.schemaVersion != 1) restrict(IntegrityFaultCode.UNKNOWN_SCHEMA)
-        if (event.sequence != lastSequence + 1) restrict(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER)
+        if (sequence != lastSequence + 1) restrict(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER)
         if (event.eventId in eventIds) restrict(IntegrityFaultCode.DUPLICATE_EVENT_ID)
         when (event) {
             is RoundOpened -> openRound(event)
@@ -28,7 +29,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
             is IntegrityFaultCleared -> throw DomainViolation("IntegrityFault cannot be cleared by a normal domain event")
         }
         eventIds += event.eventId
-        lastSequence = event.sequence
+        lastSequence = sequence
     }
 
     /** Only public member-scoped read API; the internal projection is never returned. */
