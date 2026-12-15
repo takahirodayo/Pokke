@@ -70,6 +70,7 @@ class RecoveryCoordinatorTest {
         ): Boolean = replacementApprovalAllowed &&
             grant.workspaceId == workspaceId &&
             grant.actionId == replacementActionId &&
+            replacementActionId != ActionId("action-used") &&
             grant.processRunId == ProcessRunId("run-current") &&
             grant.requestHash == CanonicalRequestHash("b".repeat(64)) &&
             grant.targetVersionId == VersionId("version-new") &&
@@ -327,6 +328,21 @@ class RecoveryCoordinatorTest {
         )))
         assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
     }
+    @Test fun riskAcceptanceCannotReuseAnExistingReplacementActionId() {
+        val (coordinator, store) = coordinator()
+        val existingAction = ActionId("action-used")
+        assertEquals(
+            RecoveryResolutionResult.Rejected("REPLACEMENT_APPROVAL_INVALID"),
+            coordinator.resolve(command(
+                resolution = RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED,
+                action = existingAction,
+                grant = approval(existingAction)
+            ))
+        )
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+        assertTrue(store.records().isEmpty())
+    }
+
 
     @Test fun riskAcceptanceRequiresVerifiedFreshApproval() {
         val security = AllowSecurity().apply { replacementApprovalAllowed = false }
