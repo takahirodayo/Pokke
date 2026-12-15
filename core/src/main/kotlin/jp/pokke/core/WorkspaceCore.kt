@@ -35,7 +35,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         val memberId = identity.memberId ?: throw DomainViolation("principal is not a workspace member")
         if (members[memberId] == null || identity.kind.name != members[memberId]!!.name) throw DomainViolation("principal/member role mismatch")
         if (integrityStatus == IntegrityStatus.RESTRICTED) throw DomainViolation("normal member views are disabled while workspace is restricted")
-        val roundViews = rounds.filter { (id, _) -> accessPolicy.canReadRound(memberId, id) }.map { (id, state) ->
+        val roundViews = rounds.filter { (id, state) -> accessPolicy.canReadRound(memberId, id) && (memberId in state.required || state.closure == RoundClosure.COMPLETE) }.map { (id, state) ->
             val own = if (memberId in state.required) state.opinions[memberId] else null
             val visible = if (state.closure == RoundClosure.COMPLETE) state.opinions.toMap() else emptyMap()
             RoundView(id, state.closure, own, visible, state.purpose, state.deliverableId, state.versionId)
