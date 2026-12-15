@@ -2,6 +2,7 @@ package jp.pokke.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -74,6 +75,7 @@ class RecoveryCoordinatorTest {
         var failBeforeCommit = false
         var loseNextAcknowledgement = false
         var appendCalls = 0
+        var forceUnknownReconciliation = false
 
         override fun loadIncident(incidentRef: String): RecoveryIncidentSnapshot? =
             incident.takeIf { it.incidentRef == incidentRef }
@@ -112,6 +114,7 @@ class RecoveryCoordinatorTest {
         override fun reconcile(
             commandId: CommandId, requestHash: CanonicalRequestHash
         ): RecoveryAppendReconciliation {
+            if (forceUnknownReconciliation) return RecoveryAppendReconciliation.RemainsUnknown("test-oracle:recovery-unknown")
             val record = byCommand[commandId] ?: return RecoveryAppendReconciliation.ConfirmedNotApplied(
                 "test-oracle:no-record:" + commandId.value
             )
@@ -172,6 +175,15 @@ class RecoveryCoordinatorTest {
         val (coordinator, store) = coordinator(incident(DispatchOutcome.NOT_STARTED, true))
         val evidence = listOf(RecoveryEvidenceReference(BodyRef("boundary"), RecoveryEvidenceKind.PRE_DISPATCH_INVOKE_IMPOSSIBLE))
         assertEquals(RecoveryResolutionResult.Rejected("INSUFFICIENT_NOT_EXECUTED_EVIDENCE"), coordinator.resolve(command(evidence = evidence)))
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
+    @Test fun notStartedWithoutBoundaryProofCannotBeResolved() {
+        val (coordinator, store) = coordinator(incident(DispatchOutcome.NOT_STARTED, false))
+        assertEquals(
+            RecoveryResolutionResult.Rejected("INSUFFICIENT_NOT_EXECUTED_EVIDENCE"),
+            coordinator.resolve(command())
+        )
         assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
     }
 
@@ -254,6 +266,31 @@ class RecoveryCoordinatorTest {
             coordinator.resolve(command())
         )
         assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
+    @Test fun retryAfterAcknowledgementLossReturnsExistingDecisionWithoutAppend() {
+        val (coordinator, store) = coordinator()
+        store.loseNextAcknowledgement = true
+        assertIs<RecoveryResolutionResult.CommitUnknown>(coordinator.resolve(command()))
+        assertIs<RecoveryResolutionResult.AlreadyApplied>(coordinator.resolve(command()))
+        assertEquals(1, store.appendCalls)
+        assertEquals(1, store.records().size)
+    }
+
+    @Test fun unresolvedCommandReconciliationBlocksAppend() {
+        val (coordinator, store) = coordinator()
+        store.forceUnknownReconciliation = true
+        assertIs<RecoveryResolutionResult.CommitUnknown>(coordinator.resolve(command()))
+        assertEquals(0, store.appendCalls)
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
+    @Test fun persistedEvidenceListIsImmutable() {
+        val (coordinator, _) = coordinator()
+        val result = assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command()))
+        assertFailsWith<UnsupportedOperationException> {
+            (result.record.evidence as MutableList).clear()
+        }
     }
 
     @Test fun acknowledgementLossIsReconciledWithoutReapplying() {

@@ -1,5 +1,8 @@
 package jp.pokke.core
 
+import java.util.ArrayList
+import java.util.Collections
+
 /** Provider-neutral append-only recovery decision boundary. */
 enum class RecoveryIncidentStatus { OPEN, RESOLVED_NOT_EXECUTED, ABANDONED_WITH_RISK_ACCEPTED }
 
@@ -129,6 +132,10 @@ class RecoveryCoordinator(
     private val securityVerifier: RecoverySecurityVerifier
 ) {
     fun resolve(command: RecoveryResolutionCommand): RecoveryResolutionResult {
+        // Snapshot caller-owned collections before any validation or external call.
+        val evidenceSnapshot = Collections.unmodifiableList(ArrayList(command.evidence))
+        if (evidenceSnapshot.isEmpty()) return RecoveryResolutionResult.Rejected("EMPTY_EVIDENCE")
+
         // Reconcile first so a retry after a terminal transition returns the
         // original result instead of being rejected as a second resolution.
         val prior = try {
@@ -174,7 +181,7 @@ class RecoveryCoordinator(
                 val eligible = when {
                     incident.dispatchOutcome == DispatchOutcome.NOT_STARTED &&
                         !incident.dispatchStartedRecorded ->
-                        command.evidence.any { it.kind == RecoveryEvidenceKind.PRE_DISPATCH_INVOKE_IMPOSSIBLE }
+                        evidenceSnapshot.any { it.kind == RecoveryEvidenceKind.PRE_DISPATCH_INVOKE_IMPOSSIBLE }
                     incident.dispatchOutcome == DispatchOutcome.DISPATCH_UNKNOWN &&
                         incident.dispatchStartedRecorded ->
                         command.evidence.any { it.kind == RecoveryEvidenceKind.EXECUTOR_ATTESTED_NOT_EXECUTED }
@@ -182,7 +189,7 @@ class RecoveryCoordinator(
                 }
                 if (!eligible) return RecoveryResolutionResult.Rejected("INSUFFICIENT_NOT_EXECUTED_EVIDENCE")
                 val verification = try {
-                    securityVerifier.verifyNotExecutedEvidence(incident, command.evidence)
+                    securityVerifier.verifyNotExecutedEvidence(incident, evidenceSnapshot)
                 } catch (_: Exception) {
                     RecoveryEvidenceVerification.Insufficient("EVIDENCE_VERIFIER_UNAVAILABLE")
                 }
@@ -223,7 +230,7 @@ class RecoveryCoordinator(
         val record = RecoveryResolutionRecord(
             command.commandId, command.requestHash, incident.incidentRef, incident.workspaceId,
             incident.originalActionId, command.resolution, command.humanPrincipalId, command.reason,
-            command.evidence.toList(), command.decidedAtMonotonicNanos, incident.dispatchOutcome,
+            evidenceSnapshot, command.decidedAtMonotonicNanos, incident.dispatchOutcome,
             evidenceVerificationRef, replacementActionId, replacementApprovalId
         )
         val appended = try {

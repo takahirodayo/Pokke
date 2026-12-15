@@ -151,3 +151,11 @@ existing record even though the incident is now terminal; a hash mismatch is
 Conflict; unresolved evidence remains CommitUnknown and is never re-applied.
 For ConfirmedNotExecuted, the verifier's verification reference is retained in
 the immutable decision record as provenance.
+
+
+The coordinator snapshots the caller-owned evidence collection before any
+validation or verifier call and stores an unmodifiable evidence list in the
+decision record. Before resolving, it reconciles CommandId + RequestHash:
+confirmed-applied returns the existing record, hash conflict returns Conflict,
+and unresolved reconciliation blocks append. This prevents both duplicate
+terminal decisions and a second append after acknowledgement loss.
