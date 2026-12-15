@@ -1,0 +1,69 @@
+# UNIT-PROD-02A — EventStore persistence contract (draft implementation artifact)
+
+Status: implementation in progress. The schema below is a proposed SQLite contract, not proof of Android Runtime/provider behavior. ArtifactStore remains outside this unit's selected physical design.
+
+## Canonical command hash
+
+CanonicalRequestHasher emits compact UTF-8 JSON with:
+- fixed top-level key order: arguments, canonicalizationVersion, commandType, targetId;
+- argument keys sorted by ordinal UTF-16 ordering;
+- JSON string escaping, explicit null, and rejection of unpaired UTF-16 surrogates;
+- canonicalizationVersion = 1 included in the hash input.
+
+SHA-256 is calculated over the exact UTF-8 bytes. CommandId, ExpectedSequence, WriterEpoch and ProcessRunId are not part of the logical request hash. Callers must normalize semantic values before hashing. Do not hash floating-point values or locale-dependent formatting.
+
+Changing canonicalization requires a new version and golden vectors. Historical RequestHash values are never recomputed using a newer canonicalizer.
+
+## Atomic command transaction
+
+The provider implementation must use a write transaction that serializes competing writers (candidate: SQLite BEGIN IMMEDIATE; exact behavior remains provider-gated).
+
+1. Verify the DB singleton WorkspaceId matches the requested WorkspaceId.
+2. Read the persisted WriterEpoch and ProcessRunId; reject stale claims before mutation.
+3. Look up CommandId: same RequestHash returns the existing immutable Receipt without append; different RequestHash returns Conflict with no mutation.
+4. Compare ExpectedSequence with the current committed event tail; mismatch is Rejected/StaleSequence with no mutation.
+5. Validate the complete batch before writing: non-empty, unique EventIds, known event catalog/schema, source role, payload hash/size limits.
+6. Allocate contiguous sequence values from the current tail.
+7. Insert all Event rows, ApprovalConsumption rows and associated identity/claim updates.
+8. Insert the CommandReceipt with the exact first/last sequence range.
+9. Commit once. Return Committed only when the commit outcome is known.
+
+Rejected/Conflict must leave Event, Sequence, Receipt, Approval, Claim, Projection and IntegrityStatus unchanged. No persistent Rejected Receipt is written.
+
+If commit acknowledgement is ambiguous, return CommitUnknown. Reopen/read and reconcile using the same CommandId + RequestHash + Receipt + Event range + Sequence + WriterEpoch. Never retry with a new CommandId. Inconsistent or unavailable evidence remains Unknown/RecoveryRequired.
+
+## WriterEpoch and ProcessRun
+
+- One DB file represents exactly one Workspace; workspace_meta must contain exactly one singleton row.
+- Every process start creates a new ProcessRun. Previous pending approvals become unusable.
+- WriterEpoch is persisted and monotonically increases on successful ownership acquisition.
+- Every mutating command carries the acquired epoch and ProcessRunId. A stale epoch/run is rejected without mutation.
+- The MVP supports only one process/Coordinator/Writer per Workspace. Cross-process support is not implied.
+- Process-local Mutex is not a fencing primitive. Provider-level transaction serialization and epoch comparison are required.
+
+## Approval one-shot boundary
+
+ApprovalGrant is bound to WorkspaceId, ProcessRunId, ActionId, canonical RequestHash, target VersionId, PolicyVersion, Human principal and unique nonce. It expires at now >= expiresAt using a monotonic clock and cannot exceed five minutes.
+
+Approval consumption must be committed in the same transaction as the durable DispatchStarted intent/receipt. Unique constraints on ApprovalId and nonce prevent reuse. Reauthentication and device credential proof must be validated by the platform security adapter; the current pure JVM module does not implement Keystore/device credential APIs.
+
+## Recovery
+
+CommitUnknown is resolved by EventStore evidence only. DispatchUnknown is not resolved by the EventStore and must never cause automatic external redispatch. Recovery decisions append new facts; they never rewrite historical dispatch facts. ConfirmedNotExecuted requires independent evidence, not timeout, process exit, cancellation request, missing log, or user recollection.
+
+## Schema
+
+docs/unit-prod-02a-schema-v1.sql contains the proposed schema for Workspace identity, ProcessRun, WriterEpoch, append-only Events, immutable CommandReceipts, ActionId ledger, and one-shot Approval grants/consumptions.
+
+The schema intentionally does not implement ArtifactStore mode A or B. It also does not claim that SQLite triggers, deferred foreign keys, WAL, fsync, lock behavior, migration behavior or crash durability have been validated on the target Android Runtime/provider. That requires a separate user-authorized device/provider Spike.
+
+## Test/evidence boundary
+
+The in-memory EventStore under src/test is a contract oracle only. It is not a persistence implementation and cannot establish crash consistency, fsync durability, cross-process fencing, or provider compatibility.
+
+Before Unit completion:
+- execute the full build/test suite on the same commit;
+- add provider-backed transaction and failure-injection tests after the provider is authorized/selected;
+- cover same/different CommandId hash, stale sequence, stale epoch, duplicate EventId, Receipt/Event mismatch, commit-ack loss, approval one-shot and process restart;
+- add negative controls and mutation evidence;
+- obtain the required independent review. If an independent evaluator is unavailable, mark NotVerified.
