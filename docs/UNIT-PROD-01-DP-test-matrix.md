@@ -3,10 +3,10 @@
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
 - Product branch: `unit-prod-01-domain-contract`
-- Reviewed source HEAD: `7fd90f02c894ee12cbf70654c3aaffeabeb7ccfc`
+- Reviewed source HEAD: `7fd90f02c894ee12cbf70654c3aaffeabeb7ccfc` (test source); latest branch HEAD at crosswalk update: `032a930798690edeb5a701d261ae2101a323061a`.
 - Test source: `core/src/test/kotlin/jp/pokke/core/WorkspaceCoreTest.kt`
 - Current source contains 48 JUnit `@Test` methods.
-- CI Run #100 succeeded for preceding snapshot HEAD `fe3463b006815cb3912260f1d513555139dda33a`: 45/45 PASS on merge ref `342dba6dae213819b7d859d34d687efc8be070b9`. Two additional test cases were added after that run; latest source HEAD `0653611dc9f1ea6906e365e6f3639353096561e4` requires its own CI confirmation.
+- CI Run #102 succeeded for preceding snapshot HEAD `59bd749f3b5a09a05525dbd58c2f0d61df541313`: 46/46 PASS on merge ref `2808103f6b0225985fc44a9a12d5f5472fd51919`. DP-02 and DP-04 tests were added afterward; Run #105 for latest branch HEAD `032a930798690edeb5a701d261ae2101a323061a` is in progress.
 
 ## DP mapping
 
@@ -51,10 +51,8 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 
 ## Known gaps / follow-up
 
-1. Add an explicit DP-02 test that submits v1 and v2 and proves both immutable versions coexist.
-2. Add a direct DP-04 test proving an omitted reviewer cannot be synthesized and COMPLETE closure is rejected until every required reviewer submits.
-3. Mutation gate: map each safety invariant to at least one mutation/negative control, classify all surviving mutants with rationale, and preserve the full report artifact. The isolated MutKt experiment is not product-branch evidence.
-4. Unit-02 remains responsible for persistent Replay integration, migration/upcast, durable Receipt/CAS, SYSTEM identity semantics and operational recovery.
+1. Mutation gate: map each safety invariant to at least one mutation/negative control, classify all surviving mutants with rationale, and preserve the full report artifact. The isolated MutKt experiment is not product-branch evidence.
+2. Unit-02 remains responsible for persistent Replay integration, migration/upcast, durable Receipt/CAS, SYSTEM identity semantics and operational recovery.
 
 ## Evidence limitations
 
