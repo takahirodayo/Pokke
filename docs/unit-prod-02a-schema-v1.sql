@@ -3,6 +3,13 @@
 -- Android Runtime/Native SQLite provider has been validated.
 PRAGMA foreign_keys = ON;
 
+CREATE TABLE schema_migrations (
+    version INTEGER PRIMARY KEY CHECK (version >= 1),
+    migration_id TEXT NOT NULL UNIQUE,
+    checksum_sha256 TEXT NOT NULL CHECK (length(checksum_sha256) = 64),
+    applied_at_utc TEXT NOT NULL
+);
+
 CREATE TABLE workspace_meta (
     singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
     workspace_id TEXT NOT NULL UNIQUE,
@@ -196,4 +203,14 @@ END;
 CREATE TRIGGER approval_consumptions_no_delete
 BEFORE DELETE ON approval_consumptions BEGIN
     SELECT RAISE(ABORT, 'Approval consumptions are immutable');
+END;
+
+CREATE TRIGGER schema_migrations_no_update
+BEFORE UPDATE ON schema_migrations BEGIN
+    SELECT RAISE(ABORT, 'migration history is immutable');
+END;
+
+CREATE TRIGGER schema_migrations_no_delete
+BEFORE DELETE ON schema_migrations BEGIN
+    SELECT RAISE(ABORT, 'migration history is immutable');
 END;
