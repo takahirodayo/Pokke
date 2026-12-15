@@ -43,7 +43,7 @@ Preserve append-only Acceptance history and existing meaning that ADDITIONAL doe
 - Every INITIAL or RECHECK_REPLACEMENT decision requires a distinct DELIVERABLE_REVIEW Round that is COMPLETE and bound to the exact immutable Deliverable Version.
 - At most one decision-bearing record (INITIAL or RECHECK_REPLACEMENT) is allowed per Round. A second decision-bearing record in the same Round is rejected.
 - INITIAL is allowed only when no prior decision-bearing record exists for that Deliverable Version. INITIAL cannot be WITHDRAWN.
-- RECHECK_REPLACEMENT is allowed only when a prior decision-bearing record exists, and it must use a different, newly completed Round.
+- RECHECK_REPLACEMENT is allowed only when a prior decision-bearing record exists, and it must use a different review Round whose `RoundClosed(COMPLETE)` Event sequence is strictly greater than the sequence of the immediately preceding decision-bearing `AcceptanceRecorded` Event. Compare persisted Event sequence values; do not use wall-clock time. A Round that has already received an ADDITIONAL record for this Deliverable Version cannot be reused for RECHECK_REPLACEMENT.
 - WITHDRAWN is a valid RECHECK_REPLACEMENT decision. A later ACCEPTED/REJECTED decision is allowed only through another new, distinct COMPLETE review Round and another RECHECK_REPLACEMENT.
 - ADDITIONAL requires at least one decision-bearing record for the same Deliverable Version. It is append-only, does not replace the effective decision, and may not itself be WITHDRAWN. Multiple ADDITIONAL records may be appended, subject to unique EventIds and a COMPLETE target-bound review Round.
 - Effective decision remains the latest decision-bearing record; ADDITIONAL records never change it.
@@ -68,7 +68,7 @@ Preserve append-only Acceptance history and existing meaning that ADDITIONAL doe
 6. RoundView hides Deliverable IDs when Deliverable read is denied, while preserving internal target binding for Acceptance.
 7. AI may open/close Discussion Round; AI is rejected from opening/closing DELIVERABLE_REVIEW; Human may do both.
 8. Deliverable submitter provenance records the authenticated source identity; no self-review rejection is added.
-9. Acceptance matrix as defined above.
+9. Acceptance matrix as defined above, including RECHECK Round completion sequence strictly after the preceding decision-bearing AcceptanceRecorded sequence, rejection of pre-completed Rounds, rejection of a Round already used for ADDITIONAL, and identical behavior during Replay.
 10. Rejected command is proven state-atomic, including no event ID or sequence consumption.
 11. Existing 39 tests remain passing, adjusted only where the previous tests encoded command corruption as an integrity fault.
 

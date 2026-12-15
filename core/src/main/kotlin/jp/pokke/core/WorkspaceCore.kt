@@ -6,7 +6,7 @@ package jp.pokke.core
  */
 class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVerifier: PrincipalVerifier, private val accessPolicy: AccessPolicy) {
     private val members = members.toMap()
-    private data class RoundState(val required: Set<MemberId>, val purpose: RoundPurpose, val deliverableId: DeliverableId?, val versionId: VersionId?, val opinions: MutableMap<MemberId, EvidenceRef> = linkedMapOf(), var closure: RoundClosure? = null)
+    private data class RoundState(val required: Set<MemberId>, val purpose: RoundPurpose, val deliverableId: DeliverableId?, val versionId: VersionId?, val opinions: MutableMap<MemberId, EvidenceRef> = linkedMapOf(), var closure: RoundClosure? = null, var completedSequence: Long? = null, var hasAdditionalAcceptance: Boolean = false)
     private data class WorkAggregate(
         var state: WorkState = WorkState.ACTIVE,
         var terminalEventSeen: Boolean = false,
@@ -18,7 +18,8 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
     private val works = linkedMapOf<WorkId, WorkAggregate>()
     private val rounds = linkedMapOf<RoundId, RoundState>()
     private val deliverables = linkedMapOf<Pair<DeliverableId, VersionId>, DeliverableVersion>()
-    private val acceptanceHistory = mutableListOf<Pair<RoundId, AcceptanceRecord>>()
+    private data class AcceptanceEntry(val roundId: RoundId, val record: AcceptanceRecord, val sequence: Long)
+    private val acceptanceHistory = mutableListOf<AcceptanceEntry>()
     private val eventIds = mutableSetOf<EventId>()
     private val acceptedEvents = mutableMapOf<EventId, Pair<Long, DomainEvent>>()
     /** Internal provenance; intentionally excluded from all member-facing projections. */
@@ -141,9 +142,9 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
             is WorkStateChanged -> changeWorkState(event)
             is RoundOpened -> openRound(event)
             is OpinionSubmitted -> submitOpinion(event)
-            is RoundClosed -> closeRound(event)
+            is RoundClosed -> closeRound(event, sequence)
             is DeliverableVersionSubmitted -> submitDeliverable(event, actor)
-            is AcceptanceRecorded -> recordAcceptance(event)
+            is AcceptanceRecorded -> recordAcceptance(event, sequence)
             is IntegrityFaultRaised -> { integrityStatus = IntegrityStatus.RESTRICTED; faultCode = event.code }
             is IntegrityFaultCleared -> throw DomainViolation("IntegrityFault cannot be cleared by a normal domain event")
         }
@@ -159,7 +160,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         }
         rounds.forEach { (id, r) ->
             copy.rounds[id] = RoundState(r.required.toSet(), r.purpose, r.deliverableId, r.versionId,
-                r.opinions.toMutableMap(), r.closure)
+                r.opinions.toMutableMap(), r.closure, r.completedSequence, r.hasAdditionalAcceptance)
         }
         copy.deliverables.putAll(deliverables)
         copy.acceptanceHistory.addAll(acceptanceHistory)
@@ -315,12 +316,13 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         if (e.reviewerId in r.opinions) throw DomainViolation("opinion already submitted")
         r.opinions[e.reviewerId] = e.evidence
     }
-    private fun closeRound(e: RoundClosed) {
+    private fun closeRound(e: RoundClosed, sequence: Long) {
         val r = rounds[e.roundId] ?: throw DomainViolation("unknown round")
         if (r.closure != null) throw DomainViolation("round already closed")
         if (e.closure == RoundClosure.COMPLETE && r.opinions.keys != r.required) throw DomainViolation("complete round requires every reviewer")
         if (e.closure == RoundClosure.INCOMPLETE && r.opinions.keys == r.required) throw DomainViolation("fully submitted round must close complete")
         r.closure = e.closure
+        if (e.closure == RoundClosure.COMPLETE) r.completedSequence = sequence
     }
     private fun submitDeliverable(e: DeliverableVersionSubmitted, actor: PrincipalIdentity) {
         val key = e.deliverableId to e.versionId
@@ -328,7 +330,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         deliverables[key] = DeliverableVersion(e.deliverableId, e.versionId, e.evidence)
         deliverableSubmitters[key] = actor.memberId ?: throw DomainViolation("deliverable submitter must be a member")
     }
-    private fun recordAcceptance(e: AcceptanceRecorded) {
+    private fun recordAcceptance(e: AcceptanceRecorded, sequence: Long) {
         val r = rounds[e.roundId] ?: throw DomainViolation("unknown round")
         if (r.closure != RoundClosure.COMPLETE) throw DomainViolation("acceptance requires a complete review round")
         if (r.purpose != RoundPurpose.DELIVERABLE_REVIEW ||
@@ -338,8 +340,8 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         if (members[e.record.actorId] != MemberKind.HUMAN) throw DomainViolation("only a human member may record acceptance")
         val version = deliverables[e.record.deliverableId to e.record.versionId] ?: throw DomainViolation("unknown deliverable version")
         if (!version.evidence.sha256.equals(e.record.contentHash, ignoreCase = true)) throw DomainViolation("acceptance contentHash mismatch")
-        val prior = acceptanceHistory.filter { it.second.deliverableId == e.record.deliverableId && it.second.versionId == e.record.versionId }
-        val decisions = prior.filter { it.second.kind != AcceptanceKind.ADDITIONAL }
+        val prior = acceptanceHistory.filter { it.record.deliverableId == e.record.deliverableId && it.record.versionId == e.record.versionId }
+        val decisions = prior.filter { it.record.kind != AcceptanceKind.ADDITIONAL }
         when (e.record.kind) {
             AcceptanceKind.INITIAL -> {
                 if (decisions.isNotEmpty()) throw DomainViolation("initial decision already exists")
@@ -347,16 +349,26 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
             }
             AcceptanceKind.RECHECK_REPLACEMENT -> {
                 if (decisions.isEmpty()) throw DomainViolation("replacement requires a prior decision")
-                if (decisions.any { it.first == e.roundId }) throw DomainViolation("replacement requires a distinct review round")
+                if (decisions.any { it.roundId == e.roundId }) throw DomainViolation("replacement requires a distinct review round")
+                val priorDecisionSequence = decisions.last().sequence
+                val completedSequence = r.completedSequence
+                    ?: throw DomainViolation("replacement requires a completed review round")
+                if (completedSequence <= priorDecisionSequence) {
+                    throw DomainViolation("replacement requires a round completed after the prior decision")
+                }
+                if (r.hasAdditionalAcceptance || prior.any { it.roundId == e.roundId && it.record.kind == AcceptanceKind.ADDITIONAL }) {
+                    throw DomainViolation("replacement cannot reuse a round with an additional acceptance")
+                }
             }
             AcceptanceKind.ADDITIONAL -> {
                 if (decisions.isEmpty()) throw DomainViolation("additional record requires a prior decision")
                 if (e.record.decision == AcceptanceDecision.WITHDRAWN) throw DomainViolation("additional record cannot withdraw a decision")
+                r.hasAdditionalAcceptance = true
             }
         }
-        acceptanceHistory += e.roundId to e.record
+        acceptanceHistory += AcceptanceEntry(e.roundId, e.record, sequence)
     }
-    private fun effectiveAcceptanceRecords() = acceptanceHistory.groupBy { it.second.deliverableId to it.second.versionId }.values.mapNotNull { history ->
-        history.lastOrNull { it.second.kind != AcceptanceKind.ADDITIONAL }?.second
+    private fun effectiveAcceptanceRecords() = acceptanceHistory.groupBy { it.record.deliverableId to it.record.versionId }.values.mapNotNull { history ->
+        history.lastOrNull { it.record.kind != AcceptanceKind.ADDITIONAL }?.record
     }
 }

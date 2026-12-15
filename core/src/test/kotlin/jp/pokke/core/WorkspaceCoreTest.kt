@@ -765,4 +765,63 @@ class WorkspaceCoreTest {
             append(c,2, DeliverableVersionSubmitted(EventId("e2"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("replacement", otherHash)))
         }
     }
+
+    @Test fun recheck_requires_a_review_round_completed_after_the_prior_decision() {
+        val c = core()
+        append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
+        append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("op1")))
+        append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        // r2 is already COMPLETE before the INITIAL decision is recorded.
+        append(c,5, RoundOpened(EventId("e5"), roundId = RoundId("r2"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,6, OpinionSubmitted(EventId("e6"), roundId = RoundId("r2"), reviewerId = human, evidence = ref("op2")))
+        append(c,7, RoundClosed(EventId("e7"), roundId = RoundId("r2"), closure = RoundClosure.COMPLETE))
+        append(c,8, AcceptanceRecorded(EventId("e8"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        assertFailsWith<DomainViolation> {
+            append(c,9, AcceptanceRecorded(EventId("e9-old-round"), roundId = RoundId("r2"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.RECHECK_REPLACEMENT, AcceptanceDecision.REJECTED, null)))
+        }
+        assertEquals(AcceptanceDecision.ACCEPTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
+        // A later completed Round is valid, and the rejected command did not consume sequence 9.
+        append(c,9, RoundOpened(EventId("e9"), roundId = RoundId("r3"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,10, OpinionSubmitted(EventId("e10"), roundId = RoundId("r3"), reviewerId = human, evidence = ref("op3")))
+        append(c,11, RoundClosed(EventId("e11"), roundId = RoundId("r3"), closure = RoundClosure.COMPLETE))
+        append(c,12, AcceptanceRecorded(EventId("e12"), roundId = RoundId("r3"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.RECHECK_REPLACEMENT, AcceptanceDecision.REJECTED, null)))
+        assertEquals(AcceptanceDecision.REJECTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
+    }
+
+    @Test fun recheck_cannot_reuse_a_round_that_already_has_an_additional_record() {
+        val c = core()
+        append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
+        append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("op1")))
+        append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        append(c,6, RoundOpened(EventId("e6"), roundId = RoundId("r2"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,7, OpinionSubmitted(EventId("e7"), roundId = RoundId("r2"), reviewerId = human, evidence = ref("op2")))
+        append(c,8, RoundClosed(EventId("e8"), roundId = RoundId("r2"), closure = RoundClosure.COMPLETE))
+        append(c,9, AcceptanceRecorded(EventId("e9"), roundId = RoundId("r2"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.ACCEPTED, null)))
+        assertFailsWith<DomainViolation> {
+            append(c,10, AcceptanceRecorded(EventId("e10"), roundId = RoundId("r2"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.RECHECK_REPLACEMENT, AcceptanceDecision.REJECTED, null)))
+        }
+        assertEquals(AcceptanceDecision.ACCEPTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
+    }
+
+    @Test fun replay_rejects_recheck_using_a_round_completed_before_the_prior_decision() {
+        val history = listOf(
+            RecordedEvent(1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("op1")), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(5, RoundOpened(EventId("e5"), roundId = RoundId("r2"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(6, OpinionSubmitted(EventId("e6"), roundId = RoundId("r2"), reviewerId = human, evidence = ref("op2")), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(7, RoundClosed(EventId("e7"), roundId = RoundId("r2"), closure = RoundClosure.COMPLETE), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(8, AcceptanceRecorded(EventId("e8"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(9, AcceptanceRecorded(EventId("e9"), roundId = RoundId("r2"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.RECHECK_REPLACEMENT, AcceptanceDecision.REJECTED, null)), EventSourceKind.HUMAN, human.value)
+        )
+        val result = WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, history)
+        assertTrue(result is ReplayResult.Restricted)
+        assertEquals(IntegrityFaultCode.INVALID_DOMAIN_TRANSITION, (result as ReplayResult.Restricted).diagnostic.faultCode)
+        assertEquals(8L, result.diagnostic.lastAcceptedSequence)
+    }
+
 }
