@@ -98,8 +98,7 @@ class CommandCoordinator(
     ): Boolean {
         if (receipt.commandId != request.commandId ||
             receipt.requestHash != request.requestHash ||
-            receipt.canonicalizationVersion != request.canonicalizationVersion ||
-            receipt.writerEpoch.value > request.writerEpoch.value
+            receipt.canonicalizationVersion != request.canonicalizationVersion
         ) return false
 
         if (expectedEventCount != null) {

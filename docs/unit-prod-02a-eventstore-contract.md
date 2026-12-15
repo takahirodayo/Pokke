@@ -81,11 +81,13 @@ No automatic retry is performed. Reconciliation is read-only and preserves
 ConfirmedCommitted, ConfirmedNotCommitted and RemainsUnknown as distinct facts.
 
 A returned Receipt is checked against CommandId, RequestHash,
-canonicalizationVersion, monotonic WriterEpoch, and (when known) the expected
-event count. Any mismatch becomes RecoveryRequired; it is never reported as
-Committed. Historical receipts from an earlier WriterEpoch are accepted when
-the retry request carries the same or a later epoch. ProcessRunId is retained
-as provenance and is not required to equal the retrying ProcessRun.
+canonicalizationVersion, and (when known) the expected event count. Any mismatch
+becomes RecoveryRequired; it is never reported as Committed. WriterEpoch and
+ProcessRunId remain immutable provenance on the Receipt and are not required to
+equal the reconciling request: an existing Receipt may have been committed by a
+different ProcessRun or epoch. Current Writer ownership is checked separately
+before a new command, and the provider must re-check it inside the atomic
+transaction.
 
 Mutable event collections are snapshotted before passing them to the store.
 This currently includes RoundOpened.requiredReviewers. This layer does not

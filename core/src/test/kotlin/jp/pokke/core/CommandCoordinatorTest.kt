@@ -193,6 +193,21 @@ class CommandCoordinatorTest {
     }
 
     @Test
+    fun reconciliationAcceptsHistoricalReceiptFromDifferentWriterEpoch() {
+        val req = request(epoch = 1L)
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ConfirmedCommitted(
+                receipt(req, epoch = 2L)
+            )
+        )
+        val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
+
+        val result = coordinator.reconcile(req, expectedEventCount = 1)
+
+        assertIs<CoordinatedReconciliationResult.ConfirmedCommitted>(result)
+    }
+
+    @Test
     fun reconciliationRejectsReceiptWithDifferentCommandId() {
         val req = request()
         val store = StubEventStore(
