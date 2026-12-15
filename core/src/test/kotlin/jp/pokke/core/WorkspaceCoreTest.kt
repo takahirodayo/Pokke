@@ -717,6 +717,54 @@ class WorkspaceCoreTest {
         assertEquals(1, replay.diagnostic.eventCount)
     }
 
+    @Test fun acceptance_initial_cannot_be_recorded_twice_in_same_review_round() {
+        val c = core()
+        append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
+        append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
+        append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion")))
+        append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        assertFailsWith<DomainViolation> {
+            append(c,6, AcceptanceRecorded(EventId("e6"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.REJECTED, null)))
+        }
+        assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
+        assertEquals(AcceptanceDecision.ACCEPTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
+        append(c,6, WorkCreated(EventId("e6-valid"), workId = WorkId("w2")))
+        assertEquals(2, c.viewFor(humanPrincipal).works.size)
+    }
+
+    @Test fun replay_rejects_zero_sequence_as_malformed_envelope() {
+        val result = WorkspaceCore.replay(
+            mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI),
+            verifier,
+            allowAllTestPolicy,
+            listOf(RecordedEvent(0, WorkCreated(EventId("e0"), workId = WorkId("w0")), EventSourceKind.HUMAN, human.value))
+        )
+        assertTrue(result is ReplayResult.Restricted)
+        assertEquals(IntegrityFaultCode.MALFORMED_ENVELOPE, (result as ReplayResult.Restricted).diagnostic.faultCode)
+        assertEquals(0, result.diagnostic.eventCount)
+        assertEquals(0L, result.diagnostic.lastAcceptedSequence)
+    }
+
+    @Test fun replay_accepts_round_opened_v2_and_rejects_other_event_v2() {
+        val valid = WorkspaceCore.replay(
+            mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI),
+            verifier,
+            allowAllTestPolicy,
+            listOf(RecordedEvent(1, RoundOpened(EventId("e1"), schemaVersion = 2, roundId = RoundId("r1"), requiredReviewers = setOf(human)), EventSourceKind.HUMAN, human.value))
+        )
+        assertTrue(valid is ReplayResult.Healthy)
+        assertEquals(1, (valid as ReplayResult.Healthy).core.viewFor(humanPrincipal).rounds.size)
+        val invalid = WorkspaceCore.replay(
+            mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI),
+            verifier,
+            allowAllTestPolicy,
+            listOf(RecordedEvent(1, WorkCreated(EventId("e2"), schemaVersion = 2, workId = WorkId("w1")), EventSourceKind.HUMAN, human.value))
+        )
+        assertTrue(invalid is ReplayResult.Restricted)
+        assertEquals(IntegrityFaultCode.UNKNOWN_SCHEMA, (invalid as ReplayResult.Restricted).diagnostic.faultCode)
+    }
+
     @Test fun deliverable_version_is_immutable() {
         val c = core()
         append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
