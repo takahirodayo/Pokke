@@ -125,6 +125,8 @@ sealed interface CommandReconciliation {
     data class ConfirmedNotCommitted(val evidenceRef: String) : CommandReconciliation {
         init { require(evidenceRef.isNotBlank()) }
     }
+    /** The CommandId exists in durable history but is bound to a different RequestHash. */
+    data object CommandHashConflict : CommandReconciliation
     data class RemainsUnknown(val incidentRef: String) : CommandReconciliation {
         init { require(incidentRef.isNotBlank()) }
     }
