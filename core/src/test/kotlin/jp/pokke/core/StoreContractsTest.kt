@@ -3,6 +3,7 @@ package jp.pokke.core
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -81,9 +82,22 @@ class StoreContractsTest {
     }
 
     @Test
+    fun validEventPageAcceptsContiguousTail() {
+        val page = EventPage(
+            events = listOf(
+                RecordedEvent(1L, WorkCreated(EventId("event-1"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
+                RecordedEvent(2L, WorkCompleted(EventId("event-2"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1")
+            ),
+            lastSequence = 2L
+        )
+        assertEquals(2L, page.lastSequence)
+        assertEquals(2, page.events.size)
+    }
+
+    @Test
     fun rejectedAndUnknownResultsRemainDistinctTypes() {
-        assertTrue(CommandExecutionResult.Rejected("INVALID") is CommandExecutionResult)
-        assertTrue(CommandExecutionResult.CommitUnknown("incident-1") is CommandExecutionResult)
-        assertEquals(ApprovalGrant.APPROVAL_TTL_NANOS, 300_000_000_000L)
+        assertIs<CommandExecutionResult.Rejected>(CommandExecutionResult.Rejected("INVALID"))
+        assertIs<CommandExecutionResult.CommitUnknown>(CommandExecutionResult.CommitUnknown("incident-1"))
+        assertEquals(300_000_000_000L, ApprovalGrant.APPROVAL_TTL_NANOS)
     }
 }
