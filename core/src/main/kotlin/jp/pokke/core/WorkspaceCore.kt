@@ -36,7 +36,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
     fun viewFor(principal: PrincipalToken): MemberView {
         val memberId = principalVerifier.resolve(principal) ?: throw DomainViolation("unauthenticated principal")
         if (memberId !in members) throw DomainViolation("unknown member")
-        if (integrityStatus == IntegrityStatus.RESTRICTED) return MemberView(memberId, emptyList(), emptyList(), emptyList(), integrityStatus)
+        if (integrityStatus == IntegrityStatus.RESTRICTED) throw DomainViolation("normal member views are disabled while workspace is restricted")
         val roundViews = rounds.map { (id, state) ->
             val own = state.opinions[memberId]
             val visible = if (state.closure == RoundClosure.COMPLETE) state.opinions.toMap() else emptyMap()
