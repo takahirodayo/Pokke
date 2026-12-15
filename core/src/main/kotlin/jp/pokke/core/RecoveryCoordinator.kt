@@ -210,6 +210,8 @@ sealed interface RecoveryResolutionReconciliation {
     data class Unknown(val reference: String) : RecoveryResolutionReconciliation {
         init { require(reference.isNotBlank()) }
     }
+    /** Returned evidence contradicts the supplied command/incident; stop. */
+    data class RecoveryRequired(val reasonCode: String) : RecoveryResolutionReconciliation
 }
 
 class RecoveryCoordinator(
@@ -238,7 +240,11 @@ class RecoveryCoordinator(
         }
         when (prior) {
             is RecoveryAppendReconciliation.ConfirmedApplied ->
-                return RecoveryResolutionResult.AlreadyApplied(prior.record)
+                return if (recordMatchesCommand(prior.record, stableCommand)) {
+                    RecoveryResolutionResult.AlreadyApplied(prior.record)
+                } else {
+                    RecoveryResolutionResult.RecoveryRequired("RECONCILED_RECOVERY_RECORD_MISMATCH")
+                }
             is RecoveryAppendReconciliation.CommandHashConflict ->
                 return RecoveryResolutionResult.Conflict("COMMAND_ID_HASH_MISMATCH")
             is RecoveryAppendReconciliation.RemainsUnknown ->
@@ -345,16 +351,38 @@ class RecoveryCoordinator(
         }
     }
 
-    /** Read-only reconciliation; never reapplies a resolution. */
-    fun reconcile(commandId: CommandId, requestHash: CanonicalRequestHash): RecoveryResolutionReconciliation {
-        val result = try {
-            decisionStore.reconcile(commandId, requestHash)
+    /**
+     * Read-only reconciliation against the full semantic command; never
+     * reapplies a resolution. A Store-returned record is accepted only if it
+     * exactly matches the command and the incident facts it claims to resolve.
+     */
+    fun reconcile(command: RecoveryResolutionCommand): RecoveryResolutionReconciliation {
+        val evidenceSnapshot = try {
+            Collections.unmodifiableList(ArrayList(command.evidence))
         } catch (_: Exception) {
-            return RecoveryResolutionReconciliation.Unknown("recovery-reconcile-exception:" + commandId.value)
+            return RecoveryResolutionReconciliation.RecoveryRequired("INVALID_EVIDENCE_SNAPSHOT")
+        }
+        if (evidenceSnapshot.isEmpty()) {
+            return RecoveryResolutionReconciliation.RecoveryRequired("EMPTY_EVIDENCE")
+        }
+        val stableCommand = command.copy(evidence = evidenceSnapshot)
+        if (RecoveryResolutionHasher.hash(stableCommand) != stableCommand.requestHash) {
+            return RecoveryResolutionReconciliation.Conflict("REQUEST_HASH_MISMATCH")
+        }
+        val result = try {
+            decisionStore.reconcile(stableCommand.commandId, stableCommand.requestHash)
+        } catch (_: Exception) {
+            return RecoveryResolutionReconciliation.Unknown(
+                "recovery-reconcile-exception:" + stableCommand.commandId.value
+            )
         }
         return when (result) {
             is RecoveryAppendReconciliation.ConfirmedApplied ->
-                RecoveryResolutionReconciliation.ConfirmedApplied(result.record)
+                if (recordMatchesCommand(result.record, stableCommand)) {
+                    RecoveryResolutionReconciliation.ConfirmedApplied(result.record)
+                } else {
+                    RecoveryResolutionReconciliation.RecoveryRequired("RECONCILED_RECOVERY_RECORD_MISMATCH")
+                }
             is RecoveryAppendReconciliation.ConfirmedNotApplied ->
                 RecoveryResolutionReconciliation.ConfirmedNotApplied(result.evidenceRef)
             is RecoveryAppendReconciliation.CommandHashConflict ->
@@ -363,4 +391,78 @@ class RecoveryCoordinator(
                 RecoveryResolutionReconciliation.Unknown(result.incidentRef)
         }
     }
+
+    /**
+     * Legacy read-only reconciliation by idempotency key only. Without the
+     * semantic command this cannot prove the returned decision is the one the
+     * caller intended, so it validates every binding that is checkable from
+     * the key and the incident snapshot, and fails closed on any mismatch.
+     * Prefer [reconcile] with the full command.
+     */
+    fun reconcile(commandId: CommandId, requestHash: CanonicalRequestHash): RecoveryResolutionReconciliation {
+        val result = try {
+            decisionStore.reconcile(commandId, requestHash)
+        } catch (_: Exception) {
+            return RecoveryResolutionReconciliation.Unknown("recovery-reconcile-exception:" + commandId.value)
+        }
+        return when (result) {
+            is RecoveryAppendReconciliation.ConfirmedApplied ->
+                if (result.record.commandId == commandId &&
+                    result.record.requestHash == requestHash &&
+                    recordMatchesIncident(result.record)
+                ) {
+                    RecoveryResolutionReconciliation.ConfirmedApplied(result.record)
+                } else {
+                    RecoveryResolutionReconciliation.RecoveryRequired("RECONCILED_RECOVERY_RECORD_MISMATCH")
+                }
+            is RecoveryAppendReconciliation.ConfirmedNotApplied ->
+                RecoveryResolutionReconciliation.ConfirmedNotApplied(result.evidenceRef)
+            is RecoveryAppendReconciliation.CommandHashConflict ->
+                RecoveryResolutionReconciliation.Conflict("COMMAND_ID_HASH_MISMATCH")
+            is RecoveryAppendReconciliation.RemainsUnknown ->
+                RecoveryResolutionReconciliation.Unknown(result.incidentRef)
+        }
+    }
+
+    private fun recordMatchesCommand(
+        record: RecoveryResolutionRecord,
+        command: RecoveryResolutionCommand
+    ): Boolean =
+        record.commandId == command.commandId &&
+            record.requestHash == command.requestHash &&
+            record.incidentRef == command.incidentRef &&
+            record.resolution == command.resolution &&
+            record.ownerPrincipalId == command.humanPrincipalId &&
+            record.reauthenticationProofRef == command.reauthenticationProofRef &&
+            record.reason == command.reason &&
+            record.evidence == command.evidence &&
+            record.decidedAtMonotonicNanos == command.decidedAtMonotonicNanos &&
+            record.replacementActionId == command.replacementActionId &&
+            record.replacementApprovalId == command.replacementApproval?.approvalId &&
+            evidenceVerificationConsistent(record) &&
+            recordMatchesIncident(record)
+
+    private fun recordMatchesIncident(record: RecoveryResolutionRecord): Boolean {
+        val incident = try {
+            decisionStore.loadIncident(record.incidentRef)
+        } catch (_: Exception) {
+            return false
+        } ?: return false
+        return incident.incidentRef == record.incidentRef &&
+            incident.workspaceId == record.workspaceId &&
+            incident.originalActionId == record.originalActionId &&
+            incident.dispatchOutcome == record.originalDispatchOutcome &&
+            incident.dispatchStartedRecorded == record.originalDispatchStartedRecorded &&
+            evidenceVerificationConsistent(record)
+    }
+
+    private fun evidenceVerificationConsistent(record: RecoveryResolutionRecord): Boolean =
+        when (record.resolution) {
+            RecoveryResolutionKind.CONFIRMED_NOT_EXECUTED ->
+                !record.evidenceVerificationRef.isNullOrBlank() &&
+                    record.replacementActionId == null && record.replacementApprovalId == null
+            RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED ->
+                record.evidenceVerificationRef == null &&
+                    record.replacementActionId != null && record.replacementApprovalId != null
+        }
 }

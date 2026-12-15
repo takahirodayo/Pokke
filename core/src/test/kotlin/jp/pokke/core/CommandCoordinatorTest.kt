@@ -436,4 +436,39 @@ class CommandCoordinatorTest {
             CommandCoordinator(InMemoryWriterAuthority(), notCommittedStore).reconcile(req)
         )
     }
+
+    @Test
+    fun duplicateEventIdInSubmittedBatchIsRejectedBeforeStoreIsCalled() {
+        val store = StubEventStore()
+        val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
+        val duplicateBatch = listOf(
+            PendingEvent(WorkCreated(EventId("event-dup"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
+            PendingEvent(WorkCompleted(EventId("event-dup"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1")
+        )
+        val result = coordinator.execute(request(), claim(), duplicateBatch)
+        assertIs<CoordinatedCommandResult.Rejected>(result)
+        assertEquals("DUPLICATE_EVENT_ID_IN_BATCH", result.reasonCode)
+        assertEquals(0, store.executeCalls)
+    }
+
+    @Test
+    fun reconciliationRejectsDuplicateEventIdsInReturnedPage() {
+        val req = request()
+        val duplicatePage = listOf(
+            RecordedEvent(1L, WorkCreated(EventId("event-dup"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
+            RecordedEvent(2L, WorkCompleted(EventId("event-dup"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1")
+        )
+        val matchingReceipt = receipt(
+            req, first = 1L, last = 2L,
+            batchHash = EventBatchHasher.hashRecorded(duplicatePage)
+        )
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ConfirmedCommitted(matchingReceipt),
+            readPage = EventPage(duplicatePage, 2L)
+        )
+        val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
+        val result = coordinator.reconcile(req, expectedEventCount = 2)
+        assertIs<CoordinatedReconciliationResult.RecoveryRequired>(result)
+        assertEquals("RECONCILED_EVENT_RANGE_MISMATCH", result.reasonCode)
+    }
 }

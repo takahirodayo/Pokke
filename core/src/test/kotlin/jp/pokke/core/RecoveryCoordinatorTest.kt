@@ -92,6 +92,8 @@ class RecoveryCoordinatorTest {
         var appendCalls = 0
         var reconcileCalls = 0
         var forceUnknownReconciliation = false
+        var tamperReconcileReason = false
+        var tamperReconcileWorkspace = false
 
         override fun loadIncident(incidentRef: String): RecoveryIncidentSnapshot? =
             incident.takeIf { it.incidentRef == incidentRef }
@@ -152,8 +154,11 @@ class RecoveryCoordinatorTest {
             val record = byCommand[commandId] ?: return RecoveryAppendReconciliation.ConfirmedNotApplied(
                 "test-oracle:no-record:" + commandId.value
             )
-            return if (hashes[commandId] == requestHash) RecoveryAppendReconciliation.ConfirmedApplied(record)
-            else RecoveryAppendReconciliation.CommandHashConflict
+            if (hashes[commandId] != requestHash) return RecoveryAppendReconciliation.CommandHashConflict
+            var returned = record
+            if (tamperReconcileReason) returned = returned.copy(reason = "tampered-reconcile-reason")
+            if (tamperReconcileWorkspace) returned = returned.copy(workspaceId = WorkspaceId("workspace-other"))
+            return RecoveryAppendReconciliation.ConfirmedApplied(returned)
         }
 
         fun snapshot() = incident
@@ -531,5 +536,42 @@ class RecoveryCoordinatorTest {
         assertEquals(RecoveryResolutionResult.Rejected("INJECTED_PRE_COMMIT_FAILURE"), coordinator.resolve(command()))
         assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
         assertTrue(store.records().isEmpty())
+    }
+
+    @Test fun resolveInitialConfirmedAppliedMustMatchCommandSemantically() {
+        val (coordinator, store, _) = coordinator()
+        val cmd = command()
+        assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(cmd))
+        val appends = store.appendCalls
+        store.tamperReconcileReason = true
+        val result = coordinator.resolve(cmd)
+        assertIs<RecoveryResolutionResult.RecoveryRequired>(result)
+        assertEquals("RECONCILED_RECOVERY_RECORD_MISMATCH", result.reasonCode)
+        assertEquals(appends, store.appendCalls)
+    }
+
+    @Test fun reconcileWithCommandValidatesReturnedRecord() {
+        val (coordinator, store, _) = coordinator()
+        val cmd = command()
+        assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(cmd))
+        // Positive control: untampered record reconciles.
+        assertIs<RecoveryResolutionReconciliation.ConfirmedApplied>(coordinator.reconcile(cmd))
+        store.tamperReconcileReason = true
+        val result = coordinator.reconcile(cmd)
+        assertIs<RecoveryResolutionReconciliation.RecoveryRequired>(result)
+        assertEquals("RECONCILED_RECOVERY_RECORD_MISMATCH", result.reasonCode)
+    }
+
+    @Test fun legacyReconcileByKeyValidatesIncidentBinding() {
+        val (coordinator, store, _) = coordinator()
+        val cmd = command()
+        assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(cmd))
+        assertIs<RecoveryResolutionReconciliation.ConfirmedApplied>(
+            coordinator.reconcile(cmd.commandId, cmd.requestHash)
+        )
+        store.tamperReconcileWorkspace = true
+        val result = coordinator.reconcile(cmd.commandId, cmd.requestHash)
+        assertIs<RecoveryResolutionReconciliation.RecoveryRequired>(result)
+        assertEquals("RECONCILED_RECOVERY_RECORD_MISMATCH", result.reasonCode)
     }
 }

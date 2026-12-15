@@ -33,6 +33,12 @@ class CommandCoordinator(
             return CoordinatedCommandResult.Rejected("INVALID_EVENT_BATCH_SNAPSHOT")
         }
         if (batch.isEmpty()) return CoordinatedCommandResult.Rejected("EMPTY_EVENT_BATCH")
+        // FI-EVENT-03: duplicate EventIds in the submitted batch are rejected
+        // before Writer/Store calls; provider UNIQUE constraints are not a
+        // substitute for validating untrusted caller input at this boundary.
+        if (batch.map { it.event.eventId }.toSet().size != batch.size) {
+            return CoordinatedCommandResult.Rejected("DUPLICATE_EVENT_ID_IN_BATCH")
+        }
 
         try {
             writerAuthority.assertCurrent(claim)
@@ -151,7 +157,10 @@ class CommandCoordinator(
             page.lastSequence != receipt.lastSequence ||
             page.events.withIndex().any { (index, event) ->
                 event.sequence != receipt.firstSequence + index.toLong()
-            }
+            } ||
+            // FI-EVENT-03: a returned page with duplicate EventIds is
+            // contradictory transport data even if sequences/hash agree.
+            page.events.map { it.event.eventId }.toSet().size != page.events.size
         ) return EventRangeVerification.MISMATCH
         val actualHash = try {
             EventBatchHasher.hashRecorded(page.events)
