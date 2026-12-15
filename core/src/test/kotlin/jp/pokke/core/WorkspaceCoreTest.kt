@@ -379,14 +379,14 @@ class WorkspaceCoreTest {
     @Test fun dp08_replay_rebuilds_projection_without_command_ingress() {
         val history = listOf(
             RecordedEvent(1, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value),
-            RecordedEvent(2, WorkCompleted(EventId("e2"), workId = WorkId("w1")), EventSourceKind.HUMAN, human)
+            RecordedEvent(2, WorkCompleted(EventId("e2"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value)
         )
         val rebuilt = WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, history)
         assertEquals(WorkState.COMPLETED, rebuilt.viewFor(humanPrincipal).works.single().state)
     }
 
     @Test fun replay_rejects_sequence_gap_and_wrong_source_role() {
-        val gap = listOf(RecordedEvent(2, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.HUMAN, human))
+        val gap = listOf(RecordedEvent(2, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value))
         assertFailsWith<DomainViolation> {
             WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, gap)
         }
