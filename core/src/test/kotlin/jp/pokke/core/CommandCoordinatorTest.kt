@@ -351,6 +351,53 @@ class CommandCoordinatorTest {
         val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req, expectedEventCount = 1)
         assertEquals(CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_EVENT_RANGE_MISMATCH"), result)
     }
+    @Test
+    fun reconciliationRejectsDuplicateAndSkippedSequencesEvenWhenBatchHashMatches() {
+        val req = request()
+        val recorded = listOf(
+            RecordedEvent(1L, WorkCreated(EventId("event-1"), WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
+            RecordedEvent(1L, WorkCreated(EventId("event-2"), WorkId("work-2")), EventSourceKind.HUMAN, "human-1"),
+            RecordedEvent(3L, WorkCreated(EventId("event-3"), WorkId("work-3")), EventSourceKind.HUMAN, "human-1")
+        )
+        val batchHash = EventBatchHasher.hashRecorded(recorded)
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ConfirmedCommitted(
+                receipt(req, first = 1L, last = 3L, batchHash = batchHash)
+            ),
+            readPage = EventPage(recorded, 3L)
+        )
+
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store)
+            .reconcile(req, expectedEventCount = 3)
+
+        assertEquals(
+            CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_EVENT_RANGE_MISMATCH"),
+            result
+        )
+    }
+
+    @Test
+    fun reconciliationAcceptsAContiguousMultiEventSequenceRange() {
+        val req = request()
+        val recorded = listOf(
+            RecordedEvent(1L, WorkCreated(EventId("event-1"), WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
+            RecordedEvent(2L, WorkCreated(EventId("event-2"), WorkId("work-2")), EventSourceKind.HUMAN, "human-1"),
+            RecordedEvent(3L, WorkCreated(EventId("event-3"), WorkId("work-3")), EventSourceKind.HUMAN, "human-1")
+        )
+        val batchHash = EventBatchHasher.hashRecorded(recorded)
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ConfirmedCommitted(
+                receipt(req, first = 1L, last = 3L, batchHash = batchHash)
+            ),
+            readPage = EventPage(recorded, 3L)
+        )
+
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store)
+            .reconcile(req, expectedEventCount = 3)
+
+        assertIs<CoordinatedReconciliationResult.ConfirmedCommitted>(result)
+    }
+
 
     @Test
     fun reconciliationRejectsReceiptWithDifferentCommandId() {
