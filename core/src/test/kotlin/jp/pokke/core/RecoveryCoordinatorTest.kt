@@ -10,7 +10,6 @@ import kotlin.test.assertTrue
 class RecoveryCoordinatorTest {
     private val workspace = WorkspaceId("workspace-1")
     private val originalAction = ActionId("action-original")
-    private val hash = CanonicalRequestHash("a".repeat(64))
     private val human = MemberId("owner-1")
     private val incidentRef = "incident-1"
 
@@ -310,9 +309,18 @@ class RecoveryCoordinatorTest {
             evidence = listOf(RecoveryEvidenceReference(BodyRef("other-evidence"), RecoveryEvidenceKind.EXECUTOR_ATTESTED_NOT_EXECUTED))
         )
         val changedResolution = original.copy(resolution = RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED)
+        val riskAccepted = command(
+            resolution = RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED,
+            action = ActionId("action-new"),
+            grant = approval(ActionId("action-new"))
+        )
+        val changedApproval = riskAccepted.copy(
+            replacementApproval = riskAccepted.replacementApproval!!.copy(nonceId = "different-nonce")
+        )
         assertNotEquals(RecoveryResolutionHasher.hash(original), RecoveryResolutionHasher.hash(changedReason))
         assertNotEquals(RecoveryResolutionHasher.hash(original), RecoveryResolutionHasher.hash(changedEvidence))
         assertNotEquals(RecoveryResolutionHasher.hash(original), RecoveryResolutionHasher.hash(changedResolution))
+        assertNotEquals(RecoveryResolutionHasher.hash(riskAccepted), RecoveryResolutionHasher.hash(changedApproval))
     }
 
     @Test fun mismatchedRecoveryRequestHashIsRejectedBeforeStoreOrVerifierCalls() {
@@ -371,7 +379,7 @@ class RecoveryCoordinatorTest {
         store.loseNextAcknowledgement = true
         assertIs<RecoveryResolutionResult.CommitUnknown>(coordinator.resolve(command()))
         assertIs<RecoveryResolutionReconciliation.ConfirmedApplied>(
-            coordinator.reconcile(CommandId("recovery-command-1"), hash)
+            coordinator.reconcile(CommandId("recovery-command-1"), command().requestHash)
         )
         assertEquals(1, store.records().size)
         assertEquals(RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED, store.snapshot().status)
