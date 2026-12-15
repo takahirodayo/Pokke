@@ -54,6 +54,8 @@ class WorkspaceCoreTest {
         append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("human-opinion", otherHash)))
         append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
         assertEquals(2, c.viewFor(humanPrincipal).rounds.single().visibleOpinions.size)
+        assertEquals("text/plain", c.viewFor(humanPrincipal).rounds.single().visibleOpinions.getValue(ai).mediaType)
+        assertEquals(10L, c.viewFor(humanPrincipal).rounds.single().visibleOpinions.getValue(ai).byteLength)
         assertEquals(RoundPurpose.DISCUSSION, c.viewFor(humanPrincipal).rounds.single().purpose)
         assertNull(c.viewFor(humanPrincipal).rounds.single().deliverableId)
     }
@@ -287,7 +289,7 @@ class WorkspaceCoreTest {
         append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
         append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion1")))
         append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
-        append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, BodyRef("acceptance-reason"))))
         assertFailsWith<DomainViolation> {
             append(c,6, AcceptanceRecorded(EventId("e6-same-round"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.RECHECK_REPLACEMENT, AcceptanceDecision.REJECTED, null)))
         }
@@ -555,6 +557,8 @@ class WorkspaceCoreTest {
         ))
         assertTrue(doubleTerminal is ReplayResult.Restricted)
         assertEquals(IntegrityFaultCode.INVALID_DOMAIN_TRANSITION, (doubleTerminal as ReplayResult.Restricted).diagnostic.faultCode)
+        assertEquals(2, doubleTerminal.diagnostic.eventCount)
+        assertEquals(2L, doubleTerminal.diagnostic.lastAcceptedSequence)
         assertEquals(setOf("status", "faultCode", "lastAcceptedSequence", "eventCount"), RestrictedDiagnostic::class.java.declaredFields.map { it.name }.toSet())
     }
 
@@ -655,6 +659,62 @@ class WorkspaceCoreTest {
         append(c,6, AcceptanceRecorded(EventId("e6-additional"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.REJECTED, null)))
         append(c,7, AcceptanceRecorded(EventId("e7-additional"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.ACCEPTED, null)))
         assertEquals(AcceptanceDecision.ACCEPTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
+        assertEquals(BodyRef("acceptance-reason"), c.viewFor(humanPrincipal).effectiveAcceptances.single().reasonRef)
+    }
+
+    @Test fun dp08_replay_accepts_system_source_for_system_observation() {
+        val history = listOf(
+            RecordedEvent(1, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(2, WorkStateChanged(EventId("e2"), workId = WorkId("w1"), state = WorkState.INTERRUPTED), EventSourceKind.SYSTEM, "host-system")
+        )
+        val result = WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, history)
+        assertTrue(result is ReplayResult.Healthy)
+        assertEquals(WorkState.INTERRUPTED, (result as ReplayResult.Healthy).core.viewFor(humanPrincipal).works.single().state)
+    }
+
+    @Test fun work_state_active_is_allowed_before_terminal_and_rejected_after_terminal() {
+        val c = core()
+        append(c,1, WorkCreated(EventId("e1"), workId = WorkId("w1")))
+        append(c,2, WorkStateChanged(EventId("e2"), workId = WorkId("w1"), state = WorkState.ACTIVE), systemPrincipal)
+        append(c,3, WorkStateChanged(EventId("e3"), workId = WorkId("w1"), state = WorkState.INTERRUPTED), systemPrincipal)
+        assertFailsWith<DomainViolation> {
+            append(c,4, WorkStateChanged(EventId("e4"), workId = WorkId("w1"), state = WorkState.ACTIVE), systemPrincipal)
+        }
+        assertEquals(WorkState.INTERRUPTED, c.viewFor(humanPrincipal).works.single().state)
+        append(c,4, WorkCreated(EventId("e4-valid"), workId = WorkId("w2")))
+        assertEquals(2, c.viewFor(humanPrincipal).works.size)
+    }
+
+    @Test fun jvm_value_class_getters_preserve_identifier_values() {
+        fun assertGetter(value: Any, expected: String) {
+            assertEquals(expected, value.javaClass.getMethod("getValue").invoke(value))
+        }
+        assertGetter(human, "human")
+        assertGetter(RoundId("r1"), "r1")
+        assertGetter(WorkId("w1"), "w1")
+        assertGetter(StopRequestId("s1"), "s1")
+        assertGetter(DeliverableId("d1"), "d1")
+        assertGetter(VersionId("v1"), "v1")
+        assertGetter(EventId("e1"), "e1")
+        assertGetter(BodyRef("body"), "body")
+        assertGetter(PrincipalToken("token"), "token")
+    }
+
+    @Test fun integrity_fault_cleared_remains_unavailable_and_does_not_consume_sequence() {
+        val c = core()
+        val cleared = IntegrityFaultCleared(EventId("e1"), recoveryReference = BodyRef("recovery"))
+        assertEquals(1, cleared.schemaVersion)
+        assertFailsWith<DomainViolation> { append(c,1,cleared) }
+        assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
+        append(c,1,WorkCreated(EventId("e2"), workId = WorkId("w1")))
+        val history = listOf(
+            RecordedEvent(1, WorkCreated(EventId("e3"), workId = WorkId("w2")), EventSourceKind.HUMAN, human.value),
+            RecordedEvent(2, cleared, EventSourceKind.HUMAN, human.value)
+        )
+        val replay = WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, history)
+        assertTrue(replay is ReplayResult.Restricted)
+        assertEquals(IntegrityFaultCode.INVALID_DOMAIN_TRANSITION, (replay as ReplayResult.Restricted).diagnostic.faultCode)
+        assertEquals(1, replay.diagnostic.eventCount)
     }
 
     @Test fun deliverable_version_is_immutable() {
