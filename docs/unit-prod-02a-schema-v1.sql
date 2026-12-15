@@ -253,6 +253,28 @@ BEFORE DELETE ON approval_consumptions BEGIN
     SELECT RAISE(ABORT, 'Approval consumptions are immutable');
 END;
 
+CREATE TRIGGER schema_migrations_version_must_append
+BEFORE INSERT ON schema_migrations
+WHEN NEW.version <> COALESCE((SELECT MAX(version) + 1 FROM schema_migrations), 1) BEGIN
+    SELECT RAISE(ABORT, 'Schema migration versions must append contiguously');
+END;
+
+CREATE TRIGGER schema_migrations_updates_workspace_version
+AFTER INSERT ON schema_migrations BEGIN
+    UPDATE workspace_meta
+       SET schema_version = NEW.version
+     WHERE singleton_id = 1;
+END;
+
+CREATE TRIGGER workspace_schema_version_matches_ledger
+BEFORE UPDATE OF schema_version ON workspace_meta
+WHEN NEW.schema_version <> COALESCE(
+    (SELECT MAX(version) FROM schema_migrations),
+    OLD.schema_version
+) BEGIN
+    SELECT RAISE(ABORT, 'Workspace schema version must match the migration ledger');
+END;
+
 CREATE TRIGGER schema_migrations_no_update
 BEFORE UPDATE ON schema_migrations BEGIN
     SELECT RAISE(ABORT, 'migration history is immutable');
