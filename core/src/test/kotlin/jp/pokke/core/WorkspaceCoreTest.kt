@@ -165,7 +165,7 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             append(c, 3, WorkStateChanged(EventId("e3"), workId = WorkId("w1"), state = WorkState.INTERRUPTED), systemPrincipal)
         }
-        assertEquals(IntegrityFaultCode.DOUBLE_TERMINAL, c.restrictedDiagnostic().faultCode)
+        assertEquals(IntegrityFaultCode.DOUBLE_TERMINAL, c.restrictedDiagnostic(systemPrincipal).faultCode)
     }
 
     @Test fun dp10_invalid_evidence_payload_is_rejected_at_construction() {
@@ -184,7 +184,7 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             append(c, 1, WorkCompleted(EventId("e2"), workId = WorkId("w1")))
         }
-        assertEquals(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER, c.restrictedDiagnostic().faultCode)
+        assertEquals(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER, c.restrictedDiagnostic(systemPrincipal).faultCode)
     }
 
     @Test fun dp10_undefined_round_transition_is_rejected() {
@@ -256,7 +256,7 @@ class WorkspaceCoreTest {
 
 
     @Test fun restricted_diagnostic_is_unavailable_while_healthy() {
-        assertFailsWith<DomainViolation> { core().restrictedDiagnostic() }
+        assertFailsWith<DomainViolation> { core().restrictedDiagnostic(systemPrincipal) }
     }
 
     @Test fun dp09_sequence_gap_fail_closes() {
@@ -264,9 +264,9 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
         }
-        assertEquals(IntegrityStatus.RESTRICTED, c.restrictedDiagnostic().status)
-        assertEquals(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER, c.restrictedDiagnostic().faultCode)
-        assertEquals(0, c.restrictedDiagnostic().eventCount)
+        assertEquals(IntegrityStatus.RESTRICTED, c.restrictedDiagnostic(systemPrincipal).status)
+        assertEquals(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER, c.restrictedDiagnostic(systemPrincipal).faultCode)
+        assertEquals(0, c.restrictedDiagnostic(systemPrincipal).eventCount)
         assertEquals(setOf("status", "faultCode", "lastAcceptedSequence", "eventCount"), RestrictedDiagnostic::class.java.declaredFields.map { it.name }.toSet())
         assertFailsWith<DomainViolation> { c.viewFor(humanPrincipal) }
         assertFailsWith<DomainViolation> {
@@ -279,7 +279,7 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             append(c,1, RoundOpened(EventId("e1"), schemaVersion = 2, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
         }
-        assertEquals(IntegrityFaultCode.UNKNOWN_SCHEMA, c.restrictedDiagnostic().faultCode)
+        assertEquals(IntegrityFaultCode.UNKNOWN_SCHEMA, c.restrictedDiagnostic(systemPrincipal).faultCode)
     }
 
     @Test fun acceptance_is_human_only() {
@@ -299,10 +299,35 @@ class WorkspaceCoreTest {
         assertTrue(eventTypes.flatMap { it.declaredFields.toList() }.none { it.name in forbidden })
     }
 
+    @Test fun system_principal_cannot_append_member_command_events() {
+        val c = core()
+        assertFailsWith<DomainViolation> {
+            append(c, 1, WorkCreated(EventId("sys-work"), workId = WorkId("w-system")), systemPrincipal)
+        }
+        assertFailsWith<DomainViolation> { c.viewFor(humanPrincipal).works.single() }
+    }
+
+    @Test fun member_principals_cannot_raise_system_integrity_fault() {
+        val c = core()
+        assertFailsWith<DomainViolation> {
+            append(c, 1, IntegrityFaultRaised(EventId("human-fault"), code = IntegrityFaultCode.EXPLICIT_FAULT), humanPrincipal)
+        }
+        assertFailsWith<DomainViolation> { c.restrictedDiagnostic(systemPrincipal) }
+    }
+
+    @Test fun restricted_diagnostic_requires_authenticated_system_principal() {
+        val c = core()
+        append(c, 1, IntegrityFaultRaised(EventId("e1"), code = IntegrityFaultCode.EXPLICIT_FAULT), systemPrincipal)
+        assertFailsWith<DomainViolation> { c.restrictedDiagnostic(humanPrincipal) }
+        assertFailsWith<DomainViolation> { c.restrictedDiagnostic(aiPrincipal) }
+        assertFailsWith<DomainViolation> { c.restrictedDiagnostic(PrincipalToken("unknown")) }
+        assertEquals(IntegrityStatus.RESTRICTED, c.restrictedDiagnostic(systemPrincipal).status)
+    }
+
     @Test fun integrity_fault_exposes_only_restricted_metadata() {
         val c = core()
         append(c,1, IntegrityFaultRaised(EventId("e1"), code = IntegrityFaultCode.EXPLICIT_FAULT), systemPrincipal)
-        val diagnostic = c.restrictedDiagnostic()
+        val diagnostic = c.restrictedDiagnostic(systemPrincipal)
         assertEquals(IntegrityStatus.RESTRICTED, diagnostic.status)
         assertEquals(IntegrityFaultCode.EXPLICIT_FAULT, diagnostic.faultCode)
         assertFailsWith<DomainViolation> { c.viewFor(humanPrincipal) }
@@ -323,8 +348,8 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             append(c,2, RoundOpened(EventId("e1"), roundId = RoundId("r2"), requiredReviewers = setOf(human)))
         }
-        assertEquals(IntegrityFaultCode.DUPLICATE_EVENT_ID, c.restrictedDiagnostic().faultCode)
-        assertEquals(1, c.restrictedDiagnostic().lastAcceptedSequence)
+        assertEquals(IntegrityFaultCode.DUPLICATE_EVENT_ID, c.restrictedDiagnostic(systemPrincipal).faultCode)
+        assertEquals(1, c.restrictedDiagnostic(systemPrincipal).lastAcceptedSequence)
     }
 
     @Test fun deliverable_version_is_immutable() {
