@@ -17,6 +17,7 @@ gradle --no-daemon clean test
 - Initial reviewer opinions remain private until every required reviewer submits and the round closes as COMPLETE.
 - Acceptance is human-only, requires a COMPLETE round, and binds DeliverableId + VersionId + SHA-256.
 - Domain events contain evidence references and metadata, never body text or attachments.
+- The EventStore assigns EventSequence; Core receives it separately in append(sequence, event). EventId/schemaVersion/event type belong to the domain event. DDL v2 storage envelope fields (OccurredAt, RecordedAt, SourceKind, SourceId, CorrelationId, CausationEventId, MessageId, ActionId) are mapped by the EventStore Unit and are not invented in this Unit.
 - Sequence gaps, duplicate EventIds, and unknown schema versions fail closed.
 - Restricted diagnostics expose only a typed fault code and counters.
 
