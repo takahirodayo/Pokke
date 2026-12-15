@@ -378,7 +378,7 @@ class WorkspaceCoreTest {
 
     @Test fun dp08_replay_rebuilds_projection_without_command_ingress() {
         val history = listOf(
-            RecordedEvent(1, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.HUMAN, human),
+            RecordedEvent(1, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.HUMAN, human.value),
             RecordedEvent(2, WorkCompleted(EventId("e2"), workId = WorkId("w1")), EventSourceKind.HUMAN, human)
         )
         val rebuilt = WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, history)
@@ -390,7 +390,7 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, gap)
         }
-        val wrongRole = listOf(RecordedEvent(1, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.AI, human))
+        val wrongRole = listOf(RecordedEvent(1, WorkCreated(EventId("e1"), workId = WorkId("w1")), EventSourceKind.AI, human.value))
         assertFailsWith<DomainViolation> {
             WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, wrongRole)
         }
