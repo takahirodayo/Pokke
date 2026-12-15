@@ -76,6 +76,7 @@ class RecoveryCoordinatorTest {
         private val byCommand = mutableMapOf<CommandId, RecoveryResolutionRecord>()
         private val hashes = mutableMapOf<CommandId, CanonicalRequestHash>()
         var failBeforeCommit = false
+        var throwOnAppend = false
         var loseNextAcknowledgement = false
         var appendCalls = 0
         var reconcileCalls = 0
@@ -86,6 +87,10 @@ class RecoveryCoordinatorTest {
 
         override fun appendIfOpen(record: RecoveryResolutionRecord): RecoveryAppendResult {
             appendCalls++
+            if (throwOnAppend) {
+                throwOnAppend = false
+                throw IllegalStateException("simulated ambiguous append failure")
+            }
             val existing = byCommand[record.commandId]
             if (existing != null) return if (hashes[record.commandId] == record.requestHash) {
                 RecoveryAppendResult.AlreadyApplied(existing)
@@ -414,6 +419,16 @@ class RecoveryCoordinatorTest {
         )
         assertEquals(1, store.records().size)
         assertEquals(RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED, store.snapshot().status)
+    }
+
+    @Test fun appendExceptionReturnsCommitUnknownWithTheActualIncidentReference() {
+        val (coordinator, store) = coordinator()
+        store.throwOnAppend = true
+        val result = assertIs<RecoveryResolutionResult.CommitUnknown>(coordinator.resolve(command()))
+        assertEquals(incidentRef, result.incidentRef)
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+        assertTrue(store.records().isEmpty())
+        assertEquals(1, store.appendCalls)
     }
 
     @Test fun preCommitFailureLeavesIncidentOpenAndNoDecision() {
