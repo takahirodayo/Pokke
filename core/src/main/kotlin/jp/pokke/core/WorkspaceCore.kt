@@ -182,7 +182,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         rounds.clear()
         candidate.rounds.forEach { (id, r) ->
             rounds[id] = RoundState(r.required.toSet(), r.purpose, r.deliverableId, r.versionId,
-                r.opinions.toMutableMap(), r.closure)
+                r.opinions.toMutableMap(), r.closure, r.completedSequence, r.hasAdditionalAcceptance)
         }
         deliverables.clear(); deliverables.putAll(candidate.deliverables)
         acceptanceHistory.clear(); acceptanceHistory.addAll(candidate.acceptanceHistory)
