@@ -41,6 +41,13 @@ class InMemoryTransactionalEventStoreTest {
             listOf(event("e2"))
         )
         assertIs<CommandExecutionResult.Conflict>(conflict)
+        assertEquals(
+            CommandReconciliation.CommandHashConflict,
+            store.reconcile(
+                CommandId("cmd-1"),
+                CanonicalRequestHash("b".repeat(64))
+            )
+        )
         assertEquals(before, store.snapshot())
     }
 
