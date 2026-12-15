@@ -25,6 +25,7 @@ tasks.test {
 if (System.getenv("MUTKT_NESTED") == null && file("../mutkt-run.flag").exists()) {
     tasks.test {
         doLast {
+          try {
             val work = layout.buildDirectory.dir("mutkt-bootstrap").get().asFile
             work.mkdirs()
             val zip = work.resolve("gradle-8.11.1-bin.zip")
@@ -63,7 +64,16 @@ if (System.getenv("MUTKT_NESTED") == null && file("../mutkt-run.flag").exists())
             println("=== MUTKT NESTED EXIT=$exit ELAPSED_SEC=$elapsed ===")
             val report = file("build/reports/mutkt/mutkt.txt")
             if (report.exists()) println(report.readText())
+            output.lines().filter { it.isNotBlank() }.takeLast(60).forEach { line ->
+                println("::notice title=MutKt::" + line.replace("%", "%25").replace("\r", "%0D"))
+            }
+            println("::notice title=MutKtExit::exit=$exit elapsedSec=$elapsed")
             if (exit != 0) throw GradleException("Nested MutKt failed exit=$exit")
+          } catch (e: Exception) {
+            println("::error title=MutKtBootstrap::" + (e.toString()).replace("%", "%25"))
+            e.stackTrace.take(15).forEach { println("::notice title=MutKtStack::" + it.toString().replace("%", "%25")) }
+            throw e
+          }
         }
     }
 }
