@@ -428,6 +428,15 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> { c.canReadContextFor(PrincipalToken("unknown"), BodyRef("private-context")) }
     }
 
+    @Test fun dp05_non_reviewer_cannot_observe_round_existence_before_complete_even_if_policy_allows() {
+        val c = core(allowAllTestPolicy)
+        append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+        assertTrue(c.viewFor(aiPrincipal).rounds.isEmpty())
+        append(c,2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("human-opinion")))
+        append(c,3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        assertEquals(RoundId("r1"), c.viewFor(aiPrincipal).rounds.single().roundId)
+    }
+
     @Test fun duplicate_event_id_fails_closed() {
         val c = core()
         append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
