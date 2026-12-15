@@ -478,6 +478,7 @@ class CommandCoordinatorTest {
         // Validation must use one stable provider snapshot, not re-read a
         // mutable transport collection across sequence and hash checks.
         val result = coordinator.execute(req, writerClaim, pending)
+        println("EVENT_PAGE_SNAPSHOT_TEST_RESULT=$result")
         assertEquals(CoordinatedCommandResult.Committed(receipt(req)), result)
     }
 
