@@ -211,12 +211,11 @@ def main() -> None:
         "UPDATE process_run_index SET status = 'INTERRUPTED', ended_at_utc = ? WHERE process_run_id = 'run-1'",
         ("2026-12-15T00:05:00Z",),
     )
-    assert_status = connection.execute(
+    approval_status = connection.execute(
         "SELECT status FROM approval_grants WHERE approval_id = 'approval-pending-restart'"
     ).fetchone()[0]
-    assert_status == "INVALIDATED" or (_ for _ in ()).throw(
-        AssertionError("Pending Approval must be invalidated when its ProcessRun terminates")
-    )
+    if approval_status != "INVALIDATED":
+        raise AssertionError("Pending Approval must be invalidated when its ProcessRun terminates")
     expect_integrity_error(
         "Invalidated Approval cannot be consumed or reopened",
         lambda: connection.execute(
