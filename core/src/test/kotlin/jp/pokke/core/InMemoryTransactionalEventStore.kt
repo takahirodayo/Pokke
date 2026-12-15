@@ -95,7 +95,7 @@ internal class InMemoryTransactionalEventStore(
         val receipt = receipts[commandId]
             ?: return CommandReconciliation.ConfirmedNotCommitted("test-oracle:no-receipt:" + commandId.value)
         if (hashes[commandId] != requestHash) {
-            return CommandReconciliation.RemainsUnknown("test-oracle:hash-conflict:" + commandId.value)
+            return CommandReconciliation.CommandHashConflict
         }
         return CommandReconciliation.ConfirmedCommitted(receipt)
     }
