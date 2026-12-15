@@ -243,6 +243,11 @@ class WorkspaceCoreTest {
         assertEquals(AcceptanceDecision.REJECTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
     }
 
+
+    @Test fun restricted_diagnostic_is_unavailable_while_healthy() {
+        assertFailsWith<DomainViolation> { core().restrictedDiagnostic() }
+    }
+
     @Test fun dp09_sequence_gap_fail_closes() {
         val c = core()
         assertFailsWith<DomainViolation> {
