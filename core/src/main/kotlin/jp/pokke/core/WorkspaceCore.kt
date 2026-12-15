@@ -200,6 +200,10 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
     }
 
     private fun openRound(e: RoundOpened) {
+        if (e.schemaVersion == 1 &&
+            (e.purpose != RoundPurpose.DISCUSSION || e.deliverableId != null || e.versionId != null)) {
+            throw DomainViolation("RoundOpened schema v1 is Discussion-only")
+        }
         if (e.roundId in rounds) throw DomainViolation("round already exists")
         if (e.requiredReviewers.isEmpty() || !members.keys.containsAll(e.requiredReviewers)) throw DomainViolation("invalid required reviewer set")
         when (e.purpose) {
