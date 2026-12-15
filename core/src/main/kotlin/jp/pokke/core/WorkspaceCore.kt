@@ -1,7 +1,7 @@
 package jp.pokke.core
 
 /** Deterministic in-memory domain boundary. Persistence, Android, ArtifactStore and adapters are out of scope. */
-class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVerifier: MemberPrincipalVerifier) {
+class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVerifier: PrincipalVerifier) {
     private val members = members.toMap()
     private data class RoundState(val required: Set<MemberId>, val opinions: MutableMap<MemberId, EvidenceRef> = linkedMapOf(), var closure: RoundClosure? = null)
     private val rounds = linkedMapOf<RoundId, RoundState>()
@@ -14,8 +14,10 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
     init { require(this.members.isNotEmpty()) }
 
     /** Sequence is assigned by the EventStore; it is not part of the domain event payload. */
-    fun append(sequence: Long, event: DomainEvent) {
+    fun append(sequence: Long, principal: PrincipalToken, event: DomainEvent) {
         if (integrityStatus == IntegrityStatus.RESTRICTED) throw DomainViolation("workspace is restricted")
+        val actor = principalVerifier.resolve(principal) ?: throw DomainViolation("unauthenticated principal")
+        validateActor(actor, event)
         if (event.schemaVersion != 1) restrict(IntegrityFaultCode.UNKNOWN_SCHEMA)
         if (sequence != lastSequence + 1) restrict(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER)
         if (event.eventId in eventIds) restrict(IntegrityFaultCode.DUPLICATE_EVENT_ID)
@@ -34,8 +36,9 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
 
     /** Only public member-scoped read API; the internal projection is never returned. */
     fun viewFor(principal: PrincipalToken): MemberView {
-        val memberId = principalVerifier.resolve(principal) ?: throw DomainViolation("unauthenticated principal")
-        if (memberId !in members) throw DomainViolation("unknown member")
+        val identity = principalVerifier.resolve(principal) ?: throw DomainViolation("unauthenticated principal")
+        val memberId = identity.memberId ?: throw DomainViolation("principal is not a workspace member")
+        if (members[memberId] == null || identity.kind.name != members[memberId]!!.name) throw DomainViolation("principal/member role mismatch")
         if (integrityStatus == IntegrityStatus.RESTRICTED) throw DomainViolation("normal member views are disabled while workspace is restricted")
         val roundViews = rounds.map { (id, state) ->
             val own = state.opinions[memberId]
@@ -47,6 +50,29 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
 
     /** Metadata-only diagnostic: enum code and counters only; no payload, body, attachment, or raw exception. */
     fun restrictedDiagnostic() = RestrictedDiagnostic(integrityStatus, faultCode, lastSequence, eventIds.size)
+
+    private fun validateActor(actor: PrincipalIdentity, event: DomainEvent) {
+        when (event) {
+            is OpinionSubmitted -> {
+                val memberId = actor.memberId ?: throw DomainViolation("opinion requires a member principal")
+                if (memberId != event.reviewerId) throw DomainViolation("reviewer does not match authenticated principal")
+                if (members[memberId]?.name != actor.kind.name) throw DomainViolation("reviewer role does not match authenticated principal")
+            }
+            is AcceptanceRecorded -> {
+                val memberId = actor.memberId ?: throw DomainViolation("acceptance requires a human principal")
+                if (actor.kind != PrincipalKind.HUMAN || memberId != event.record.actorId || members[memberId] != MemberKind.HUMAN) {
+                    throw DomainViolation("acceptance requires the authenticated human actor")
+                }
+            }
+            is IntegrityFaultRaised -> if (actor.kind != PrincipalKind.SYSTEM) throw DomainViolation("integrity faults require a system principal")
+            else -> {
+                if (actor.kind != PrincipalKind.SYSTEM) {
+                    val memberId = actor.memberId ?: throw DomainViolation("member principal required")
+                    if (members[memberId]?.name != actor.kind.name) throw DomainViolation("principal/member role mismatch")
+                }
+            }
+        }
+    }
 
     private fun openRound(e: RoundOpened) {
         if (e.roundId in rounds) throw DomainViolation("round already exists")
