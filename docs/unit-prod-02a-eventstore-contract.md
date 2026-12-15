@@ -20,7 +20,7 @@ The provider implementation must use a write transaction that serializes competi
 
 1. Verify the DB singleton WorkspaceId matches the requested WorkspaceId.
 2. Read the persisted WriterEpoch and ProcessRunId; reject stale claims before mutation.
-3. Look up CommandId: same RequestHash returns the existing immutable Receipt without append; different RequestHash returns Conflict with no mutation.
+3. Look up CommandId: same RequestHash returns the existing immutable Receipt without append; different RequestHash returns Conflict with no mutation. Read-only reconciliation must expose the different-hash case as explicit CommandHashConflict, not RemainsUnknown.
 4. Compare ExpectedSequence with the current committed event tail; mismatch is Rejected/StaleSequence with no mutation.
 5. Validate the complete batch before writing: non-empty, unique EventIds, known event catalog/schema, source role, payload hash/size limits.
 6. Allocate contiguous sequence values from the current tail.
