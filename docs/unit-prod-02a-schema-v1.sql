@@ -149,6 +149,12 @@ CREATE INDEX ix_action_identity_workspace ON action_identity(workspace_id, actio
 -- Append-only invariants. These triggers are syntactically SQLite-compatible,
 -- but exact Runtime/provider behavior remains gated on the separately approved
 -- Android SQLite/provider Spike.
+CREATE TRIGGER events_sequence_must_append
+BEFORE INSERT ON events
+WHEN NEW.sequence <> COALESCE((SELECT MAX(sequence) + 1 FROM events), 1) BEGIN
+    SELECT RAISE(ABORT, 'Event sequence must append contiguously');
+END;
+
 CREATE TRIGGER events_no_update
 BEFORE UPDATE ON events BEGIN
     SELECT RAISE(ABORT, 'events are append-only');
@@ -278,6 +284,15 @@ END;
 CREATE TRIGGER writer_state_no_delete
 BEFORE DELETE ON writer_state BEGIN
     SELECT RAISE(ABORT, 'WriterEpoch ledger cannot be deleted');
+END;
+
+CREATE TRIGGER command_receipt_range_must_append
+BEFORE INSERT ON command_receipts
+WHEN NEW.first_sequence <> COALESCE((SELECT MAX(last_sequence) + 1 FROM command_receipts), 1)
+   OR (SELECT COUNT(*) FROM events
+       WHERE sequence BETWEEN NEW.first_sequence AND NEW.last_sequence)
+      <> NEW.last_sequence - NEW.first_sequence + 1 BEGIN
+    SELECT RAISE(ABORT, 'Receipt range must append contiguously and cover existing Events');
 END;
 
 CREATE TRIGGER command_receipt_requires_current_writer
