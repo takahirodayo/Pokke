@@ -304,7 +304,7 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             append(c, 1, WorkCreated(EventId("sys-work"), workId = WorkId("w-system")), systemPrincipal)
         }
-        assertFailsWith<DomainViolation> { c.viewFor(humanPrincipal).works.single() }
+        assertTrue(c.viewFor(humanPrincipal).works.isEmpty())
     }
 
     @Test fun member_principals_cannot_raise_system_integrity_fault() {
