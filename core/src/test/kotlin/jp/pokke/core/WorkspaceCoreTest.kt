@@ -13,7 +13,17 @@ class WorkspaceCoreTest {
     private val otherHash = "b".repeat(64)
     private val humanPrincipal = PrincipalToken("human-session")
     private val aiPrincipal = PrincipalToken("ai-session")
-    private fun core() = WorkspaceCore(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), MemberPrincipalVerifier { token -> when (token) { humanPrincipal -> human; aiPrincipal -> ai; else -> null } })
+    private val systemPrincipal = PrincipalToken("system-session")
+    private fun core() = WorkspaceCore(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), PrincipalVerifier { token ->
+        when (token) {
+            humanPrincipal -> PrincipalIdentity(human, PrincipalKind.HUMAN)
+            aiPrincipal -> PrincipalIdentity(ai, PrincipalKind.AI)
+            systemPrincipal -> PrincipalIdentity(null, PrincipalKind.SYSTEM)
+            else -> null
+        }
+    })
+    private fun append(c: WorkspaceCore, sequence: Long, event: DomainEvent, principal: PrincipalToken = humanPrincipal) =
+        append(c,sequence, principal, event)
     private fun ref(name: String, digest: String = hash) = EvidenceRef(BodyRef(name), digest, 10, "text/plain")
 
     @Test fun dp05_private_until_all_submit() {
