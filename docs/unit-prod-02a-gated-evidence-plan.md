@@ -53,7 +53,7 @@ The selected provider adapter must expose one atomic command operation with thes
 
 This row is a migration-specific plan. Event/Receipt staging failures in P02/P03 are command-transaction atomicity evidence and do not close T-08-04. Migration execution remains NotVerified until a selected provider/runtime runs this injector matrix.
 
-### 2.3 Provider implementation gate
+### 2.4 Provider implementation gate
 
 The above tests are specifications, not currently runnable evidence. Before implementing the provider adapter, a separate authorization must identify the target Android Runtime/provider and the permitted device/test scope. Before claiming durability, execute the relevant rows on that exact provider/runtime/device configuration. A host SQLite run can be retained as a schema/SQL compatibility check only.
 
