@@ -28,6 +28,7 @@ The selected provider adapter must expose one atomic command operation with thes
 - CommandId lookup precedes append. Same CommandId + same RequestHash returns the existing immutable Receipt; same CommandId + different RequestHash returns Conflict without mutation.
 - ExpectedSequence is checked against the committed tail inside that transaction.
 - Event sequence insertion is contiguous; each immutable Receipt range begins immediately after the previous Receipt range, does not overlap, and covers an existing contiguous Event range.
+- An Action identity row must reference the creating CommandReceipt and an Event sequence inside that Receipt's committed range; Workspace binding must match the DB singleton.
 - Event batch validation completes before publication: non-empty batch, unique EventIds, allowlisted type/schema, valid source role and payload/hash constraints.
 - Event rows, Receipt, and any in-scope Approval/identity/claim ledger changes commit atomically.
 - Rejected/Conflict is state-neutral. No partial Event, Receipt, sequence, Approval consumption, or identity ledger update may survive.
