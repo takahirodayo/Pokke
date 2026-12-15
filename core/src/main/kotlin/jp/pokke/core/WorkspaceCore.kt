@@ -38,7 +38,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         val roundViews = rounds.filter { (id, _) -> accessPolicy.canReadRound(memberId, id) }.map { (id, state) ->
             val own = if (memberId in state.required) state.opinions[memberId] else null
             val visible = if (state.closure == RoundClosure.COMPLETE) state.opinions.toMap() else emptyMap()
-            RoundView(id, state.closure, own, visible)
+            RoundView(id, state.closure, own, visible, state.purpose, state.deliverableId, state.versionId)
         }
         val visibleWorks = workViews().filter { accessPolicy.canReadWork(memberId, it.workId) }
         val visibleDeliverables = deliverables.values.filter { accessPolicy.canReadDeliverable(memberId, it.deliverableId) }
