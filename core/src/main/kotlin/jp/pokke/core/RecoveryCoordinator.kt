@@ -137,10 +137,11 @@ interface RecoverySecurityVerifier {
     ): RecoveryEvidenceVerification
 
     /**
-     * Verify that the grant is authentic, unused, unexpired on the current
-     * ProcessRun's monotonic clock, and exactly bound to Workspace, replacement
-     * ActionId, canonical replacement RequestHash, target Version, PolicyVersion,
-     * issuing Human principal, nonce, and current ProcessRun. Expiry is exclusive:
+     * Verify that the replacement ActionId is newly allocated and unused, and
+     * that the grant is authentic, unused, unexpired on the current ProcessRun's
+     * monotonic clock, and exactly bound to Workspace, replacement ActionId,
+     * canonical replacement RequestHash, target Version, PolicyVersion, issuing
+     * Human principal, nonce, and current ProcessRun. Expiry is exclusive:
      * now >= expiresAt is invalid. The verifier must fail closed on unavailable
      * ledger/clock or replay. This check does not consume the grant; consumption
      * belongs atomically with the replacement Command's Event/Receipt commit.
@@ -174,8 +175,10 @@ sealed interface RecoveryAppendReconciliation {
 /**
  * Durable Recovery decision boundary.
  *
- * appendIfOpen must atomically compare-and-set the incident from OPEN, append one
- * immutable decision record, and reserve the unique CommandId/RequestHash. Same
+ * appendIfOpen must atomically compare-and-set the incident from OPEN, verify that
+ * WorkspaceId, original ActionId, DispatchOutcome and DispatchStarted-recorded
+ * facts still equal the snapshot used to build the decision, append one immutable
+ * decision record, and reserve the unique CommandId/RequestHash. Same
  * CommandId + same hash returns the original record; same CommandId + different
  * hash conflicts. No partial record or terminal status may survive a rejected
  * pre-commit operation. Ambiguous commit/acknowledgement returns CommitUnknown.
