@@ -1,0 +1,31 @@
+name: UNIT-PROD-02 Kotlin Validation
+
+on:
+  push:
+    branches:
+      - unit-prod-02-eventstore-foundation
+  pull_request:
+    branches:
+      - unit-prod-01-domain-contract
+
+permissions:
+  contents: read
+
+jobs:
+  kotlin-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Run core tests
+        run: gradle test --no-daemon --stacktrace
