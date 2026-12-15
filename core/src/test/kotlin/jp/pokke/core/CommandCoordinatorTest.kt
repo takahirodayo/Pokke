@@ -252,6 +252,18 @@ class CommandCoordinatorTest {
         assertIs<CoordinatedReconciliationResult.ConfirmedCommitted>(result)
         assertEquals(1, store.reconcileCalls)
     }
+    @Test
+    fun reconciliationSurfacesCommandIdHashConflictExplicitly() {
+        val req = request()
+        val store = StubEventStore(reconciliation = CommandReconciliation.CommandHashConflict)
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req)
+
+        assertEquals(
+            CoordinatedReconciliationResult.Conflict("COMMAND_ID_HASH_MISMATCH"),
+            result
+        )
+    }
+
 
     @Test
     fun reconciliationAcceptsHistoricalReceiptFromDifferentWriterEpoch() {
