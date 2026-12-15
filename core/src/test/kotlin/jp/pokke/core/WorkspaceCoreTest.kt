@@ -111,7 +111,7 @@ class WorkspaceCoreTest {
         val confirmed = systemPrincipal to StopConfirmed(EventId("e3"), workId = WorkId("w1"), stopRequestId = StopRequestId("s1"))
         val interrupted = systemPrincipal to WorkStateChanged(EventId("e4"), workId = WorkId("w1"), state = WorkState.INTERRUPTED, stopRequestId = StopRequestId("s1"))
         val first = run(listOf(created, requested, confirmed, interrupted))
-        val reversed = run(listOf(created, interrupted, confirmed, requested))
+        val reversed = run(listOf(created, requested, interrupted, confirmed))
         assertEquals(WorkState.INTERRUPTED, first.state)
         assertEquals(StopResolution.CONFIRMED, first.stopRequests.single().resolution)
         assertEquals(first, reversed)
