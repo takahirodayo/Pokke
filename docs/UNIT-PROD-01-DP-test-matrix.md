@@ -3,7 +3,7 @@
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
 - Product branch: `unit-prod-01-domain-contract`
-- Test source commit: `8d0e1dba5b99f06a610a8413e3028d43f790691a`.
+- Test source commit: `2b5998c255c5137380aae2ac0d1a28a10d1f691d`.
 - Test source: `core/src/test/kotlin/jp/pokke/core/WorkspaceCoreTest.kt`
 - Current source contains 55 JUnit `@Test` methods.
 - CI Run #102 succeeded for preceding snapshot HEAD `59bd749f3b5a09a05525dbd58c2f0d61df541313`: 46/46 PASS on merge ref `2808103f6b0225985fc44a9a12d5f5472fd51919`. DP-02/04 and Mutation survivor regression tests have since been added; latest branch CI is pending.
@@ -55,7 +55,7 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | `work_state_active_is_allowed_before_terminal_and_rejected_after_terminal` | ACTIVE is allowed only before terminal state | Unit-01 |
 | `integrity_fault_cleared_remains_unavailable_and_does_not_consume_sequence` | Reserved recovery event remains unavailable in Unit-01 | Unit-01 |
 | `acceptance_initial_cannot_be_recorded_twice_in_same_review_round` | At most one decision-bearing record per review Round | Unit-01 |
-| `replay_rejects_zero_sequence_as_malformed_envelope` | Sequence zero is a malformed persisted envelope, not a generic gap | Unit-01 |
+| `recorded_event_constructor_rejects_non_positive_sequence` | RecordedEvent constructor rejects non-positive sequence before Replay | Unit-01 |
 | `replay_accepts_round_opened_v2_and_rejects_other_event_v2` | Schema v2 is accepted only for RoundOpened | Unit-01 |
 | `jvm_value_class_getters_preserve_identifier_values` | Public JVM getters preserve inline identifier values for Java interop | Unit-01 |
 | `work_state_active_is_allowed_before_terminal_and_rejected_after_terminal` | ACTIVE is allowed only before terminal state | Unit-01 |
@@ -69,6 +69,6 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 ## Evidence limitations
 
 - This document maps source test names to DP requirements; source-level test count is not a claim that tests passed.
-- Test source commit `cc543f6e9f4c1232ba72d2caf9f648cb2aa1c7a6` contains 52 JUnit tests, including DP-02/04 and Mutation survivor regression tests. Run #113 logs confirm 52 PASS, 0 FAILED, 0 SKIPPED. Three additional mutation-boundary tests were added in source commit `8d0e1dba...`; latest CI is pending. Product workflow does not upload JUnit XML as an artifact; counts were verified from the Actions job log.
+- Test source commit `cc543f6e9f4c1232ba72d2caf9f648cb2aa1c7a6` contains 52 JUnit tests, including DP-02/04 and Mutation survivor regression tests. Run #113 logs confirm 52 PASS, 0 FAILED, 0 SKIPPED. Three mutation-boundary tests were added in source commit `2b5998c...`; latest CI is pending after correcting two test expectations discovered in Run #115. Product workflow does not upload JUnit XML as an artifact; counts were verified from the Actions job log.
 - Unit-02 DP-11/DP-17 and Unit-04 Fake Adapter controls are intentionally not claimed as Unit-01 coverage.
 - Unit-01 remains incomplete and PR #1 must remain Draft until the Blocker and acceptance gaps are resolved.
