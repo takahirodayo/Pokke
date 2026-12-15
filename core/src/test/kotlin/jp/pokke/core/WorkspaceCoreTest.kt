@@ -485,9 +485,9 @@ class WorkspaceCoreTest {
             ), EventSourceKind.HUMAN, human.value),
             RecordedEvent(2, legacyReview.copy(eventId = EventId("replay-legacy-review")), EventSourceKind.HUMAN, human.value)
         )
-        assertFailsWith<DomainViolation> {
-            WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, replayHistory)
-        }
+        val replayResult = WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, replayHistory)
+        assertTrue(replayResult is ReplayResult.Restricted)
+        assertEquals(IntegrityFaultCode.INVALID_DOMAIN_TRANSITION, (replayResult as ReplayResult.Restricted).diagnostic.faultCode)
     }
 
 
