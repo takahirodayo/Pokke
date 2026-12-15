@@ -47,6 +47,27 @@ class WorkspaceCoreTest {
         assertEquals(2, c.viewFor(humanPrincipal).rounds.single().visibleOpinions.size)
     }
 
+
+    @Test fun dp05_incomplete_closed_round_never_discloses_other_opinions() {
+        val c = core()
+        append(c, 1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
+        append(c, 2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = ai, evidence = ref("ai-opinion")), aiPrincipal)
+        append(c, 3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.INCOMPLETE))
+        val humanView = c.viewFor(humanPrincipal).rounds.single()
+        val aiView = c.viewFor(aiPrincipal).rounds.single()
+        assertTrue(humanView.visibleOpinions.isEmpty())
+        assertNull(humanView.ownOpinion)
+        assertTrue(aiView.visibleOpinions.isEmpty())
+        assertEquals(ref("ai-opinion"), aiView.ownOpinion)
+    }
+
+    @Test fun authenticated_actor_cannot_submit_opinion_for_another_member() {
+        val c = core()
+        append(c, 1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
+        assertFailsWith<DomainViolation> {
+            append(c, 2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("forged")), aiPrincipal)
+        }
+    }
     @Test fun dp14_incomplete_round_cannot_accept() {
         val c = core()
         append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
