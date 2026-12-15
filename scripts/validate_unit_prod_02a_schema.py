@@ -75,13 +75,64 @@ def main() -> None:
                    'run-1', '2026-12-15T00:00:02Z')""",
         (HASH_B, HASH_C),
     )
+    # Isolate the malformed-hash check with a staged sequence-2 Event, then roll it back.
+    connection.execute("SAVEPOINT bad_receipt_hash")
+    connection.execute(
+        """INSERT INTO events
+           VALUES (2, 'event-hash-probe', 'WorkCreated', 1, 'HUMAN', 'human-1',
+                   '{}', ?, '2026-12-15T00:00:03Z')""",
+        (HASH_C,),
+    )
     expect_integrity_error(
         "Receipt event batch hash must be SHA-256",
         lambda: connection.execute(
             """INSERT INTO command_receipts
-               VALUES ('command-bad-hash', ?, 'bad', 1, 1, 1, 'COMMITTED', NULL, 1,
-                       'run-1', '2026-12-15T00:00:02Z')""",
+               VALUES ('command-bad-hash', ?, 'bad', 1, 2, 2, 'COMMITTED', NULL, 1,
+                       'run-1', '2026-12-15T00:00:03Z')""",
             (HASH_B,),
+        ),
+    )
+    connection.execute("ROLLBACK TO bad_receipt_hash")
+    connection.execute("RELEASE bad_receipt_hash")
+
+    # A valid second command proves the sequence and Receipt-range guards allow normal appends.
+    connection.execute(
+        """INSERT INTO events
+           VALUES (2, 'event-2', 'WorkCreated', 1, 'HUMAN', 'human-1',
+                   '{}', ?, '2026-12-15T00:00:03Z')""",
+        (HASH_C,),
+    )
+    connection.execute(
+        """INSERT INTO command_receipts
+           VALUES ('command-2', ?, ?, 1, 2, 2, 'COMMITTED', NULL, 1,
+                   'run-1', '2026-12-15T00:00:03Z')""",
+        (HASH_B, HASH_C),
+    )
+    expect_integrity_error(
+        "Event sequence cannot skip",
+        lambda: connection.execute(
+            """INSERT INTO events
+               VALUES (4, 'event-gap', 'WorkCreated', 1, 'HUMAN', 'human-1',
+                       '{}', ?, '2026-12-15T00:00:04Z')""",
+            (HASH_C,),
+        ),
+    )
+    expect_integrity_error(
+        "Receipt ranges cannot overlap or be reused",
+        lambda: connection.execute(
+            """INSERT INTO command_receipts
+               VALUES ('command-overlap', ?, ?, 1, 2, 2, 'COMMITTED', NULL, 1,
+                       'run-1', '2026-12-15T00:00:04Z')""",
+            (HASH_B, HASH_C),
+        ),
+    )
+    expect_integrity_error(
+        "Receipt must cover existing contiguous Events",
+        lambda: connection.execute(
+            """INSERT INTO command_receipts
+               VALUES ('command-missing-event', ?, ?, 1, 3, 3, 'COMMITTED', NULL, 1,
+                       'run-1', '2026-12-15T00:00:04Z')""",
+            (HASH_B, HASH_C),
         ),
     )
     expect_integrity_error(
