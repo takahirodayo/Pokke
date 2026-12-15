@@ -333,8 +333,12 @@ class RecoveryCoordinator(
             return RecoveryResolutionResult.CommitUnknown(stableCommand.incidentRef)
         }
         return when (appended) {
-            is RecoveryAppendResult.Appended -> RecoveryResolutionResult.Appended(appended.record)
-            is RecoveryAppendResult.AlreadyApplied -> RecoveryResolutionResult.AlreadyApplied(appended.record)
+            is RecoveryAppendResult.Appended ->
+                if (appended.record != record) RecoveryResolutionResult.RecoveryRequired("APPENDED_RECOVERY_RECORD_MISMATCH")
+                else RecoveryResolutionResult.Appended(appended.record)
+            is RecoveryAppendResult.AlreadyApplied ->
+                if (appended.record != record) RecoveryResolutionResult.RecoveryRequired("RECONCILED_RECOVERY_RECORD_MISMATCH")
+                else RecoveryResolutionResult.AlreadyApplied(appended.record)
             is RecoveryAppendResult.Conflict -> RecoveryResolutionResult.Conflict(appended.reasonCode)
             is RecoveryAppendResult.Rejected -> RecoveryResolutionResult.Rejected(appended.reasonCode)
             is RecoveryAppendResult.CommitUnknown -> RecoveryResolutionResult.CommitUnknown(appended.incidentRef)
