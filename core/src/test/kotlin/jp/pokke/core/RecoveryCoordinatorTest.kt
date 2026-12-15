@@ -134,6 +134,34 @@ class RecoveryCoordinatorTest {
         return Triple(RecoveryCoordinator(store, security), store, security)
     }
 
+    @Test fun dispatchUnknownEligibilityUsesTheImmutableEvidenceSnapshot() {
+        val (coordinator, store, security) = coordinator()
+        val weak = RecoveryEvidenceReference(BodyRef("weak"), RecoveryEvidenceKind.TIMEOUT)
+        val eligible = RecoveryEvidenceReference(
+            BodyRef("executor-attestation"),
+            RecoveryEvidenceKind.EXECUTOR_ATTESTED_NOT_EXECUTED
+        )
+        var reads = 0
+        val changingEvidence = object : AbstractList<RecoveryEvidenceReference>() {
+            override val size: Int get() = 1
+            override fun get(index: Int): RecoveryEvidenceReference {
+                require(index == 0)
+                reads++
+                return if (reads == 1) weak else eligible
+            }
+        }
+
+        val result = coordinator.resolve(command(evidence = changingEvidence))
+
+        assertEquals(
+            RecoveryResolutionResult.Rejected("INSUFFICIENT_NOT_EXECUTED_EVIDENCE"),
+            result
+        )
+        assertEquals(0, security.evidenceChecks)
+        assertEquals(0, store.appendCalls)
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
+    }
+
     @Test fun executorAttestationCanResolveDispatchUnknown() {
         val (coordinator, store) = coordinator()
         val result = assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command()))
