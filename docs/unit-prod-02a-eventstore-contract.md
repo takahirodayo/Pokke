@@ -143,3 +143,11 @@ replacement Approval validation to `RecoverySecurityVerifier`. This contract
 does not implement credential APIs or a persistent Provider. Provider
 durability and Human credential integration remain unverified pending their
 separately authorized implementation/Spike.
+
+
+Recovery retry semantics: `resolve` first performs read-only reconciliation by
+CommandId + RequestHash. A previously applied identical decision returns the
+existing record even though the incident is now terminal; a hash mismatch is
+Conflict; unresolved evidence remains CommitUnknown and is never re-applied.
+For ConfirmedNotExecuted, the verifier's verification reference is retained in
+the immutable decision record as provenance.

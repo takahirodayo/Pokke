@@ -54,6 +54,7 @@ data class RecoveryResolutionRecord(
     val decidedAtMonotonicNanos: Long,
     /** Original dispatch fact, retained unchanged by either resolution. */
     val originalDispatchOutcome: DispatchOutcome,
+    val evidenceVerificationRef: String? = null,
     val replacementActionId: ActionId? = null,
     val replacementApprovalId: ApprovalId? = null
 )
@@ -96,6 +97,7 @@ sealed interface RecoveryAppendResult {
 sealed interface RecoveryAppendReconciliation {
     data class ConfirmedApplied(val record: RecoveryResolutionRecord) : RecoveryAppendReconciliation
     data class ConfirmedNotApplied(val evidenceRef: String) : RecoveryAppendReconciliation
+    data object CommandHashConflict : RecoveryAppendReconciliation
     data class RemainsUnknown(val incidentRef: String) : RecoveryAppendReconciliation
 }
 
@@ -118,6 +120,7 @@ sealed interface RecoveryResolutionResult {
 sealed interface RecoveryResolutionReconciliation {
     data class ConfirmedApplied(val record: RecoveryResolutionRecord) : RecoveryResolutionReconciliation
     data class ConfirmedNotApplied(val evidenceRef: String) : RecoveryResolutionReconciliation
+    data class Conflict(val reasonCode: String) : RecoveryResolutionReconciliation
     data class Unknown(val incidentRef: String) : RecoveryResolutionReconciliation
 }
 
@@ -126,6 +129,23 @@ class RecoveryCoordinator(
     private val securityVerifier: RecoverySecurityVerifier
 ) {
     fun resolve(command: RecoveryResolutionCommand): RecoveryResolutionResult {
+        // Reconcile first so a retry after a terminal transition returns the
+        // original result instead of being rejected as a second resolution.
+        val prior = try {
+            decisionStore.reconcile(command.commandId, command.requestHash)
+        } catch (_: Exception) {
+            return RecoveryResolutionResult.RecoveryRequired("RECOVERY_COMMAND_LOOKUP_UNKNOWN")
+        }
+        when (prior) {
+            is RecoveryAppendReconciliation.ConfirmedApplied ->
+                return RecoveryResolutionResult.AlreadyApplied(prior.record)
+            is RecoveryAppendReconciliation.CommandHashConflict ->
+                return RecoveryResolutionResult.Conflict("COMMAND_ID_HASH_MISMATCH")
+            is RecoveryAppendReconciliation.RemainsUnknown ->
+                return RecoveryResolutionResult.CommitUnknown(prior.incidentRef)
+            is RecoveryAppendReconciliation.ConfirmedNotApplied -> Unit
+        }
+
         val incident = try {
             decisionStore.loadIncident(command.incidentRef)
         } catch (_: Exception) {
@@ -145,6 +165,7 @@ class RecoveryCoordinator(
 
         val replacementActionId: ActionId?
         val replacementApprovalId: ApprovalId?
+        var evidenceVerificationRef: String? = null
         when (command.resolution) {
             RecoveryResolutionKind.CONFIRMED_NOT_EXECUTED -> {
                 if (command.replacementActionId != null || command.replacementApproval != null) {
@@ -173,6 +194,7 @@ class RecoveryCoordinator(
                             ?: "INVALID_NOT_EXECUTED_EVIDENCE"
                     )
                 }
+                evidenceVerificationRef = verification.verificationRef
                 replacementActionId = null
                 replacementApprovalId = null
             }
@@ -202,7 +224,7 @@ class RecoveryCoordinator(
             command.commandId, command.requestHash, incident.incidentRef, incident.workspaceId,
             incident.originalActionId, command.resolution, command.humanPrincipalId, command.reason,
             command.evidence.toList(), command.decidedAtMonotonicNanos, incident.dispatchOutcome,
-            replacementActionId, replacementApprovalId
+            evidenceVerificationRef, replacementActionId, replacementApprovalId
         )
         val appended = try {
             decisionStore.appendIfOpen(record)
@@ -230,6 +252,8 @@ class RecoveryCoordinator(
                 RecoveryResolutionReconciliation.ConfirmedApplied(result.record)
             is RecoveryAppendReconciliation.ConfirmedNotApplied ->
                 RecoveryResolutionReconciliation.ConfirmedNotApplied(result.evidenceRef)
+            is RecoveryAppendReconciliation.CommandHashConflict ->
+                RecoveryResolutionReconciliation.Conflict("COMMAND_ID_HASH_MISMATCH")
             is RecoveryAppendReconciliation.RemainsUnknown ->
                 RecoveryResolutionReconciliation.Unknown(result.incidentRef)
         }

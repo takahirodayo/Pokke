@@ -116,7 +116,7 @@ class RecoveryCoordinatorTest {
                 "test-oracle:no-record:" + commandId.value
             )
             return if (hashes[commandId] == requestHash) RecoveryAppendReconciliation.ConfirmedApplied(record)
-            else RecoveryAppendReconciliation.RemainsUnknown("test-oracle:hash-conflict:" + commandId.value)
+            else RecoveryAppendReconciliation.CommandHashConflict
         }
 
         fun snapshot() = incident
@@ -136,6 +136,7 @@ class RecoveryCoordinatorTest {
         val result = assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command()))
         assertEquals(RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED, store.snapshot().status)
         assertEquals(DispatchOutcome.DISPATCH_UNKNOWN, result.record.originalDispatchOutcome)
+        assertEquals("verified:executor-query", result.record.evidenceVerificationRef)
     }
 
     @Test fun preDispatchProofWorksOnlyBeforeDispatchStarted() {
@@ -235,6 +236,7 @@ class RecoveryCoordinatorTest {
         assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command()))
         assertIs<RecoveryResolutionResult.AlreadyApplied>(coordinator.resolve(command()))
         assertEquals(1, store.records().size)
+        assertEquals(1, store.appendCalls)
     }
 
     @Test fun sameCommandDifferentHashConflicts() {
@@ -243,6 +245,15 @@ class RecoveryCoordinatorTest {
         val changed = command().copy(requestHash = CanonicalRequestHash("c".repeat(64)))
         assertEquals(RecoveryResolutionResult.Conflict("COMMAND_ID_HASH_MISMATCH"), coordinator.resolve(changed))
         assertEquals(1, store.records().size)
+    }
+
+    @Test fun confirmedResultCannotBeRewrittenAsNotExecuted() {
+        val (coordinator, store) = coordinator(incident(DispatchOutcome.CONFIRMED_RESULT, true))
+        assertEquals(
+            RecoveryResolutionResult.Rejected("INSUFFICIENT_NOT_EXECUTED_EVIDENCE"),
+            coordinator.resolve(command())
+        )
+        assertEquals(RecoveryIncidentStatus.OPEN, store.snapshot().status)
     }
 
     @Test fun acknowledgementLossIsReconciledWithoutReapplying() {
