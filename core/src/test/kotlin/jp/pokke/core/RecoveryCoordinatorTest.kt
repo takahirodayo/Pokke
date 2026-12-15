@@ -210,6 +210,7 @@ class RecoveryCoordinatorTest {
     @Test fun executorAttestationCanResolveDispatchUnknown() {
         val (coordinator, store) = coordinator()
         val result = assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command()))
+        assertEquals(BodyRef("reauth-proof"), result.record.reauthenticationProofRef)
         assertEquals(RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED, store.snapshot().status)
         assertEquals(DispatchOutcome.DISPATCH_UNKNOWN, result.record.originalDispatchOutcome)
         assertEquals("verified:executor-query", result.record.evidenceVerificationRef)
