@@ -73,9 +73,13 @@ data class CommandRequest(
     val requestHash: CanonicalRequestHash,
     val expectedLastSequence: Long,
     val writerEpoch: WriterEpoch,
-    val processRunId: ProcessRunId
+    val processRunId: ProcessRunId,
+    val canonicalizationVersion: Int = CanonicalRequestHasher.CANONICALIZATION_VERSION
 ) {
-    init { require(expectedLastSequence >= 0) }
+    init {
+        require(expectedLastSequence >= 0)
+        require(canonicalizationVersion >= 1)
+    }
 }
 
 data class PendingEvent(
@@ -93,12 +97,14 @@ data class CommandReceipt(
     val lastSequence: Long,
     val writerEpoch: WriterEpoch,
     val processRunId: ProcessRunId,
-    val resultCode: String
+    val resultCode: String,
+    val canonicalizationVersion: Int = CanonicalRequestHasher.CANONICALIZATION_VERSION
 ) {
     init {
         require(firstSequence > 0)
         require(lastSequence >= firstSequence)
         require(resultCode.isNotBlank())
+        require(canonicalizationVersion >= 1)
     }
 }
 
