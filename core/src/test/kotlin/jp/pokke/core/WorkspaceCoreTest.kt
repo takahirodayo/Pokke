@@ -166,6 +166,26 @@ class WorkspaceCoreTest {
         }
     }
 
+
+    @Test fun dp09_reverse_sequence_fails_closed() {
+        val c = core()
+        append(c, 1, WorkCreated(EventId("e1"), workId = WorkId("w1")))
+        assertFailsWith<DomainViolation> {
+            append(c, 1, WorkCompleted(EventId("e2"), workId = WorkId("w1")))
+        }
+        assertEquals(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER, c.restrictedDiagnostic().faultCode)
+    }
+
+    @Test fun dp10_undefined_round_transition_is_rejected() {
+        val c = core()
+        append(c, 1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+        append(c, 2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion")))
+        append(c, 3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        assertFailsWith<DomainViolation> {
+            append(c, 4, OpinionSubmitted(EventId("e4"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("late-opinion")))
+        }
+    }
+
     @Test fun dp13_withdrawal_is_an_append_only_replacement() {
         val c = core()
         append(c, 1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
@@ -254,7 +274,7 @@ class WorkspaceCoreTest {
 
     @Test fun inv6_trace_event_contract_has_no_body_fields() {
         val forbidden = setOf("body", "content", "text", "rawPayload", "attachment")
-        val eventTypes = listOf(RoundOpened::class.java, OpinionSubmitted::class.java, RoundClosed::class.java, DeliverableVersionSubmitted::class.java, AcceptanceRecorded::class.java, IntegrityFaultRaised::class.java)
+        val eventTypes = listOf(WorkCreated::class.java, WorkCompleted::class.java, StopRequested::class.java, StopConfirmed::class.java, WorkStateChanged::class.java, RoundOpened::class.java, OpinionSubmitted::class.java, RoundClosed::class.java, DeliverableVersionSubmitted::class.java, AcceptanceRecorded::class.java, IntegrityFaultRaised::class.java, IntegrityFaultCleared::class.java)
         assertTrue(eventTypes.flatMap { it.declaredFields.toList() }.none { it.name in forbidden })
     }
 
