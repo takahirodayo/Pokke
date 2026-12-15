@@ -164,4 +164,21 @@ class StoreContractsTest {
         val hash = CanonicalRequestHasher.hash("Update", null, linkedMapOf("z" to "last", "a" to "first"))
         assertEquals("366274d4417dc8d564853f8c17438a2c0146ad4b84324252ca32bf451a68e1c5", hash.value)
     }
+    @Test
+    fun canonicalCommandSnapshotsMutableInputMap() {
+        val args = mutableMapOf<String, String?>("status" to "done")
+        val command = CanonicalCommand.create("CompleteWork", "work-1", args)
+        val before = command.requestHash
+        args["status"] = "blocked"
+        assertEquals(before, command.requestHash)
+    }
+
+    @Test
+    fun canonicalCommandBuildsStableCommandRequest() {
+        val command = CanonicalCommand.create("CompleteWork", "work-1", mapOf("status" to "done"))
+        val request = command.toRequest(workspace, CommandId("cmd-1"), 4L, WriterEpoch(3L), processRun)
+        assertEquals(command.requestHash, request.requestHash)
+        assertEquals(4L, request.expectedLastSequence)
+        assertEquals(3L, request.writerEpoch.value)
+    }
 }
