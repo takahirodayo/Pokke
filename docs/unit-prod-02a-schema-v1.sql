@@ -185,6 +185,17 @@ BEFORE DELETE ON workspace_meta BEGIN
     SELECT RAISE(ABORT, 'Workspace identity is immutable');
 END;
 
+CREATE TRIGGER action_identity_creation_binding
+BEFORE INSERT ON action_identity
+WHEN NOT EXISTS (
+    SELECT 1 FROM command_receipts
+    WHERE command_id = NEW.created_by_command_id
+      AND NEW.created_sequence BETWEEN first_sequence AND last_sequence
+      AND request_hash = NEW.request_hash
+) BEGIN
+    SELECT RAISE(ABORT, 'Action identity must bind to its creating command Receipt and Event range');
+END;
+
 CREATE TRIGGER action_identity_no_update
 BEFORE UPDATE ON action_identity BEGIN
     SELECT RAISE(ABORT, 'Action identity is immutable');
