@@ -448,11 +448,18 @@ class RecoveryCoordinator(
         } catch (_: Exception) {
             return false
         } ?: return false
+        val expectedTerminalStatus = when (record.resolution) {
+            RecoveryResolutionKind.CONFIRMED_NOT_EXECUTED ->
+                RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED
+            RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED ->
+                RecoveryIncidentStatus.ABANDONED_WITH_RISK_ACCEPTED
+        }
         return incident.incidentRef == record.incidentRef &&
             incident.workspaceId == record.workspaceId &&
             incident.originalActionId == record.originalActionId &&
             incident.dispatchOutcome == record.originalDispatchOutcome &&
             incident.dispatchStartedRecorded == record.originalDispatchStartedRecorded &&
+            incident.status == expectedTerminalStatus &&
             evidenceVerificationConsistent(record)
     }
 
