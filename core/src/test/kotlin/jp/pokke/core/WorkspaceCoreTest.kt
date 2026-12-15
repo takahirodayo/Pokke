@@ -260,6 +260,9 @@ class WorkspaceCoreTest {
         append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion1")))
         append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
         append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        assertFailsWith<DomainViolation> {
+            append(c,6, AcceptanceRecorded(EventId("e6-same-round"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.RECHECK_REPLACEMENT, AcceptanceDecision.REJECTED, null)))
+        }
         append(c,6, RoundOpened(EventId("e6"), roundId = RoundId("r2"), requiredReviewers = setOf(human), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
         append(c,7, OpinionSubmitted(EventId("e7"), roundId = RoundId("r2"), reviewerId = human, evidence = ref("opinion2")))
         append(c,8, RoundClosed(EventId("e8"), roundId = RoundId("r2"), closure = RoundClosure.COMPLETE))
