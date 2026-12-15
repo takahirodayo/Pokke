@@ -344,9 +344,6 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
             AcceptanceKind.INITIAL -> {
                 if (decisions.isNotEmpty()) throw DomainViolation("initial decision already exists")
                 if (e.record.decision == AcceptanceDecision.WITHDRAWN) throw DomainViolation("initial decision cannot be a withdrawal")
-                if (acceptanceHistory.any { it.first == e.roundId && it.second.kind != AcceptanceKind.ADDITIONAL }) {
-                    throw DomainViolation("review round already has a decision-bearing record")
-                }
             }
             AcceptanceKind.RECHECK_REPLACEMENT -> {
                 if (decisions.isEmpty()) throw DomainViolation("replacement requires a prior decision")
