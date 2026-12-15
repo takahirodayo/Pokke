@@ -27,5 +27,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+      - name: Validate SQLite schema and constraints
+        run: python scripts/validate_unit_prod_02a_schema.py
       - name: Run core tests
         run: gradle test --no-daemon --stacktrace
