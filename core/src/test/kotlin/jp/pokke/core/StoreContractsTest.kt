@@ -140,4 +140,22 @@ class StoreContractsTest {
         }
     }
 
+    @Test
+    fun canonicalJsonUsesStableFieldAndKeyOrder() {
+        val json = CanonicalRequestHasher.canonicalJson("Update", null, linkedMapOf("z" to "last", "a" to "first"))
+        assertEquals("{\"arguments\":{\"a\":\"first\",\"z\":\"last\"},\"canonicalizationVersion\":1,\"commandType\":\"Update\",\"targetId\":null}", json)
+    }
+
+    @Test
+    fun canonicalJsonEscapesControlCharactersAndQuotes() {
+        val json = CanonicalRequestHasher.canonicalJson("Update", null, mapOf("text" to "a\\n\"b"))
+        assertTrue(json.contains("\\"a\\\\n\\\\\"b\\""))
+    }
+
+    @Test
+    fun canonicalJsonRejectsUnpairedSurrogates() {
+        assertFailsWith<IllegalArgumentException> {
+            CanonicalRequestHasher.canonicalJson("Update", null, mapOf("text" to "\\uD800"))
+        }
+    }
 }
