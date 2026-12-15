@@ -226,6 +226,30 @@ class WorkspaceCoreTest {
         assertEquals(AcceptanceDecision.WITHDRAWN, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
     }
 
+    @Test fun dp02_distinct_deliverable_versions_coexist_immutably() {
+        val c = core()
+        append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body-v1")))
+        append(c,2, DeliverableVersionSubmitted(EventId("e2"), deliverableId = DeliverableId("d1"), versionId = VersionId("v2"), evidence = ref("body-v2", otherHash)))
+        assertEquals(setOf(VersionId("v1"), VersionId("v2")), c.viewFor(humanPrincipal).deliverables.map { it.versionId }.toSet())
+        assertFailsWith<DomainViolation> {
+            append(c,3, DeliverableVersionSubmitted(EventId("e3"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("replacement")))
+        }
+        assertEquals(setOf(VersionId("v1"), VersionId("v2")), c.viewFor(humanPrincipal).deliverables.map { it.versionId }.toSet())
+    }
+
+    @Test fun dp04_complete_round_requires_every_required_reviewer() {
+        val c = core()
+        append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
+        append(c,2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("human-opinion")), humanPrincipal)
+        assertFailsWith<DomainViolation> {
+            append(c,3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE), humanPrincipal)
+        }
+        assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
+        append(c,3, OpinionSubmitted(EventId("e3-ai"), roundId = RoundId("r1"), reviewerId = ai, evidence = ref("ai-opinion")), aiPrincipal)
+        append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE), humanPrincipal)
+        assertEquals(2, c.viewFor(humanPrincipal).rounds.single().visibleOpinions.size)
+    }
+
     @Test fun dp14_incomplete_round_cannot_accept() {
         val c = core()
         append(c,1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
