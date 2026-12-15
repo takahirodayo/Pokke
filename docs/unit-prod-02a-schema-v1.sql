@@ -24,7 +24,9 @@ CREATE TABLE process_run_index (
     ended_at_utc TEXT,
     status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'CLOSED', 'INTERRUPTED')),
     FOREIGN KEY (workspace_id) REFERENCES workspace_meta(workspace_id),
-    CHECK (ended_at_utc IS NULL OR ended_at_utc >= started_at_utc)
+    CHECK (ended_at_utc IS NULL OR ended_at_utc >= started_at_utc),
+    CHECK ((status = 'ACTIVE' AND ended_at_utc IS NULL) OR
+           (status IN ('CLOSED', 'INTERRUPTED') AND ended_at_utc IS NOT NULL))
 );
 
 -- One current writer per Workspace DB. Epoch only increases; a process restart
