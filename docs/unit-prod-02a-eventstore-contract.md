@@ -140,6 +140,8 @@ rewrite the original operation outcome.
   is `CommitUnknown`; reconciliation is read-only and does not reapply the
   resolution.
 
+`RecoveryResolutionHasher` derives RequestHash from the incident reference, resolution, reason, Human principal, reauthentication proof reference, monotonic decision timestamp, ordered evidence references/kinds, replacement ActionId, and every replacement Approval binding. CommandId is excluded as the idempotency key. The coordinator recomputes the hash from the immutable evidence snapshot and rejects a mismatch before reconciliation, authentication, verification, or append.
+
 The JVM Core delegates owner authentication, evidence authenticity and
 replacement Approval validation to `RecoverySecurityVerifier`. This contract
 does not implement credential APIs or a persistent Provider. Provider
