@@ -313,6 +313,10 @@ WHEN NOT EXISTS (
     WHERE singleton_id = 1
       AND writer_epoch = NEW.writer_epoch
       AND process_run_id = NEW.process_run_id
+) OR NOT EXISTS (
+    SELECT 1 FROM process_run_index
+    WHERE process_run_id = NEW.process_run_id
+      AND status = 'ACTIVE'
 ) BEGIN
     SELECT RAISE(ABORT, 'stale WriterEpoch or ProcessRun');
 END;
@@ -344,6 +348,8 @@ WHEN NOT EXISTS (
       AND target_version_id = NEW.target_version_id
       AND process_run_id = NEW.process_run_id
       AND status = 'CONSUMED'
+      AND NEW.consumed_monotonic_nanos >= issued_monotonic_nanos
+      AND NEW.consumed_monotonic_nanos < expires_monotonic_nanos
       AND EXISTS (
           SELECT 1 FROM command_receipts
           WHERE command_id = NEW.command_id
@@ -361,7 +367,9 @@ WHEN NOT EXISTS (
     WHERE action_id = NEW.action_id AND workspace_id = NEW.workspace_id
 ) OR NOT EXISTS (
     SELECT 1 FROM process_run_index
-    WHERE process_run_id = NEW.process_run_id AND workspace_id = NEW.workspace_id
+    WHERE process_run_id = NEW.process_run_id
+      AND workspace_id = NEW.workspace_id
+      AND status = 'ACTIVE'
 ) BEGIN
     SELECT RAISE(ABORT, 'Approval must bind to the same Workspace, Action and ProcessRun');
 END;
