@@ -18,8 +18,8 @@ class WorkspaceCoreTest {
 
     @Test fun dp05_private_until_all_submit() {
         val c = core()
-        c.append(RoundOpened(EventId("e1"), 1, roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
-        c.append(OpinionSubmitted(EventId("e2"), 2, roundId = RoundId("r1"), reviewerId = ai, evidence = ref("ai-opinion")))
+        c.append(1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
+        c.append(2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = ai, evidence = ref("ai-opinion")))
         val hv = c.viewFor(humanPrincipal).rounds.single()
         val av = c.viewFor(aiPrincipal).rounds.single()
         assertNull(hv.ownOpinion)
@@ -30,81 +30,81 @@ class WorkspaceCoreTest {
 
     @Test fun dp05_visible_after_complete_closure() {
         val c = core()
-        c.append(RoundOpened(EventId("e1"), 1, roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
-        c.append(OpinionSubmitted(EventId("e2"), 2, roundId = RoundId("r1"), reviewerId = ai, evidence = ref("ai-opinion")))
-        c.append(OpinionSubmitted(EventId("e3"), 3, roundId = RoundId("r1"), reviewerId = human, evidence = ref("human-opinion", otherHash)))
-        c.append(RoundClosed(EventId("e4"), 4, roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        c.append(1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
+        c.append(2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = ai, evidence = ref("ai-opinion")))
+        c.append(3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("human-opinion", otherHash)))
+        c.append(4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
         assertEquals(2, c.viewFor(humanPrincipal).rounds.single().visibleOpinions.size)
     }
 
     @Test fun dp14_incomplete_round_cannot_accept() {
         val c = core()
-        c.append(RoundOpened(EventId("e1"), 1, roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
-        c.append(OpinionSubmitted(EventId("e2"), 2, roundId = RoundId("r1"), reviewerId = human, evidence = ref("human-opinion")))
-        c.append(RoundClosed(EventId("e3"), 3, roundId = RoundId("r1"), closure = RoundClosure.INCOMPLETE))
-        c.append(DeliverableVersionSubmitted(EventId("e4"), 4, deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
+        c.append(1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
+        c.append(2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("human-opinion")))
+        c.append(3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.INCOMPLETE))
+        c.append(4, DeliverableVersionSubmitted(EventId("e4"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
         assertFailsWith<DomainViolation> {
-            c.append(AcceptanceRecorded(EventId("e5"), 5, roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+            c.append(5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
         }
     }
 
     @Test fun dp15_acceptance_bound_to_content_hash() {
         val c = core()
-        c.append(RoundOpened(EventId("e1"), 1, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
-        c.append(OpinionSubmitted(EventId("e2"), 2, roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion")))
-        c.append(RoundClosed(EventId("e3"), 3, roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
-        c.append(DeliverableVersionSubmitted(EventId("e4"), 4, deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
+        c.append(1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+        c.append(2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion")))
+        c.append(3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        c.append(4, DeliverableVersionSubmitted(EventId("e4"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
         assertFailsWith<DomainViolation> {
-            c.append(AcceptanceRecorded(EventId("e5"), 5, roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), otherHash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+            c.append(5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), otherHash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
         }
     }
 
     @Test fun dp13_recheck_replaces_effective_decision_and_additional_does_not() {
         val c = core()
-        c.append(RoundOpened(EventId("e1"), 1, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
-        c.append(OpinionSubmitted(EventId("e2"), 2, roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion1")))
-        c.append(RoundClosed(EventId("e3"), 3, roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
-        c.append(DeliverableVersionSubmitted(EventId("e4"), 4, deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
-        c.append(AcceptanceRecorded(EventId("e5"), 5, roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
-        c.append(RoundOpened(EventId("e6"), 6, roundId = RoundId("r2"), requiredReviewers = setOf(human)))
-        c.append(OpinionSubmitted(EventId("e7"), 7, roundId = RoundId("r2"), reviewerId = human, evidence = ref("opinion2")))
-        c.append(RoundClosed(EventId("e8"), 8, roundId = RoundId("r2"), closure = RoundClosure.COMPLETE))
-        c.append(AcceptanceRecorded(EventId("e9"), 9, roundId = RoundId("r2"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.RECHECK_REPLACEMENT, AcceptanceDecision.REJECTED, null)))
+        c.append(1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+        c.append(2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion1")))
+        c.append(3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        c.append(4, DeliverableVersionSubmitted(EventId("e4"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
+        c.append(5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        c.append(6, RoundOpened(EventId("e6"), roundId = RoundId("r2"), requiredReviewers = setOf(human)))
+        c.append(7, OpinionSubmitted(EventId("e7"), roundId = RoundId("r2"), reviewerId = human, evidence = ref("opinion2")))
+        c.append(8, RoundClosed(EventId("e8"), roundId = RoundId("r2"), closure = RoundClosure.COMPLETE))
+        c.append(9, AcceptanceRecorded(EventId("e9"), roundId = RoundId("r2"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.RECHECK_REPLACEMENT, AcceptanceDecision.REJECTED, null)))
         assertEquals(AcceptanceDecision.REJECTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
-        c.append(AcceptanceRecorded(EventId("e10"), 10, roundId = RoundId("r2"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.ACCEPTED, null)))
+        c.append(10, AcceptanceRecorded(EventId("e10"), roundId = RoundId("r2"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.ADDITIONAL, AcceptanceDecision.ACCEPTED, null)))
         assertEquals(AcceptanceDecision.REJECTED, c.viewFor(humanPrincipal).effectiveAcceptances.single().decision)
     }
 
     @Test fun dp09_sequence_gap_fail_closes() {
         val c = core()
         assertFailsWith<DomainViolation> {
-            c.append(RoundOpened(EventId("e2"), 2, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+            c.append(2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
         }
         assertEquals(IntegrityStatus.RESTRICTED, c.restrictedDiagnostic().status)
         assertEquals(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER, c.restrictedDiagnostic().faultCode)
         assertEquals(0, c.restrictedDiagnostic().eventCount)
         assertTrue(c.viewFor(humanPrincipal).rounds.isEmpty())
         assertFailsWith<DomainViolation> {
-            c.append(RoundOpened(EventId("e1"), 1, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+            c.append(1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
         }
     }
 
     @Test fun unknown_schema_fails_closed() {
         val c = core()
         assertFailsWith<DomainViolation> {
-            c.append(RoundOpened(EventId("e1"), 1, schemaVersion = 2, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+            c.append(1, RoundOpened(EventId("e1"), schemaVersion = 2, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
         }
         assertEquals(IntegrityFaultCode.UNKNOWN_SCHEMA, c.restrictedDiagnostic().faultCode)
     }
 
     @Test fun acceptance_is_human_only() {
         val c = core()
-        c.append(RoundOpened(EventId("e1"), 1, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
-        c.append(OpinionSubmitted(EventId("e2"), 2, roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion")))
-        c.append(RoundClosed(EventId("e3"), 3, roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
-        c.append(DeliverableVersionSubmitted(EventId("e4"), 4, deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
+        c.append(1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+        c.append(2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion")))
+        c.append(3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        c.append(4, DeliverableVersionSubmitted(EventId("e4"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
         assertFailsWith<DomainViolation> {
-            c.append(AcceptanceRecorded(EventId("e5"), 5, roundId = RoundId("r1"), record = AcceptanceRecord(ai, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+            c.append(5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(ai, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
         }
     }
 
@@ -116,13 +116,13 @@ class WorkspaceCoreTest {
 
     @Test fun integrity_fault_exposes_only_restricted_metadata() {
         val c = core()
-        c.append(IntegrityFaultRaised(EventId("e1"), 1, code = IntegrityFaultCode.EXPLICIT_FAULT))
+        c.append(1, IntegrityFaultRaised(EventId("e1"), code = IntegrityFaultCode.EXPLICIT_FAULT))
         val diagnostic = c.restrictedDiagnostic()
         assertEquals(IntegrityStatus.RESTRICTED, diagnostic.status)
         assertEquals(IntegrityFaultCode.EXPLICIT_FAULT, diagnostic.faultCode)
         assertTrue(c.viewFor(humanPrincipal).rounds.isEmpty())
         assertFailsWith<DomainViolation> {
-            c.append(RoundOpened(EventId("e2"), 2, roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+            c.append(2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
         }
     }
 
@@ -133,9 +133,9 @@ class WorkspaceCoreTest {
 
     @Test fun deliverable_version_is_immutable() {
         val c = core()
-        c.append(DeliverableVersionSubmitted(EventId("e1"), 1, deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
+        c.append(1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
         assertFailsWith<DomainViolation> {
-            c.append(DeliverableVersionSubmitted(EventId("e2"), 2, deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("replacement", otherHash)))
+            c.append(2, DeliverableVersionSubmitted(EventId("e2"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("replacement", otherHash)))
         }
     }
 }
