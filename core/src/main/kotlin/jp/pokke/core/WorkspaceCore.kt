@@ -100,7 +100,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
     private fun applyRecordedEvent(sequence: Long, event: DomainEvent, actor: PrincipalIdentity) {
         if (integrityStatus == IntegrityStatus.RESTRICTED) throw DomainViolation("workspace is restricted")
         validateActor(actor, event)
-        if (event.schemaVersion != 1) restrict(IntegrityFaultCode.UNKNOWN_SCHEMA)
+        if (event.schemaVersion != 1 && !(event is RoundOpened && event.schemaVersion == 2)) restrict(IntegrityFaultCode.UNKNOWN_SCHEMA)
         if (sequence != lastSequence + 1) restrict(IntegrityFaultCode.SEQUENCE_GAP_OR_REORDER)
         if (event.eventId in eventIds) restrict(IntegrityFaultCode.DUPLICATE_EVENT_ID)
         when (event) {
