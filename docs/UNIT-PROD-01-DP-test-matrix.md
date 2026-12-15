@@ -3,11 +3,13 @@
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
 - Product branch: `unit-prod-01-domain-contract`
-- Latest product branch HEAD: `0fc72435c2c3b1d29bdf345c84ad9aeb06cc5e18`.
+- Latest product branch HEAD: `8c849d0b99f3d8517792c51c3974fd15e085c9e8`.
 - Test source: `core/src/test/kotlin/jp/pokke/core/WorkspaceCoreTest.kt` (58 JUnit `@Test` methods).
-- F-1 sequence-order remediation added three regression tests: pre-completed Round rejection + later Round success, ADDITIONAL Round reuse rejection, and Replay rejection of invalid persisted history.
-- Latest PR CI Run #122: `49565238306` completed/success for HEAD `0fc72435c2c3b1d29bdf345c84ad9aeb06cc5e18`; `gradle --no-daemon clean test` BUILD SUCCESSFUL, 58/58 PASS, 0 failed, 0 skipped. Run: https://github.com/takahirodayo/Pokke/actions/runs/49565238306.
-- Earlier Run #120 evidence remains historical for HEAD `1451426`; it is superseded by Run #122 for the current branch snapshot.
+- F-1 regression tests cover: pre-completed Round rejection + later Round success, ADDITIONAL Round reuse rejection, and Replay rejection of invalid persisted history.
+- Latest PR CI Run #125: `49567518671` completed/success for HEAD `8c849d0b99f3d8517792c51c3974fd15e085c9e8`; `gradle --no-daemon clean test` BUILD SUCCESSFUL, 58/58 PASS, 0 failed, 0 skipped. Run: https://github.com/takahirodayo/Pokke/actions/runs/49567518671.
+- Isolated MutKt Run #8: `49567594697` completed/success against the same product HEAD via experiment branch `e136584ec1837a90596b86fc7e33cd13edddf3a3`; 208 mutants, 205 killed, 3 survived, score 98.6%, TIMEOUT/NO_COVERAGE/ERROR 0. Clean-test 58/58 PASS. Full report Artifact `16895081114`; JUnit Artifact `16895555078`.
+- Three survivors: IntegrityFaultCleared dispatch is unreachable after actor validation; `completedSequence == priorDecisionSequence` is impossible because distinct accepted events have unique contiguous sequences; Replay sequence <= 0 is unreachable through RecordedEvent construction, which enforces sequence > 0. MutKt's probed-class baseline detects its own `$mutktProbes` field in a reflection test and falls back to whole-suite mutation execution; score is whole-suite evidence, not line coverage.
+- Earlier Run #6 (97.2%, six survivors) is superseded by Run #8 after removing redundant additional-round state.
 
 ## DP mapping
 
@@ -64,12 +66,12 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 
 ## Known gaps / follow-up
 
-1. Mutation gate: map each safety invariant to at least one mutation/negative control, classify all surviving mutants with rationale, and preserve the full report artifact. The isolated MutKt experiment is not product-branch evidence.
+1. Mutation evidence for the F-1 snapshot is now available via isolated Run #8 (98.6%; 205/208 killed; 3 survivors classified above; full report Artifact 16895081114). This is experiment-branch evidence against the exact product HEAD, not a product-toolchain change. The three survivors are accepted as equivalent/unreachable only under the documented public API and Event sequence invariants; independent Kuro review remains pending.
 2. Unit-02 remains responsible for persistent Replay integration, migration/upcast, durable Receipt/CAS, SYSTEM identity semantics and operational recovery.
 
 ## Evidence limitations
 
 - This document maps source test names to DP requirements; source-level test count is not a claim that tests passed.
-- Test source commit `cc543f6e9f4c1232ba72d2caf9f648cb2aa1c7a6` contains 52 JUnit tests, including DP-02/04 and Mutation survivor regression tests. Run #113 logs confirm 52 PASS, 0 FAILED, 0 SKIPPED. Mutation-boundary tests are in source commit `2b5998c...`; Run #115 exposed two incorrect test expectations, now fixed. Run #117 pending. Product workflow does not upload JUnit XML as an artifact; counts were verified from the Actions job log.
+- F-1 test source at HEAD `8c849d0` contains 58 JUnit tests. Product PR Run #125 logs confirm 58 PASS, 0 FAILED, 0 SKIPPED. Isolated MutKt Run #8 clean-test JUnit artifact `16895555078` also confirms 58 tests. Mutation artifact `16895081114` contains HTML/JSON/SARIF/TXT; full report was inspected to classify all three survivors. The instrumented-class baseline failure caused whole-suite fallback; `NO_COVERAGE=0` is not a claim of complete line coverage.
 - Unit-02 DP-11/DP-17 and Unit-04 Fake Adapter controls are intentionally not claimed as Unit-01 coverage.
 - Unit-01 remains incomplete and PR #1 must remain Draft until the Blocker and acceptance gaps are resolved.
