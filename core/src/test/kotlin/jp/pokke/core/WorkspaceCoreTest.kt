@@ -131,6 +131,17 @@ class WorkspaceCoreTest {
         assertEquals(StopResolution.INCOMPLETE, missingObservation.viewFor(humanPrincipal).works.single().stopRequests.single().resolution)
     }
 
+
+    @Test fun dp07_work_completion_does_not_imply_stop_confirmation() {
+        val c = core()
+        append(c, 1, WorkCreated(EventId("e1"), workId = WorkId("w1")))
+        append(c, 2, StopRequested(EventId("e2"), workId = WorkId("w1"), stopRequestId = StopRequestId("s1")))
+        append(c, 3, WorkCompleted(EventId("e3"), workId = WorkId("w1")))
+        val work = c.viewFor(humanPrincipal).works.single()
+        assertEquals(WorkState.COMPLETED, work.state)
+        assertEquals(StopResolution.CONTRADICTORY, work.stopRequests.single().resolution)
+    }
+
     @Test fun dp08_same_event_sequence_rebuilds_identical_projection() {
         val events = listOf(
             humanPrincipal to WorkCreated(EventId("e1"), workId = WorkId("w1")),
