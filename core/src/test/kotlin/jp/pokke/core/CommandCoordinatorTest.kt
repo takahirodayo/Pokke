@@ -471,11 +471,13 @@ class CommandCoordinatorTest {
             readPage = EventPage(changingPage, 1L),
             returnReadPageDirectly = true
         )
-        val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
+        val authority = InMemoryWriterAuthority()
+        val writerClaim = authority.acquire(workspace, run)
+        val coordinator = CommandCoordinator(authority, store)
 
         // Validation must use one stable provider snapshot, not re-read a
         // mutable transport collection across sequence and hash checks.
-        assertIs<CoordinatedCommandResult.Committed>(coordinator.execute(req, claim(), pending))
+        assertIs<CoordinatedCommandResult.Committed>(coordinator.execute(req, writerClaim, pending))
     }
 
     @Test
