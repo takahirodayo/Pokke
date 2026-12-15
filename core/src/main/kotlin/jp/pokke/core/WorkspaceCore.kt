@@ -63,30 +63,39 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
     }
 
     /** Metadata-only diagnostic: enum code and counters only; no payload, body, attachment, or raw exception. */
-    fun restrictedDiagnostic(): RestrictedDiagnostic {
+    fun restrictedDiagnostic(principal: PrincipalToken): RestrictedDiagnostic {
+        val identity = principalVerifier.resolve(principal) ?: throw DomainViolation("unauthenticated principal")
+        if (identity.kind != PrincipalKind.SYSTEM || identity.memberId != null) {
+            throw DomainViolation("restricted diagnostics require a system principal")
+        }
         if (integrityStatus != IntegrityStatus.RESTRICTED) throw DomainViolation("restricted diagnostics require IntegrityFault")
         return RestrictedDiagnostic(integrityStatus, faultCode, lastSequence, eventIds.size)
     }
 
     private fun validateActor(actor: PrincipalIdentity, event: DomainEvent) {
-        when (event) {
-            is OpinionSubmitted -> {
-                val memberId = actor.memberId ?: throw DomainViolation("opinion requires a member principal")
-                if (memberId != event.reviewerId) throw DomainViolation("reviewer does not match authenticated principal")
-                if (members[memberId]?.name != actor.kind.name) throw DomainViolation("reviewer role does not match authenticated principal")
-            }
-            is AcceptanceRecorded -> {
-                val memberId = actor.memberId ?: throw DomainViolation("acceptance requires a human principal")
-                if (actor.kind != PrincipalKind.HUMAN || memberId != event.record.actorId || members[memberId] != MemberKind.HUMAN) {
-                    throw DomainViolation("acceptance requires the authenticated human actor")
+        when (actor.kind) {
+            PrincipalKind.SYSTEM -> {
+                if (actor.memberId != null) throw DomainViolation("system principal cannot identify a member")
+                if (event !is IntegrityFaultRaised && event !is StopConfirmed && event !is WorkStateChanged) {
+                    throw DomainViolation("system principal is not authorized for this event type")
                 }
             }
-            is IntegrityFaultRaised, is StopConfirmed, is WorkStateChanged ->
-                if (actor.kind != PrincipalKind.SYSTEM) throw DomainViolation("system observation requires a system principal")
-            else -> {
-                if (actor.kind != PrincipalKind.SYSTEM) {
-                    val memberId = actor.memberId ?: throw DomainViolation("member principal required")
-                    if (members[memberId]?.name != actor.kind.name) throw DomainViolation("principal/member role mismatch")
+            PrincipalKind.HUMAN, PrincipalKind.AI -> {
+                val memberId = actor.memberId ?: throw DomainViolation("member principal required")
+                val expectedKind = if (actor.kind == PrincipalKind.HUMAN) MemberKind.HUMAN else MemberKind.AI
+                if (members[memberId] != expectedKind) throw DomainViolation("principal/member role mismatch")
+                when (event) {
+                    is OpinionSubmitted -> if (memberId != event.reviewerId) {
+                        throw DomainViolation("reviewer does not match authenticated principal")
+                    }
+                    is AcceptanceRecorded -> {
+                        if (actor.kind != PrincipalKind.HUMAN || memberId != event.record.actorId) {
+                            throw DomainViolation("acceptance requires the authenticated human actor")
+                        }
+                    }
+                    is WorkCreated, is WorkCompleted, is StopRequested, is RoundOpened,
+                    is RoundClosed, is DeliverableVersionSubmitted -> Unit
+                    else -> throw DomainViolation("member principal is not authorized for this event type")
                 }
             }
         }
