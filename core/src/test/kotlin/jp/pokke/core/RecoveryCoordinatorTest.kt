@@ -95,6 +95,13 @@ class RecoveryCoordinatorTest {
         var tamperReconcileReason = false
         var tamperReconcileWorkspace = false
         var tamperIncidentStatus: RecoveryIncidentStatus? = null
+        // Fault injection: append reports success but leaves the incident
+        // in this (wrong) status instead of the resolution's terminal one.
+        var incidentStatusAfterAppend: RecoveryIncidentStatus? = null
+        // Fault injection: a concurrent writer applied the same record
+        // between reconciliation and append, so appendIfOpen returns
+        // AlreadyApplied on the first resolve() call.
+        var forceAlreadyAppliedOnAppend = false
 
         override fun loadIncident(incidentRef: String): RecoveryIncidentSnapshot? =
             incident.takeIf { it.incidentRef == incidentRef }?.let { snapshot ->
@@ -116,6 +123,20 @@ class RecoveryCoordinatorTest {
             if (throwOnAppend) {
                 throwOnAppend = false
                 throw IllegalStateException("simulated ambiguous append failure")
+            }
+            if (forceAlreadyAppliedOnAppend) {
+                forceAlreadyAppliedOnAppend = false
+                byCommand[record.commandId] = record
+                hashes[record.commandId] = record.requestHash
+                incident = incident.copy(
+                    status = incidentStatusAfterAppend ?: when (record.resolution) {
+                        RecoveryResolutionKind.CONFIRMED_NOT_EXECUTED ->
+                            RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED
+                        RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED ->
+                            RecoveryIncidentStatus.ABANDONED_WITH_RISK_ACCEPTED
+                    }
+                )
+                return RecoveryAppendResult.AlreadyApplied(returnedRecord(record))
             }
             val existing = byCommand[record.commandId]
             if (existing != null) return if (hashes[record.commandId] == record.requestHash) {
@@ -141,7 +162,7 @@ class RecoveryCoordinatorTest {
             }
             byCommand[record.commandId] = record
             hashes[record.commandId] = record.requestHash
-            incident = incident.copy(status = nextStatus)
+            incident = incident.copy(status = incidentStatusAfterAppend ?: nextStatus)
             if (loseNextAcknowledgement) {
                 loseNextAcknowledgement = false
                 return RecoveryAppendResult.CommitUnknown("recovery-ack-lost:" + record.commandId.value)
@@ -594,5 +615,47 @@ class RecoveryCoordinatorTest {
         val result = coordinator.reconcile(cmd.commandId, cmd.requestHash)
         assertIs<RecoveryResolutionReconciliation.RecoveryRequired>(result)
         assertEquals("RECONCILED_RECOVERY_RECORD_MISMATCH", result.reasonCode)
+    }
+
+    @Test fun appendedResultRequiresMatchingIncidentTerminalStatus() {
+        // Negative controls: the Store returns Appended(record) while the
+        // incident is still OPEN, or in the opposite terminal state.
+        // Neither may be reported as success.
+        for (wrongStatus in listOf(
+            RecoveryIncidentStatus.OPEN,
+            RecoveryIncidentStatus.ABANDONED_WITH_RISK_ACCEPTED
+        )) {
+            val (coordinator, store) = coordinator()
+            store.incidentStatusAfterAppend = wrongStatus
+            assertEquals(
+                RecoveryResolutionResult.RecoveryRequired("APPENDED_INCIDENT_STATUS_MISMATCH"),
+                coordinator.resolve(command()),
+                "status after append: $wrongStatus"
+            )
+        }
+        // Positive control: correct terminal status still succeeds.
+        val (coordinator, _) = coordinator()
+        assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command()))
+    }
+
+    @Test fun alreadyAppliedResultRequiresMatchingIncidentTerminalStatus() {
+        for (wrongStatus in listOf(
+            RecoveryIncidentStatus.OPEN,
+            RecoveryIncidentStatus.ABANDONED_WITH_RISK_ACCEPTED
+        )) {
+            val (coordinator, store) = coordinator()
+            store.forceAlreadyAppliedOnAppend = true
+            store.incidentStatusAfterAppend = wrongStatus
+            assertEquals(
+                RecoveryResolutionResult.RecoveryRequired("ALREADY_APPLIED_INCIDENT_STATUS_MISMATCH"),
+                coordinator.resolve(command()),
+                "status after append: $wrongStatus"
+            )
+        }
+        // Positive control: AlreadyApplied with the correct terminal
+        // status is still accepted.
+        val (coordinator, store) = coordinator()
+        store.forceAlreadyAppliedOnAppend = true
+        assertIs<RecoveryResolutionResult.AlreadyApplied>(coordinator.resolve(command()))
     }
 }

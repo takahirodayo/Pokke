@@ -458,17 +458,24 @@ class CommandCoordinatorTest {
         val req = request()
         val pending = events()
         val recorded = RecordedEvent(1L, pending.single().event, pending.single().sourceKind, pending.single().sourceId)
+        // Arm the mutation only after EventPage construction: the
+        // constructor reads events.last(), and that construction-time read
+        // must not consume the one stable read the snapshot relies on.
         val changingPage = object : AbstractList<RecordedEvent>() {
+            var armed = false
             private var reads = 0
             override val size: Int get() = 1
             override fun get(index: Int): RecordedEvent {
+                if (!armed) return recorded
                 reads++
                 return if (reads == 1) recorded else recorded.copy(sequence = 99L)
             }
         }
+        val readPage = EventPage(changingPage, 1L)
+        changingPage.armed = true
         val store = StubEventStore(
             executeResult = CommandExecutionResult.Committed(receipt(req)),
-            readPage = EventPage(changingPage, 1L),
+            readPage = readPage,
             returnReadPageDirectly = true
         )
         val authority = InMemoryWriterAuthority()
@@ -477,7 +484,10 @@ class CommandCoordinatorTest {
 
         // Validation must use one stable provider snapshot, not re-read a
         // mutable transport collection across sequence and hash checks.
-        assertIs<CoordinatedCommandResult.Committed>(coordinator.execute(req, writerClaim, pending))
+        assertEquals(
+            CoordinatedCommandResult.Committed(receipt(req)),
+            coordinator.execute(req, writerClaim, pending)
+        )
     }
 
     @Test

@@ -339,12 +339,25 @@ class RecoveryCoordinator(
             return RecoveryResolutionResult.CommitUnknown(stableCommand.incidentRef)
         }
         return when (appended) {
-            is RecoveryAppendResult.Appended ->
-                if (appended.record != record) RecoveryResolutionResult.RecoveryRequired("APPENDED_RECOVERY_RECORD_MISMATCH")
-                else RecoveryResolutionResult.Appended(appended.record)
-            is RecoveryAppendResult.AlreadyApplied ->
-                if (appended.record != record) RecoveryResolutionResult.RecoveryRequired("RECONCILED_RECOVERY_RECORD_MISMATCH")
-                else RecoveryResolutionResult.AlreadyApplied(appended.record)
+            // A matching returned record is not enough: the incident
+            // projection must also have reached the terminal status this
+            // resolution implies. A Store that reports success while the
+            // incident is still OPEN (or in the opposite terminal state)
+            // would otherwise let a second decision be appended.
+            is RecoveryAppendResult.Appended -> when {
+                appended.record != record ->
+                    RecoveryResolutionResult.RecoveryRequired("APPENDED_RECOVERY_RECORD_MISMATCH")
+                !recordMatchesIncident(appended.record) ->
+                    RecoveryResolutionResult.RecoveryRequired("APPENDED_INCIDENT_STATUS_MISMATCH")
+                else -> RecoveryResolutionResult.Appended(appended.record)
+            }
+            is RecoveryAppendResult.AlreadyApplied -> when {
+                appended.record != record ->
+                    RecoveryResolutionResult.RecoveryRequired("RECONCILED_RECOVERY_RECORD_MISMATCH")
+                !recordMatchesIncident(appended.record) ->
+                    RecoveryResolutionResult.RecoveryRequired("ALREADY_APPLIED_INCIDENT_STATUS_MISMATCH")
+                else -> RecoveryResolutionResult.AlreadyApplied(appended.record)
+            }
             is RecoveryAppendResult.Conflict -> RecoveryResolutionResult.Conflict(appended.reasonCode)
             is RecoveryAppendResult.Rejected -> RecoveryResolutionResult.Rejected(appended.reasonCode)
             is RecoveryAppendResult.CommitUnknown -> RecoveryResolutionResult.CommitUnknown(appended.incidentRef)
