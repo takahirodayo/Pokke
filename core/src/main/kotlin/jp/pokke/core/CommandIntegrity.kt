@@ -91,6 +91,36 @@ object CanonicalRequestHasher {
     }
 }
 
+
+/** Immutable snapshot of the semantic command used to derive RequestHash. */
+class CanonicalCommand private constructor(
+    val commandType: String,
+    val targetId: String?,
+    arguments: Map<String, String?>
+) {
+    val arguments: Map<String, String?> = java.util.Collections.unmodifiableMap(java.util.TreeMap(arguments))
+    val requestHash: CanonicalRequestHash
+        get() = CanonicalRequestHasher.hash(commandType, targetId, arguments)
+
+    fun toRequest(
+        workspaceId: WorkspaceId,
+        commandId: CommandId,
+        expectedLastSequence: Long,
+        writerEpoch: WriterEpoch,
+        processRunId: ProcessRunId
+    ): CommandRequest = CommandRequest(
+        workspaceId, commandId, requestHash, expectedLastSequence, writerEpoch, processRunId
+    )
+
+    companion object {
+        fun create(commandType: String, targetId: String?, arguments: Map<String, String?>): CanonicalCommand {
+            require(commandType.isNotBlank())
+            require(arguments.keys.none { it.isBlank() })
+            return CanonicalCommand(commandType, targetId, arguments)
+        }
+    }
+}
+
 /** A process-local writer claim. Persistence/fencing is supplied by the DB provider. */
 data class WriterClaim(val workspaceId: WorkspaceId, val processRunId: ProcessRunId, val epoch: WriterEpoch)
 
