@@ -151,7 +151,9 @@ def main() -> None:
     )
     connection.execute(
         """INSERT INTO approval_consumptions
-           VALUES ('approval-1', 'nonce-1', 'command-1', 'action-1', 2000)"""
+           VALUES ('approval-1', 'nonce-1', 'command-1', 'action-1', ?,
+                   'version-1', 'run-1', 2000)""",
+        (HASH_B,),
     )
     expect_integrity_error(
         "Approval consumption is one-shot",
