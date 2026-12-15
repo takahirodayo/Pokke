@@ -172,12 +172,15 @@ covers Event type/schema version, EventId, all typed payload fields and source
 provenance (SourceKind/SourceId). Set-valued fields are sorted canonically.
 The ordered batch hash commits to the sequence of envelope hashes.
 
-Before reporting a command Committed, CommandCoordinator validates:
+Before reporting a fresh command execution Committed, CommandCoordinator validates:
+- Receipt WriterEpoch and ProcessRunId exactly match the CommandRequest used for this append;
 - Receipt starts exactly at ExpectedLastSequence + 1;
 - Receipt command/hash/canonicalization/result code and event count match;
 - the persisted EventPage covers the exact Receipt sequence range contiguously;
 - the hash recomputed from persisted Events equals Receipt.eventBatchHash and
   the original pending batch hash.
+
+Historical reconciliation is intentionally different: a valid historical Receipt may carry an older WriterEpoch or ProcessRunId than the current caller. Reconciliation verifies the original CommandId/RequestHash and immutable Receipt/Event evidence, but must not compare historical provenance to the current WriterClaim. A fresh execute response with mismatched WriterEpoch or ProcessRunId is contradictory evidence and returns RecoveryRequired, never Committed.
 
 Read-only reconciliation repeats the Receipt/Event range check. Missing,
 truncated, shifted, reordered, source-mutated or payload-mutated Event rows are
