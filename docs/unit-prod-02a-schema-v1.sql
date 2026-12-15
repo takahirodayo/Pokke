@@ -216,3 +216,76 @@ CREATE TRIGGER schema_migrations_no_delete
 BEFORE DELETE ON schema_migrations BEGIN
     SELECT RAISE(ABORT, 'migration history is immutable');
 END;
+
+CREATE TRIGGER event_catalog_no_update
+BEFORE UPDATE ON event_catalog BEGIN
+    SELECT RAISE(ABORT, 'event catalog entries are immutable');
+END;
+
+CREATE TRIGGER event_catalog_no_delete
+BEFORE DELETE ON event_catalog BEGIN
+    SELECT RAISE(ABORT, 'event catalog entries are immutable');
+END;
+
+CREATE TRIGGER writer_state_insert_requires_active_run
+BEFORE INSERT ON writer_state
+WHEN NOT EXISTS (
+    SELECT 1 FROM process_run_index
+    WHERE process_run_id = NEW.process_run_id AND status = 'ACTIVE'
+) BEGIN
+    SELECT RAISE(ABORT, 'writer must belong to an active ProcessRun');
+END;
+
+CREATE TRIGGER writer_state_update_fences_old_epoch
+BEFORE UPDATE ON writer_state
+WHEN NEW.writer_epoch <= OLD.writer_epoch
+   OR NOT EXISTS (
+       SELECT 1 FROM process_run_index
+       WHERE process_run_id = NEW.process_run_id AND status = 'ACTIVE'
+   ) BEGIN
+    SELECT RAISE(ABORT, 'WriterEpoch must increase and bind to an active ProcessRun');
+END;
+
+CREATE TRIGGER writer_state_no_delete
+BEFORE DELETE ON writer_state BEGIN
+    SELECT RAISE(ABORT, 'WriterEpoch ledger cannot be deleted');
+END;
+
+CREATE TRIGGER command_receipt_requires_current_writer
+BEFORE INSERT ON command_receipts
+WHEN NOT EXISTS (
+    SELECT 1 FROM writer_state
+    WHERE singleton_id = 1
+      AND writer_epoch = NEW.writer_epoch
+      AND process_run_id = NEW.process_run_id
+) BEGIN
+    SELECT RAISE(ABORT, 'stale WriterEpoch or ProcessRun');
+END;
+
+CREATE TRIGGER process_run_transition_once
+BEFORE UPDATE ON process_run_index
+WHEN OLD.status <> 'ACTIVE'
+   OR NEW.process_run_id <> OLD.process_run_id
+   OR NEW.workspace_id <> OLD.workspace_id
+   OR NEW.started_at_utc <> OLD.started_at_utc
+   OR NEW.status NOT IN ('CLOSED', 'INTERRUPTED')
+   OR NEW.ended_at_utc IS NULL BEGIN
+    SELECT RAISE(ABORT, 'ProcessRun may transition once from ACTIVE to terminal');
+END;
+
+CREATE TRIGGER process_run_no_delete
+BEFORE DELETE ON process_run_index BEGIN
+    SELECT RAISE(ABORT, 'ProcessRun history is immutable');
+END;
+
+CREATE TRIGGER approval_consumption_requires_consumed_grant
+BEFORE INSERT ON approval_consumptions
+WHEN NOT EXISTS (
+    SELECT 1 FROM approval_grants
+    WHERE approval_id = NEW.approval_id
+      AND nonce_id = NEW.nonce_id
+      AND action_id = NEW.action_id
+      AND status = 'CONSUMED'
+) BEGIN
+    SELECT RAISE(ABORT, 'Approval grant must match and be consumed');
+END;
