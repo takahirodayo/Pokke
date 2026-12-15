@@ -130,3 +130,23 @@ CREATE TRIGGER receipts_no_delete
 BEFORE DELETE ON command_receipts BEGIN
     SELECT RAISE(ABORT, 'command receipts are immutable');
 END;
+
+CREATE TRIGGER workspace_meta_no_update
+BEFORE UPDATE ON workspace_meta BEGIN
+    SELECT RAISE(ABORT, 'Workspace identity is immutable');
+END;
+
+CREATE TRIGGER workspace_meta_no_delete
+BEFORE DELETE ON workspace_meta BEGIN
+    SELECT RAISE(ABORT, 'Workspace identity is immutable');
+END;
+
+CREATE TRIGGER action_identity_no_update
+BEFORE UPDATE ON action_identity BEGIN
+    SELECT RAISE(ABORT, 'Action identity is immutable');
+END;
+
+CREATE TRIGGER action_identity_no_delete
+BEFORE DELETE ON action_identity BEGIN
+    SELECT RAISE(ABORT, 'Action identity is immutable');
+END;
