@@ -159,4 +159,9 @@ class StoreContractsTest {
             CanonicalRequestHasher.canonicalJson("Update", null, mapOf("text" to "\uD800"))
         }
     }
+    @Test
+    fun canonicalRequestHashMatchesGoldenVector() {
+        val hash = CanonicalRequestHasher.hash("Update", null, linkedMapOf("z" to "last", "a" to "first"))
+        assertEquals("366274d4417dc8d564853f8c17438a2c0146ad4b84324252ca32bf451a68e1c5", hash.value)
+    }
 }
