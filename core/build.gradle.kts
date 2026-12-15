@@ -44,7 +44,7 @@ if (System.getenv("MUTKT_NESTED") == null && file("../mutkt-run.flag").exists())
             val output = proc.inputStream.bufferedReader().readText()
             val exit = proc.waitFor()
             println(output)
-            output.lines().filter { it.isNotBlank() }.takeLast(80).forEach { line ->
+            output.lines().filter { line -> listOf("Mutants:","KILLED","SURVIVED","TIMEOUT","NO_COVERAGE","ERROR","Score:","Survivors","line ","real","BUILD","sha256","OK").any { line.contains(it) } }.take(90).forEach { line ->
                 println("::notice title=MutKt::" + line.replace("%", "%25"))
             }
             println("::notice title=MutKtExit::exit=" + exit)
