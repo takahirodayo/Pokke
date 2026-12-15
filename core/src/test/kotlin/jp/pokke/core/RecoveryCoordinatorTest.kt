@@ -213,13 +213,15 @@ class RecoveryCoordinatorTest {
         assertEquals(BodyRef("reauth-proof"), result.record.reauthenticationProofRef)
         assertEquals(RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED, store.snapshot().status)
         assertEquals(DispatchOutcome.DISPATCH_UNKNOWN, result.record.originalDispatchOutcome)
+        assertEquals(true, result.record.originalDispatchStartedRecorded)
         assertEquals("verified:executor-query", result.record.evidenceVerificationRef)
     }
 
     @Test fun preDispatchProofWorksOnlyBeforeDispatchStarted() {
         val (coordinator, store) = coordinator(incident(DispatchOutcome.NOT_STARTED, false))
         val evidence = listOf(RecoveryEvidenceReference(BodyRef("boundary"), RecoveryEvidenceKind.PRE_DISPATCH_INVOKE_IMPOSSIBLE))
-        assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command(evidence = evidence)))
+        val result = assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(command(evidence = evidence)))
+        assertEquals(false, result.record.originalDispatchStartedRecorded)
         assertEquals(RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED, store.snapshot().status)
     }
 
