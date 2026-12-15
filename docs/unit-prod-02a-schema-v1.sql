@@ -202,6 +202,30 @@ BEFORE DELETE ON approval_grants BEGIN
     SELECT RAISE(ABORT, 'Approval grants are retained as audit facts');
 END;
 
+CREATE TRIGGER approval_grant_insert_pending_only
+BEFORE INSERT ON approval_grants
+WHEN NEW.status <> 'PENDING' BEGIN
+    SELECT RAISE(ABORT, 'new Approval grants must start PENDING');
+END;
+
+CREATE TRIGGER approval_grant_status_transition
+BEFORE UPDATE OF status ON approval_grants
+WHEN OLD.status <> 'PENDING'
+   OR NEW.status NOT IN ('CONSUMED', 'INVALIDATED') BEGIN
+    SELECT RAISE(ABORT, 'Approval status may transition once from PENDING to a terminal state');
+END;
+
+-- Closing/interruption of a ProcessRun invalidates all of its still-pending grants.
+-- The status trigger above ensures this is a one-way transition.
+CREATE TRIGGER process_run_invalidate_pending_approvals
+AFTER UPDATE OF status ON process_run_index
+WHEN OLD.status = 'ACTIVE' AND NEW.status IN ('CLOSED', 'INTERRUPTED') BEGIN
+    UPDATE approval_grants
+       SET status = 'INVALIDATED'
+     WHERE process_run_id = OLD.process_run_id
+       AND status = 'PENDING';
+END;
+
 CREATE TRIGGER approval_consumptions_no_update
 BEFORE UPDATE ON approval_consumptions BEGIN
     SELECT RAISE(ABORT, 'Approval consumptions are immutable');
