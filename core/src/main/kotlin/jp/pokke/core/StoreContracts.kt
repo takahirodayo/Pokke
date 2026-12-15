@@ -98,6 +98,7 @@ data class CommandReceipt(
     val writerEpoch: WriterEpoch,
     val processRunId: ProcessRunId,
     val resultCode: String,
+    val eventBatchHash: CanonicalRequestHash,
     val canonicalizationVersion: Int = CanonicalRequestHasher.CANONICALIZATION_VERSION
 ) {
     init {

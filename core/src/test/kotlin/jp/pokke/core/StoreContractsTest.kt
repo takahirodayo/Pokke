@@ -64,7 +64,7 @@ class StoreContractsTest {
     @Test
     fun commandReceiptRequiresNonEmptySequenceRange() {
         assertFailsWith<IllegalArgumentException> {
-            CommandReceipt(CommandId("cmd-1"), requestHash, 3L, 2L, WriterEpoch(1L), processRun, "OK")
+            CommandReceipt(CommandId("cmd-1"), requestHash, 3L, 2L, WriterEpoch(1L), processRun, "OK", CanonicalRequestHash("b".repeat(64)))
         }
     }
 

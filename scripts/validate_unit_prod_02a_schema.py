@@ -71,9 +71,18 @@ def main() -> None:
 
     connection.execute(
         """INSERT INTO command_receipts
-           VALUES ('command-1', ?, 1, 1, 1, 'COMMITTED', NULL, 1,
+           VALUES ('command-1', ?, ?, 1, 1, 1, 'COMMITTED', NULL, 1,
                    'run-1', '2026-12-15T00:00:02Z')""",
-        (HASH_B,),
+        (HASH_B, HASH_C),
+    )
+    expect_integrity_error(
+        "Receipt event batch hash must be SHA-256",
+        lambda: connection.execute(
+            """INSERT INTO command_receipts
+               VALUES ('command-bad-hash', ?, 'bad', 1, 1, 1, 'COMMITTED', NULL, 1,
+                       'run-1', '2026-12-15T00:00:02Z')""",
+            (HASH_B,),
+        ),
     )
     expect_integrity_error(
         "Event rows are immutable",

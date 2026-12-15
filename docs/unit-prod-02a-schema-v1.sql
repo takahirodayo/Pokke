@@ -82,6 +82,7 @@ CREATE TABLE events (
 CREATE TABLE command_receipts (
     command_id TEXT PRIMARY KEY,
     request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
+    event_batch_sha256 TEXT NOT NULL CHECK (length(event_batch_sha256) = 64),
     canonicalization_version INTEGER NOT NULL CHECK (canonicalization_version >= 1),
     first_sequence INTEGER NOT NULL CHECK (first_sequence > 0),
     last_sequence INTEGER NOT NULL CHECK (last_sequence >= first_sequence),

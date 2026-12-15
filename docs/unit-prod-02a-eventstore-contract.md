@@ -159,3 +159,23 @@ decision record. Before resolving, it reconciles CommandId + RequestHash:
 confirmed-applied returns the existing record, hash conflict returns Conflict,
 and unresolved reconciliation blocks append. This prevents both duplicate
 terminal decisions and a second append after acknowledgement loss.
+
+
+## Receipt/Event batch integrity
+
+Each `CommandReceipt` carries an `eventBatchHash`. The canonical envelope hash
+covers Event type/schema version, EventId, all typed payload fields and source
+provenance (SourceKind/SourceId). Set-valued fields are sorted canonically.
+The ordered batch hash commits to the sequence of envelope hashes.
+
+Before reporting a command Committed, CommandCoordinator validates:
+- Receipt starts exactly at ExpectedLastSequence + 1;
+- Receipt command/hash/canonicalization/result code and event count match;
+- the persisted EventPage covers the exact Receipt sequence range contiguously;
+- the hash recomputed from persisted Events equals Receipt.eventBatchHash and
+  the original pending batch hash.
+
+Read-only reconciliation repeats the Receipt/Event range check. Missing,
+truncated, shifted, reordered, source-mutated or payload-mutated Event rows are
+not reported as Committed. Provider read failure remains unverified/unknown.
+The DDL proposal stores the aggregate as command_receipts.event_batch_sha256.

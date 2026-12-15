@@ -57,6 +57,7 @@ internal class InMemoryTransactionalEventStore(
             request.writerEpoch,
             request.processRunId,
             "COMMITTED",
+            EventBatchHasher.hashPending(events),
             request.canonicalizationVersion
         )
 

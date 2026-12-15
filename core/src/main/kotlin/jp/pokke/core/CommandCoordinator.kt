@@ -36,6 +36,11 @@ class CommandCoordinator(
         }
 
         val batch = snapshotEvents(events)
+        val expectedBatchHash = try {
+            EventBatchHasher.hashPending(batch)
+        } catch (_: Exception) {
+            return CoordinatedCommandResult.Rejected("INVALID_EVENT_ENVELOPE")
+        }
         val result = try {
             eventStore.execute(request, batch)
         } catch (_: Exception) {
@@ -46,10 +51,12 @@ class CommandCoordinator(
 
         return when (result) {
             is CommandExecutionResult.Committed ->
-                if (receiptMatches(request, result.receipt, batch.size)) {
-                    CoordinatedCommandResult.Committed(result.receipt)
-                } else {
+                if (!receiptMatches(request, result.receipt, batch.size, expectedBatchHash)) {
                     CoordinatedCommandResult.RecoveryRequired("RECEIPT_MISMATCH")
+                } else when (verifyEventRange(result.receipt, expectedBatchHash)) {
+                    EventRangeVerification.VERIFIED -> CoordinatedCommandResult.Committed(result.receipt)
+                    EventRangeVerification.MISMATCH -> CoordinatedCommandResult.RecoveryRequired("EVENT_RANGE_MISMATCH")
+                    EventRangeVerification.UNAVAILABLE -> CoordinatedCommandResult.RecoveryRequired("EVENT_RANGE_UNAVAILABLE")
                 }
             is CommandExecutionResult.Rejected ->
                 CoordinatedCommandResult.Rejected(result.reasonCode)
@@ -66,7 +73,8 @@ class CommandCoordinator(
      */
     fun reconcile(
         request: CommandRequest,
-        expectedEventCount: Int? = null
+        expectedEventCount: Int? = null,
+        expectedEventBatchHash: CanonicalRequestHash? = null
     ): CoordinatedReconciliationResult {
         if (expectedEventCount != null && expectedEventCount <= 0) {
             return CoordinatedReconciliationResult.RecoveryRequired("INVALID_EXPECTED_EVENT_COUNT")
@@ -79,10 +87,12 @@ class CommandCoordinator(
 
         return when (result) {
             is CommandReconciliation.ConfirmedCommitted ->
-                if (receiptMatches(request, result.receipt, expectedEventCount)) {
-                    CoordinatedReconciliationResult.ConfirmedCommitted(result.receipt)
-                } else {
+                if (!receiptMatches(request, result.receipt, expectedEventCount, expectedEventBatchHash)) {
                     CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_RECEIPT_MISMATCH")
+                } else when (verifyEventRange(result.receipt, expectedEventBatchHash)) {
+                    EventRangeVerification.VERIFIED -> CoordinatedReconciliationResult.ConfirmedCommitted(result.receipt)
+                    EventRangeVerification.MISMATCH -> CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_EVENT_RANGE_MISMATCH")
+                    EventRangeVerification.UNAVAILABLE -> CoordinatedReconciliationResult.Unknown("event-range-unavailable:" + request.commandId.value)
                 }
             is CommandReconciliation.ConfirmedNotCommitted ->
                 CoordinatedReconciliationResult.ConfirmedNotCommitted(result.evidenceRef)
@@ -94,11 +104,16 @@ class CommandCoordinator(
     private fun receiptMatches(
         request: CommandRequest,
         receipt: CommandReceipt,
-        expectedEventCount: Int?
+        expectedEventCount: Int?,
+        expectedEventBatchHash: CanonicalRequestHash?
     ): Boolean {
-        if (receipt.commandId != request.commandId ||
+        if (request.expectedLastSequence == Long.MAX_VALUE ||
+            receipt.firstSequence != request.expectedLastSequence + 1L ||
+            receipt.resultCode != "COMMITTED" ||
+            receipt.commandId != request.commandId ||
             receipt.requestHash != request.requestHash ||
-            receipt.canonicalizationVersion != request.canonicalizationVersion
+            receipt.canonicalizationVersion != request.canonicalizationVersion ||
+            (expectedEventBatchHash != null && receipt.eventBatchHash != expectedEventBatchHash)
         ) return false
 
         if (expectedEventCount != null) {
@@ -107,6 +122,33 @@ class CommandCoordinator(
         }
         return true
     }
+
+    private fun verifyEventRange(
+        receipt: CommandReceipt,
+        expectedEventBatchHash: CanonicalRequestHash?
+    ): EventRangeVerification {
+        val count = receipt.lastSequence - receipt.firstSequence + 1L
+        if (count <= 0L || count > Int.MAX_VALUE) return EventRangeVerification.MISMATCH
+        val page = try {
+            eventStore.readEvents(receipt.firstSequence - 1L, count.toInt())
+        } catch (_: Exception) {
+            return EventRangeVerification.UNAVAILABLE
+        }
+        if (page.events.size != count.toInt() ||
+            page.events.firstOrNull()?.sequence != receipt.firstSequence ||
+            page.lastSequence != receipt.lastSequence
+        ) return EventRangeVerification.MISMATCH
+        val actualHash = try {
+            EventBatchHasher.hashRecorded(page.events)
+        } catch (_: Exception) {
+            return EventRangeVerification.MISMATCH
+        }
+        return if (actualHash == receipt.eventBatchHash &&
+            (expectedEventBatchHash == null || actualHash == expectedEventBatchHash)
+        ) EventRangeVerification.VERIFIED else EventRangeVerification.MISMATCH
+    }
+
+    private enum class EventRangeVerification { VERIFIED, MISMATCH, UNAVAILABLE }
 
     private fun snapshotEvents(events: List<PendingEvent>): List<PendingEvent> {
         val snapshot = events.map { pending ->

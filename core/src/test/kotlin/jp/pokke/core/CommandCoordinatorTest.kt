@@ -11,12 +11,13 @@ class CommandCoordinatorTest {
 
     private fun request(
         commandId: String = "command-1",
-        epoch: Long = 1L
+        epoch: Long = 1L,
+        expectedLastSequence: Long = 0L
     ) = CommandRequest(
         workspaceId = workspace,
         commandId = CommandId(commandId),
         requestHash = hash,
-        expectedLastSequence = 0L,
+        expectedLastSequence = expectedLastSequence,
         writerEpoch = WriterEpoch(epoch),
         processRunId = run
     )
@@ -37,7 +38,8 @@ class CommandCoordinatorTest {
         commandId: CommandId = request.commandId,
         first: Long = 1L,
         last: Long = 1L,
-        epoch: Long = request.writerEpoch.value
+        epoch: Long = request.writerEpoch.value,
+        batchHash: CanonicalRequestHash = EventBatchHasher.hashPending(events())
     ) = CommandReceipt(
         commandId = commandId,
         requestHash = request.requestHash,
@@ -46,13 +48,18 @@ class CommandCoordinatorTest {
         writerEpoch = WriterEpoch(epoch),
         processRunId = request.processRunId,
         resultCode = "COMMITTED",
+        eventBatchHash = batchHash,
         canonicalizationVersion = request.canonicalizationVersion
     )
+
+    private fun eventPage(event: DomainEvent = events().single().event, sourceKind: EventSourceKind = EventSourceKind.HUMAN, sourceId: String = "human-1") =
+        EventPage(listOf(RecordedEvent(1L, event, sourceKind, sourceId)), 1L)
 
     private class StubEventStore(
         var executeResult: CommandExecutionResult = CommandExecutionResult.Rejected("UNSET"),
         var reconciliation: CommandReconciliation = CommandReconciliation.RemainsUnknown("unknown"),
-        var throwOnExecute: Boolean = false
+        var throwOnExecute: Boolean = false,
+        var readPage: EventPage = EventPage(emptyList(), 0L)
     ) : TransactionalEventStore {
         var executeCalls = 0
         var reconcileCalls = 0
@@ -71,8 +78,10 @@ class CommandCoordinatorTest {
             return reconciliation
         }
 
-        override fun readEvents(afterSequence: Long, limit: Int) =
-            EventPage(emptyList(), afterSequence)
+        override fun readEvents(afterSequence: Long, limit: Int): EventPage {
+            val page = readPage.events.filter { it.sequence > afterSequence }.take(limit)
+            return EventPage(page, page.lastOrNull()?.sequence ?: afterSequence)
+        }
     }
 
     @Test
@@ -182,7 +191,8 @@ class CommandCoordinatorTest {
     fun reconciliationAcceptsOnlyMatchingReceipt() {
         val req = request()
         val store = StubEventStore(
-            reconciliation = CommandReconciliation.ConfirmedCommitted(receipt(req))
+            reconciliation = CommandReconciliation.ConfirmedCommitted(receipt(req)),
+            readPage = eventPage()
         )
         val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
 
@@ -198,13 +208,53 @@ class CommandCoordinatorTest {
         val store = StubEventStore(
             reconciliation = CommandReconciliation.ConfirmedCommitted(
                 receipt(req, epoch = 2L)
-            )
+            ),
+            readPage = eventPage()
         )
         val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
 
         val result = coordinator.reconcile(req, expectedEventCount = 1)
 
         assertIs<CoordinatedReconciliationResult.ConfirmedCommitted>(result)
+    }
+
+    @Test
+    fun receiptFirstSequenceMustFollowExpectedSequenceTail() {
+        val authority = InMemoryWriterAuthority()
+        val acquired = authority.acquire(workspace, run)
+        val req = request(expectedLastSequence = 5L)
+        val store = StubEventStore(
+            executeResult = CommandExecutionResult.Committed(receipt(req, first = 1L, last = 1L)),
+            readPage = eventPage()
+        )
+        val result = CommandCoordinator(authority, store).execute(req, acquired, events())
+        assertEquals(CoordinatedCommandResult.RecoveryRequired("RECEIPT_MISMATCH"), result)
+    }
+
+    @Test
+    fun committedReceiptRequiresMatchingPersistedEventPayloadAndSource() {
+        val authority = InMemoryWriterAuthority()
+        val acquired = authority.acquire(workspace, run)
+        val req = request()
+        val tampered = WorkCreated(EventId("event-1"), workId = WorkId("tampered-work"))
+        val store = StubEventStore(
+            executeResult = CommandExecutionResult.Committed(receipt(req)),
+            readPage = eventPage(event = tampered)
+        )
+        val result = CommandCoordinator(authority, store).execute(req, acquired, events())
+        assertEquals(CoordinatedCommandResult.RecoveryRequired("EVENT_RANGE_MISMATCH"), result)
+    }
+
+    @Test
+    fun reconciliationRejectsPersistedEventBatchHashMismatch() {
+        val req = request()
+        val tampered = WorkCreated(EventId("event-1"), workId = WorkId("tampered-work"))
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ConfirmedCommitted(receipt(req)),
+            readPage = eventPage(event = tampered)
+        )
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req, expectedEventCount = 1)
+        assertEquals(CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_EVENT_RANGE_MISMATCH"), result)
     }
 
     @Test
