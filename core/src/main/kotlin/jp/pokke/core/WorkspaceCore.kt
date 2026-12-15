@@ -121,10 +121,12 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         }
     }
     private fun workViews(): List<WorkView> = works.map { (id, work) ->
-        val stopViews = work.stopRequests.map { requestId ->
+        val allStopIds = work.stopRequests + work.stopConfirmations + work.interruptionObservations + work.contradictoryStopRequests
+        val stopViews = allStopIds.map { requestId ->
             val confirmed = requestId in work.stopConfirmations
             val interrupted = requestId in work.interruptionObservations
             val resolution = when {
+                requestId !in work.stopRequests -> StopResolution.INCOMPLETE
                 requestId in work.contradictoryStopRequests -> StopResolution.CONTRADICTORY
                 confirmed && interrupted && work.state == WorkState.INTERRUPTED -> StopResolution.CONFIRMED
                 confirmed && interrupted -> StopResolution.CONTRADICTORY
