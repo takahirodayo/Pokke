@@ -56,6 +56,19 @@ def main() -> None:
                    '{}', ?, '2026-12-15T00:00:01Z')""",
         (HASH_A,),
     )
+    expect_integrity_error(
+        "Event catalog entries are immutable",
+        lambda: connection.execute(
+            "UPDATE event_catalog SET schema_version = 9 WHERE event_type = 'WorkCreated'"
+        ),
+    )
+    expect_integrity_error(
+        "WriterEpoch must strictly increase",
+        lambda: connection.execute(
+            "UPDATE writer_state SET writer_epoch = 1 WHERE singleton_id = 1"
+        ),
+    )
+
     connection.execute(
         """INSERT INTO command_receipts
            VALUES ('command-1', ?, 1, 1, 1, 'COMMITTED', NULL, 1,
@@ -148,6 +161,29 @@ def main() -> None:
         ),
     )
 
+    # A writer epoch can advance only while bound to an active ProcessRun.
+    connection.execute("UPDATE writer_state SET writer_epoch = 2 WHERE singleton_id = 1")
+    connection.execute(
+        "UPDATE process_run_index SET status = 'INTERRUPTED', ended_at_utc = ? WHERE process_run_id = 'run-1'",
+        ("2026-12-15T00:05:00Z",),
+    )
+    connection.execute(
+        "INSERT INTO process_run_index VALUES ('run-2', 'workspace-1', '2026-12-15T00:06:00Z', NULL, 'ACTIVE')"
+    )
+    connection.execute(
+        "UPDATE writer_state SET writer_epoch = 3, process_run_id = 'run-2' WHERE singleton_id = 1"
+    )
+    expect_integrity_error(
+        "ProcessRun terminal state cannot be reopened",
+        lambda: connection.execute(
+            "UPDATE process_run_index SET status = 'ACTIVE', ended_at_utc = NULL WHERE process_run_id = 'run-1'"
+        ),
+    )
+    expect_integrity_error(
+        "WriterEpoch ledger cannot be deleted",
+        lambda: connection.execute("DELETE FROM writer_state WHERE singleton_id = 1"),
+    )
+
     connection.execute(
         "INSERT INTO schema_migrations VALUES (1, 'initial-v1', ?, '2026-12-15T00:00:00Z')",
         (HASH_A,),
@@ -163,7 +199,7 @@ def main() -> None:
     print("UNIT-PROD-02A schema validation: PASS")
     print(f"SQLite version: {sqlite3.sqlite_version}")
     print("Validated: Workspace identity, ProcessRun uniqueness, Event/Receipt immutability,")
-    print("closed Event catalog, Action identity, Approval TTL/binding/one-shot, migration ledger.")
+    print("closed Event catalog, Action identity, Approval TTL/binding/one-shot, WriterEpoch fencing, ProcessRun lifecycle, migration ledger.")
 
 
 if __name__ == "__main__":
