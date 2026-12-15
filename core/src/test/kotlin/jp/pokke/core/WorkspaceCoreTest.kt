@@ -120,7 +120,7 @@ class WorkspaceCoreTest {
         val diagnostic = c.restrictedDiagnostic()
         assertEquals(IntegrityStatus.RESTRICTED, diagnostic.status)
         assertEquals(IntegrityFaultCode.EXPLICIT_FAULT, diagnostic.faultCode)
-        assertTrue(c.viewFor(humanPrincipal).rounds.isEmpty())
+        assertFailsWith<DomainViolation> { c.viewFor(humanPrincipal) }
         assertFailsWith<DomainViolation> {
             c.append(2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
         }
