@@ -1,0 +1,232 @@
+package jp.pokke.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+
+class CommandCoordinatorTest {
+    private val workspace = WorkspaceId("workspace-1")
+    private val run = ProcessRunId("run-1")
+    private val hash = CanonicalRequestHash("a".repeat(64))
+
+    private fun request(
+        commandId: String = "command-1",
+        epoch: Long = 1L
+    ) = CommandRequest(
+        workspaceId = workspace,
+        commandId = CommandId(commandId),
+        requestHash = hash,
+        expectedLastSequence = 0L,
+        writerEpoch = WriterEpoch(epoch),
+        processRunId = run
+    )
+
+    private fun claim(epoch: Long = 1L, processRunId: ProcessRunId = run) =
+        WriterClaim(workspace, processRunId, WriterEpoch(epoch))
+
+    private fun events() = listOf(
+        PendingEvent(
+            WorkCreated(EventId("event-1"), workId = WorkId("work-1")),
+            EventSourceKind.HUMAN,
+            "human-1"
+        )
+    )
+
+    private fun receipt(
+        request: CommandRequest,
+        commandId: CommandId = request.commandId,
+        first: Long = 1L,
+        last: Long = 1L,
+        epoch: Long = request.writerEpoch.value
+    ) = CommandReceipt(
+        commandId = commandId,
+        requestHash = request.requestHash,
+        firstSequence = first,
+        lastSequence = last,
+        writerEpoch = WriterEpoch(epoch),
+        processRunId = request.processRunId,
+        resultCode = "COMMITTED",
+        canonicalizationVersion = request.canonicalizationVersion
+    )
+
+    private class StubEventStore(
+        var executeResult: CommandExecutionResult = CommandExecutionResult.Rejected("UNSET"),
+        var reconciliation: CommandReconciliation = CommandReconciliation.RemainsUnknown("unknown"),
+        var throwOnExecute: Boolean = false
+    ) : TransactionalEventStore {
+        var executeCalls = 0
+        var reconcileCalls = 0
+
+        override fun execute(request: CommandRequest, events: List<PendingEvent>): CommandExecutionResult {
+            executeCalls++
+            if (throwOnExecute) throw IllegalStateException("simulated ambiguous provider failure")
+            return executeResult
+        }
+
+        override fun reconcile(
+            commandId: CommandId,
+            requestHash: CanonicalRequestHash
+        ): CommandReconciliation {
+            reconcileCalls++
+            return reconciliation
+        }
+
+        override fun readEvents(afterSequence: Long, limit: Int) =
+            EventPage(emptyList(), afterSequence)
+    }
+
+    @Test
+    fun validClaimCommitsAndReceiptIsChecked() {
+        val authority = InMemoryWriterAuthority()
+        val acquired = authority.acquire(workspace, run)
+        val store = InMemoryTransactionalEventStore()
+        val coordinator = CommandCoordinator(authority, store)
+
+        val result = coordinator.execute(request(), acquired, events())
+
+        assertIs<CoordinatedCommandResult.Committed>(result)
+        assertEquals(1, store.snapshot().first.size)
+        assertEquals(1, store.snapshot().second.size)
+    }
+
+    @Test
+    fun staleWriterIsRejectedBeforeStoreIsCalled() {
+        val authority = InMemoryWriterAuthority()
+        val stale = authority.acquire(workspace, run)
+        authority.acquire(workspace, ProcessRunId("run-2"))
+        val store = StubEventStore()
+        val coordinator = CommandCoordinator(authority, store)
+
+        val result = coordinator.execute(request(), stale, events())
+
+        assertEquals(CoordinatedCommandResult.Rejected("STALE_WRITER"), result)
+        assertEquals(0, store.executeCalls)
+    }
+
+    @Test
+    fun claimMustMatchWorkspaceRunAndEpochInRequest() {
+        val authority = InMemoryWriterAuthority()
+        val acquired = authority.acquire(workspace, run)
+        val store = StubEventStore()
+        val coordinator = CommandCoordinator(authority, store)
+
+        val result = coordinator.execute(request(epoch = 2L), acquired, events())
+
+        assertEquals(CoordinatedCommandResult.Rejected("WRITER_CLAIM_MISMATCH"), result)
+        assertEquals(0, store.executeCalls)
+    }
+
+    @Test
+    fun emptyBatchIsRejectedBeforeStoreIsCalled() {
+        val authority = InMemoryWriterAuthority()
+        val acquired = authority.acquire(workspace, run)
+        val store = StubEventStore()
+        val coordinator = CommandCoordinator(authority, store)
+
+        val result = coordinator.execute(request(), acquired, emptyList())
+
+        assertEquals(CoordinatedCommandResult.Rejected("EMPTY_EVENT_BATCH"), result)
+        assertEquals(0, store.executeCalls)
+    }
+
+    @Test
+    fun mismatchedReceiptRequiresRecoveryAndIsNotReportedCommitted() {
+        val authority = InMemoryWriterAuthority()
+        val acquired = authority.acquire(workspace, run)
+        val req = request()
+        val store = StubEventStore(
+            executeResult = CommandExecutionResult.Committed(
+                receipt(req, commandId = CommandId("different-command"))
+            )
+        )
+        val coordinator = CommandCoordinator(authority, store)
+
+        val result = coordinator.execute(req, acquired, events())
+
+        assertEquals(CoordinatedCommandResult.RecoveryRequired("RECEIPT_MISMATCH"), result)
+        assertEquals(1, store.executeCalls)
+    }
+
+    @Test
+    fun receiptSequenceRangeMustMatchEventBatchSize() {
+        val authority = InMemoryWriterAuthority()
+        val acquired = authority.acquire(workspace, run)
+        val req = request()
+        val store = StubEventStore(
+            executeResult = CommandExecutionResult.Committed(receipt(req, first = 1L, last = 2L))
+        )
+        val coordinator = CommandCoordinator(authority, store)
+
+        val result = coordinator.execute(req, acquired, events())
+
+        assertEquals(CoordinatedCommandResult.RecoveryRequired("RECEIPT_MISMATCH"), result)
+    }
+
+    @Test
+    fun storeExceptionBecomesCommitUnknownWithoutAutomaticRetry() {
+        val authority = InMemoryWriterAuthority()
+        val acquired = authority.acquire(workspace, run)
+        val store = StubEventStore(throwOnExecute = true)
+        val coordinator = CommandCoordinator(authority, store)
+
+        val result = coordinator.execute(request(), acquired, events())
+
+        assertEquals(
+            CoordinatedCommandResult.CommitUnknown("store-exception:command-1"),
+            result
+        )
+        assertEquals(1, store.executeCalls)
+    }
+
+    @Test
+    fun reconciliationAcceptsOnlyMatchingReceipt() {
+        val req = request()
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ConfirmedCommitted(receipt(req))
+        )
+        val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
+
+        val result = coordinator.reconcile(req, expectedEventCount = 1)
+
+        assertIs<CoordinatedReconciliationResult.ConfirmedCommitted>(result)
+        assertEquals(1, store.reconcileCalls)
+    }
+
+    @Test
+    fun reconciliationRejectsReceiptWithDifferentCommandId() {
+        val req = request()
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ConfirmedCommitted(
+                receipt(req, commandId = CommandId("other"))
+            )
+        )
+        val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
+
+        val result = coordinator.reconcile(req, expectedEventCount = 1)
+
+        assertEquals(
+            CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_RECEIPT_MISMATCH"),
+            result
+        )
+    }
+
+    @Test
+    fun reconciliationPreservesUnknownAndNotCommittedAsDistinctFacts() {
+        val req = request()
+        val unknownStore = StubEventStore(
+            reconciliation = CommandReconciliation.RemainsUnknown("provider-unavailable")
+        )
+        val notCommittedStore = StubEventStore(
+            reconciliation = CommandReconciliation.ConfirmedNotCommitted("no-receipt-and-no-event-evidence")
+        )
+
+        assertEquals(
+            CoordinatedReconciliationResult.Unknown("provider-unavailable"),
+            CommandCoordinator(InMemoryWriterAuthority(), unknownStore).reconcile(req)
+        )
+        assertEquals(
+            CoordinatedReconciliationResult.ConfirmedNotCommitted("no-receipt-and-no-event-evidence"),
+            CommandCoordinator(InMemoryWriterAuthority(), notCommittedStore).reconcile(req)
+        )
+    }
+}

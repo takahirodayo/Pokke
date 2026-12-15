@@ -67,3 +67,26 @@ Before Unit completion:
 - cover same/different CommandId hash, stale sequence, stale epoch, duplicate EventId, Receipt/Event mismatch, commit-ack loss, approval one-shot and process restart;
 - add negative controls and mutation evidence;
 - obtain the required independent review. If an independent evaluator is unavailable, mark NotVerified.
+
+## CommandCoordinator boundary (storage-neutral)
+
+`CommandCoordinator` performs a preflight WriterAuthority check, snapshots the
+pending event batch, and invokes the TransactionalEventStore exactly once.
+The preflight is not a fencing guarantee: the provider MUST re-check Workspace,
+ProcessRun and WriterEpoch inside the atomic Event + Receipt transaction.
+
+A store exception is conservatively surfaced as CommitUnknown because the caller
+cannot infer whether the provider committed before acknowledgement failed.
+No automatic retry is performed. Reconciliation is read-only and preserves
+ConfirmedCommitted, ConfirmedNotCommitted and RemainsUnknown as distinct facts.
+
+A returned Receipt is checked against CommandId, RequestHash,
+canonicalizationVersion, monotonic WriterEpoch, and (when known) the expected
+event count. Any mismatch becomes RecoveryRequired; it is never reported as
+Committed. Historical receipts from an earlier WriterEpoch are accepted when
+the retry request carries the same or a later epoch. ProcessRunId is retained
+as provenance and is not required to equal the retrying ProcessRun.
+
+Mutable event collections are snapshotted before passing them to the store.
+This currently includes RoundOpened.requiredReviewers. This layer does not
+validate domain authorization or implement a persistence provider.
