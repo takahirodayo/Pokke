@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class RecoveryCoordinatorTest {
@@ -33,11 +34,14 @@ class RecoveryCoordinatorTest {
         action: ActionId? = null,
         grant: ApprovalGrant? = null,
         commandId: String = "recovery-command-1"
-    ) = RecoveryResolutionCommand(
-        CommandId(commandId), hash, incidentRef, resolution, evidence,
-        "Reviewed evidence and recovery decision", human, BodyRef("reauth-proof"), 500L,
-        action, grant
-    )
+    ): RecoveryResolutionCommand {
+        val unbound = RecoveryResolutionCommand(
+            CommandId(commandId), CanonicalRequestHash("0".repeat(64)), incidentRef, resolution, evidence,
+            "Reviewed evidence and recovery decision", human, BodyRef("reauth-proof"), 500L,
+            action, grant
+        )
+        return unbound.copy(requestHash = RecoveryResolutionHasher.hash(unbound))
+    }
 
     private class AllowSecurity : RecoverySecurityVerifier {
         var ownerAllowed = true
@@ -75,6 +79,7 @@ class RecoveryCoordinatorTest {
         var failBeforeCommit = false
         var loseNextAcknowledgement = false
         var appendCalls = 0
+        var reconcileCalls = 0
         var forceUnknownReconciliation = false
 
         override fun loadIncident(incidentRef: String): RecoveryIncidentSnapshot? =
@@ -114,6 +119,7 @@ class RecoveryCoordinatorTest {
         override fun reconcile(
             commandId: CommandId, requestHash: CanonicalRequestHash
         ): RecoveryAppendReconciliation {
+            reconcileCalls++
             if (forceUnknownReconciliation) return RecoveryAppendReconciliation.RemainsUnknown("test-oracle:recovery-unknown")
             val record = byCommand[commandId] ?: return RecoveryAppendReconciliation.ConfirmedNotApplied(
                 "test-oracle:no-record:" + commandId.value
@@ -297,11 +303,32 @@ class RecoveryCoordinatorTest {
         assertEquals(1, store.appendCalls)
     }
 
+    @Test fun recoveryRequestHashBindsAllSemanticInputs() {
+        val original = command()
+        val changedReason = original.copy(reason = "different reason")
+        val changedEvidence = original.copy(
+            evidence = listOf(RecoveryEvidenceReference(BodyRef("other-evidence"), RecoveryEvidenceKind.EXECUTOR_ATTESTED_NOT_EXECUTED))
+        )
+        val changedResolution = original.copy(resolution = RecoveryResolutionKind.ABANDONED_WITH_RISK_ACCEPTED)
+        assertNotEquals(RecoveryResolutionHasher.hash(original), RecoveryResolutionHasher.hash(changedReason))
+        assertNotEquals(RecoveryResolutionHasher.hash(original), RecoveryResolutionHasher.hash(changedEvidence))
+        assertNotEquals(RecoveryResolutionHasher.hash(original), RecoveryResolutionHasher.hash(changedResolution))
+    }
+
+    @Test fun mismatchedRecoveryRequestHashIsRejectedBeforeStoreOrVerifierCalls() {
+        val (coordinator, store, security) = coordinator()
+        val changed = command().copy(reason = "tampered reason")
+        assertEquals(RecoveryResolutionResult.Conflict("REQUEST_HASH_MISMATCH"), coordinator.resolve(changed))
+        assertEquals(0, store.reconcileCalls)
+        assertEquals(0, store.appendCalls)
+        assertEquals(0, security.ownerChecks)
+    }
+
     @Test fun sameCommandDifferentHashConflicts() {
         val (coordinator, store) = coordinator()
         coordinator.resolve(command())
         val changed = command().copy(requestHash = CanonicalRequestHash("c".repeat(64)))
-        assertEquals(RecoveryResolutionResult.Conflict("COMMAND_ID_HASH_MISMATCH"), coordinator.resolve(changed))
+        assertEquals(RecoveryResolutionResult.Conflict("REQUEST_HASH_MISMATCH"), coordinator.resolve(changed))
         assertEquals(1, store.records().size)
     }
 
