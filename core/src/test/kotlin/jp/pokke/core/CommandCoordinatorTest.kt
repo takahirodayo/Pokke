@@ -97,6 +97,29 @@ class CommandCoordinatorTest {
         assertEquals(1, store.snapshot().first.size)
         assertEquals(1, store.snapshot().second.size)
     }
+    @Test
+    fun freshCommitReceiptMustMatchRequestWriterEpochAndProcessRun() {
+        val req = request()
+        val mismatchedReceipts = listOf(
+            receipt(req).copy(writerEpoch = WriterEpoch(2L)),
+            receipt(req).copy(processRunId = ProcessRunId("different-run"))
+        )
+
+        mismatchedReceipts.forEach { mismatchedReceipt ->
+            val authority = InMemoryWriterAuthority()
+            val acquired = authority.acquire(workspace, run)
+            val store = StubEventStore(
+                executeResult = CommandExecutionResult.Committed(mismatchedReceipt),
+                readPage = eventPage()
+            )
+            val result = CommandCoordinator(authority, store).execute(req, acquired, events())
+            assertEquals(
+                CoordinatedCommandResult.RecoveryRequired("RECEIPT_WRITER_BINDING_MISMATCH"),
+                result
+            )
+        }
+    }
+
 
     @Test
     fun staleWriterIsRejectedBeforeStoreIsCalled() {
