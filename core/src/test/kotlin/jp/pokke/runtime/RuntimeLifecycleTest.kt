@@ -151,6 +151,39 @@ class RuntimeLifecycleTest {
         assertEquals(3, seen.size)
     }
 
+    @Test fun observer_failure_poisons_event_gate_without_retrying_delivery() {
+        val generation = GenerationId("observer-failure-g1")
+        val gate = GenerationEventGate(generation) {
+            throw IllegalStateException("observer failed")
+        }
+
+        assertIs<IllegalStateException>(
+            runCatching { gate.emit(GenerationEvent.Started(generation)) }.exceptionOrNull()
+        )
+        assertFalse(gate.emit(GenerationEvent.Started(generation)))
+        assertFalse(gate.emit(GenerationEvent.TokenDelta(generation, "must-not-deliver")))
+        assertFalse(gate.emit(GenerationEvent.Completed(generation, "STOP")))
+        assertFalse(gate.hasTerminalEvent())
+    }
+
+    @Test fun terminal_observer_failure_does_not_allow_terminal_redelivery() {
+        val generation = GenerationId("terminal-observer-failure-g1")
+        val gate = GenerationEventGate(generation) { event ->
+            if (event is GenerationEvent.Completed) {
+                throw IllegalStateException("terminal observer failed")
+            }
+        }
+
+        assertTrue(gate.emit(GenerationEvent.Started(generation)))
+        assertIs<IllegalStateException>(
+            runCatching {
+                gate.emit(GenerationEvent.Completed(generation, "STOP"))
+            }.exceptionOrNull()
+        )
+        assertTrue(gate.hasTerminalEvent())
+        assertFalse(gate.emit(GenerationEvent.Completed(generation, "STOP")))
+    }
+
     @Test fun operation_ids_cannot_be_reused_across_open_and_close() {
         val lifecycle = ready()
         assertFalse(lifecycle.beginClose(openId))
