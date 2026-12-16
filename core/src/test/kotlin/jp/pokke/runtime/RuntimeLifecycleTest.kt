@@ -156,22 +156,29 @@ class RuntimeLifecycleTest {
 
 
 
-    @Test fun generation_event_gate_requires_one_started_before_chunks_and_terminal() {
+    @Test fun generation_event_gate_poisons_on_event_before_started() {
         val seen = mutableListOf<GenerationEvent>()
-        val generation = GenerationId("protocol-g1")
+        val generation = GenerationId("protocol-before-start-g1")
         val gate = GenerationEventGate(generation) { seen += it }
 
         assertFalse(gate.emit(GenerationEvent.TokenDelta(generation, "early")))
+        assertFalse(gate.emit(GenerationEvent.Started(generation)))
         assertFalse(gate.emit(GenerationEvent.Completed(generation, "STOP")))
+        assertTrue(seen.isEmpty())
+        assertFalse(gate.hasTerminalEvent())
+    }
+
+    @Test fun generation_event_gate_poisons_on_duplicate_started() {
+        val seen = mutableListOf<GenerationEvent>()
+        val generation = GenerationId("protocol-duplicate-start-g1")
+        val gate = GenerationEventGate(generation) { seen += it }
+
         assertTrue(gate.emit(GenerationEvent.Started(generation)))
         assertFalse(gate.emit(GenerationEvent.Started(generation)))
-        assertTrue(gate.emit(GenerationEvent.TokenDelta(generation, "body")))
-        assertTrue(gate.emit(GenerationEvent.Completed(generation, "STOP")))
-        assertFalse(gate.emit(GenerationEvent.Failed(
-            generation,
-            RuntimeFailure(RuntimeErrorCode.GENERATION_FAILED),
-        )))
-        assertEquals(3, seen.size)
+        assertFalse(gate.emit(GenerationEvent.TokenDelta(generation, "must-not-deliver")))
+        assertFalse(gate.emit(GenerationEvent.Completed(generation, "STOP")))
+        assertEquals(1, seen.size)
+        assertFalse(gate.hasTerminalEvent())
     }
 
     @Test fun reentrant_observer_delivery_poisons_event_gate() {
