@@ -77,6 +77,29 @@ class RuntimeLifecycleTest {
         assertTrue(lifecycle.beginGeneration(GenerationId("g2")))
     }
 
+    @Test fun conversation_reset_failure_faults_and_requires_close_before_reopen() {
+        val lifecycle = ready()
+        val generation = GenerationId("reset-failure-g1")
+        assertTrue(lifecycle.beginGeneration(generation))
+        assertEquals(CancelRequestResult.Accepted, lifecycle.requestCancel(generation))
+        assertTrue(lifecycle.generationCancelled(generation))
+
+        assertTrue(lifecycle.conversationResetFailed(generation))
+        assertEquals(RuntimePhase.FAULTED, lifecycle.snapshot().phase)
+        assertEquals(
+            RuntimeErrorCode.CONVERSATION_RESET_FAILED,
+            lifecycle.snapshot().failure?.code,
+        )
+        assertFalse(lifecycle.conversationRecreated(generation))
+        assertFalse(lifecycle.beginGeneration(GenerationId("reset-failure-g2")))
+        assertFalse(lifecycle.beginOpen(OperationId("open-2"), model))
+
+        val closeId = OperationId("close-after-reset-failure")
+        assertTrue(lifecycle.beginClose(closeId))
+        assertTrue(lifecycle.closeSucceeded(closeId))
+        assertTrue(lifecycle.beginOpen(OperationId("open-2"), model))
+    }
+
     @Test fun missing_terminal_event_faults_and_blocks_new_work() {
         val lifecycle = ready()
         val generation = GenerationId("g1")
