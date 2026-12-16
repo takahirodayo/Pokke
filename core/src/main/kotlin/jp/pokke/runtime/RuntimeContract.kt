@@ -231,6 +231,19 @@ class RuntimeLifecycle {
     }
 
     @Synchronized
+    fun conversationResetFailed(
+        cancelledGenerationId: GenerationId,
+        error: RuntimeFailure = RuntimeFailure(RuntimeErrorCode.CONVERSATION_RESET_FAILED),
+    ): Boolean {
+        if (phase != RuntimePhase.RESET_REQUIRED ||
+            invalidatedGeneration != cancelledGenerationId
+        ) return false
+        phase = RuntimePhase.FAULTED
+        failure = error
+        return true
+    }
+
+    @Synchronized
     fun generationFailed(generationId: GenerationId, error: RuntimeFailure): Boolean =
         faultGeneration(generationId, error)
 
