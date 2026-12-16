@@ -145,3 +145,27 @@ test("既存イベントは変更せず、新規IDも既存IDと重複しない"
   assert.notEqual(created.payload.threadId, existing[0].payload.threadId);
   assert.equal(store.getState().threads.length, 2);
 });
+
+
+test("スレッド一覧は最終メッセージ時刻の新しい順に並ぶ", () => {
+  const { store } = makeStore();
+  const older = store.createThread("先に作成");
+  const newer = store.createThread("後に作成");
+  store.addMessage(older.payload.threadId, "自分", "後から更新");
+  const ids = store.getState().threads.map(x => x.id);
+  assert.equal(ids[0], older.payload.threadId);
+  assert.equal(ids[1], newer.payload.threadId);
+  assert.ok(store.getState().threads[0].lastActivityAt > store.getState().threads[1].lastActivityAt);
+});
+
+test("Activity表示文言は内部enum値を露出しない", () => {
+  const { store } = makeStore();
+  const work = store.createWork("テスト作業", "自分");
+  store.changeWorkStatus(work.payload.workId, "interrupted");
+  const doc = store.createDeliverable("テスト資料", "説明", "自分");
+  store.recordAcceptance(doc.payload.deliverableId, "pending");
+  const texts = store.getState().activities.map(x => x.text).join(" ");
+  assert.match(texts, /中断中/);
+  assert.match(texts, /確認待ち/);
+  assert.doesNotMatch(texts, /interrupted|pending/);
+});
