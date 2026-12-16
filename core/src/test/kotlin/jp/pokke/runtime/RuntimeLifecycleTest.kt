@@ -174,6 +174,22 @@ class RuntimeLifecycleTest {
         assertEquals(3, seen.size)
     }
 
+    @Test fun reentrant_observer_delivery_poisons_event_gate() {
+        val generation = GenerationId("reentrant-g1")
+        lateinit var gate: GenerationEventGate
+        gate = GenerationEventGate(generation) { event ->
+            if (event is GenerationEvent.Started) {
+                gate.emit(GenerationEvent.TokenDelta(generation, "nested"))
+            }
+        }
+
+        assertIs<IllegalStateException>(
+            runCatching { gate.emit(GenerationEvent.Started(generation)) }.exceptionOrNull()
+        )
+        assertFalse(gate.emit(GenerationEvent.TokenDelta(generation, "later")))
+        assertFalse(gate.emit(GenerationEvent.Completed(generation, "STOP")))
+    }
+
     @Test fun generation_id_mismatch_poisons_event_gate() {
         val generation = GenerationId("expected-g1")
         val gate = GenerationEventGate(generation) { }
