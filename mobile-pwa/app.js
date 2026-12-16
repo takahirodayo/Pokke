@@ -1,5 +1,5 @@
-import { initializeStore } from "./bootstrap.js";
-import { seedStore } from "./store.js";
+import { initializeStore, restoreEvents, BACKUP_STORAGE_KEY } from "./bootstrap.js";
+import { seedStore, STORAGE_KEY } from "./store.js";
 import { isModalSubmit } from "./modal.js";
 
 let storage = null;
@@ -61,6 +61,7 @@ function renderInitializationError() {
       : "初期化中に保存エラーが発生しました。既存データを自動削除・初期化していません。";
   app.innerHTML = '<div class="empty-state"><div class="empty-icon">!</div><h2>保存データを開けません</h2><p>' + esc(message) + '</p><p class="subcopy">データ保護のため、サンプルデータへの自動リセットは行いません。</p>' +
     (recoveryRaw !== null && recoveryRaw !== undefined ? '<button class="secondary-button" data-action="export-recovery">読み取れた元データを書き出す</button>' : '') +
+    (storage ? '<button class="primary-button" data-action="import">検証済みJSONから復元</button>' : '') +
     '</div>';
 }
 
@@ -197,10 +198,13 @@ function renderDocs(state) {
 
 function renderSettings() {
   const count = store.readEvents().length;
+  const hasBackup = storage.getItem(BACKUP_STORAGE_KEY) !== null;
   return '<div class="page-head"><div><div class="eyebrow">Preferences</div><h1>設定</h1><p class="subcopy">この試作版の保存・データ管理。</p></div></div>' +
     '<div class="notice-box">Pokke モバイル試作版<br>AI Runtime・外部送信・クラウド同期は未接続です。すべての操作はこのブラウザ内で完結します。</div>' +
     '<div class="section-head"><h2>保存データ</h2></div><div class="surface-card settings-card"><div class="setting-row"><span>保存先</span><span class="setting-value">この端末のブラウザ</span></div><div class="setting-row"><span>イベント記録</span><span class="setting-value">' + count + '件</span></div><div class="setting-row"><span>同期</span><span class="setting-value">未接続（ローカルのみ）</span></div></div>' +
-    '<div class="section-head"><h2>データ操作</h2></div><div class="surface-card settings-card"><div class="setting-row"><span>イベント履歴をエクスポート</span><button class="secondary-button small-button" data-action="export">JSON保存</button></div><div class="setting-row"><span>サンプル状態に戻す</span><button class="danger-button small-button" data-action="reset">リセット</button></div></div>' +
+    '<div class="section-head"><h2>データ操作</h2></div><div class="surface-card settings-card"><div class="setting-row"><span>イベント履歴をエクスポート</span><button class="secondary-button small-button" data-action="export">JSON保存</button></div><div class="setting-row"><span>JSONバックアップから復元</span><button class="secondary-button small-button" data-action="import">読み込む</button></div>' +
+    (hasBackup ? '<div class="setting-row"><span>置換前バックアップ</span><button class="quiet-button small-button" data-action="export-backup">保存</button></div>' : '') +
+    '<div class="setting-row"><span>サンプル状態に戻す</span><button class="danger-button small-button" data-action="reset">リセット</button></div></div>' +
     '<div class="surface-card danger-zone" style="padding:14px"><div class="card-title">データについて</div><p class="card-desc">ブラウザのデータ削除・別端末への移行では、保存内容が失われる場合があります。定期的にJSONをエクスポートしてください。エクスポートにはスレッド本文が含まれます。</p></div><p class="subcopy" style="text-align:center;margin-top:22px">Pokke · Local prototype 0.1</p>';
 }
 
@@ -281,11 +285,45 @@ function recordAcceptance(id, result) {
   }, "記録する");
 }
 
-function exportEvents() {
-  const blob = new Blob([JSON.stringify({ format:"pokke-event-export-v1", exportedAt:new Date().toISOString(), events:store.readEvents() }, null, 2)], { type:"application/json" });
+function downloadJson(raw, filename) {
+  const blob = new Blob([raw], { type:"application/json" });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement("a"); a.href = url; a.download = "pokke-local-data.json"; a.click(); URL.revokeObjectURL(url);
+  const a = document.createElement("a"); a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportEvents() {
+  const raw = JSON.stringify({ format:"pokke-event-export-v1", exportedAt:new Date().toISOString(), events:store.readEvents() }, null, 2);
+  downloadJson(raw, "pokke-local-data.json");
   toast("JSONを書き出しました");
+}
+
+function exportBackupRaw() {
+  const raw = storage.getItem(BACKUP_STORAGE_KEY);
+  if (raw === null) { toast("バックアップはありません"); return; }
+  downloadJson(raw, "pokke-before-restore-backup.json");
+  toast("置換前バックアップを書き出しました");
+}
+
+function chooseImportFile() {
+  if (!storage) { toast("このブラウザの保存領域を利用できません", true); return; }
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "application/json,.json";
+  input.addEventListener("change", async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const result = restoreEvents(storage, await file.text());
+      toast(result.backupSaved
+        ? result.eventCount + "件を復元しました。置換前データはバックアップ済みです。"
+        : result.eventCount + "件を復元しました。");
+      window.location.reload();
+    } catch (error) {
+      toast("復元できませんでした: " + error.message, true);
+    }
+  }, { once:true });
+  input.click();
 }
 
 document.querySelector(".bottom-nav").addEventListener("click", event => {
@@ -299,6 +337,11 @@ app.addEventListener("click", event => {
   if (!target) return;
   if (target.dataset.action === "export-recovery") {
     try { exportRecoveryRaw(); } catch (error) { showStorageFailure(error); }
+    return;
+  }
+  if (target.dataset.action === "import") { chooseImportFile(); return; }
+  if (target.dataset.action === "export-backup") {
+    try { exportBackupRaw(); } catch (error) { toast("バックアップを書き出せませんでした", true); }
     return;
   }
   if (!store) return;
@@ -325,8 +368,10 @@ app.addEventListener("click", event => {
   if (action === "export") exportEvents();
   if (action === "reset") {
     openModal("サンプル状態に戻す", '<p class="subcopy">現在の端末内データを削除し、初期サンプルに戻します。この操作は元に戻せません。</p>', () => {
-      storage.removeItem("pokke.local.event-store.v1");
-      seedStore(store); showView("inbox"); toast("サンプル状態に戻しました");
+      const currentRaw = storage.getItem(STORAGE_KEY);
+      if (currentRaw !== null) storage.setItem(BACKUP_STORAGE_KEY, currentRaw);
+      storage.removeItem(STORAGE_KEY);
+      seedStore(store); showView("inbox"); toast("サンプル状態に戻しました。直前のデータはバックアップに保存しました");
     }, "リセットする");
   }
   if (action === "modal-cancel") modal.close();
