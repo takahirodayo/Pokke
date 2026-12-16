@@ -5,6 +5,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 
 class RuntimeLifecycleTest {
     private val model = ModelRef("tiny-model", "v1", "a".repeat(64))
@@ -127,6 +129,37 @@ class RuntimeLifecycleTest {
         assertTrue(gate.hasTerminalEvent())
         assertEquals(3, seen.size)
         assertIs<GenerationEvent.Completed>(seen.last())
+    }
+
+
+    @Test fun operation_ids_cannot_be_reused_across_open_and_close() {
+        val lifecycle = ready()
+        assertFalse(lifecycle.beginClose(openId))
+        val closeId = OperationId("close-1")
+        assertTrue(lifecycle.beginClose(closeId))
+        assertTrue(lifecycle.closeSucceeded(closeId))
+        assertFalse(lifecycle.beginOpen(openId, model))
+        assertTrue(lifecycle.beginOpen(OperationId("open-2"), model))
+    }
+
+    @Test fun concurrent_generation_starts_allow_exactly_one_winner() {
+        val lifecycle = ready()
+        val workers = 12
+        val gate = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(workers)
+        try {
+            val attempts = (1..workers).map { index ->
+                pool.submit<Boolean> {
+                    gate.await()
+                    lifecycle.beginGeneration(GenerationId("parallel-$index"))
+                }
+            }
+            gate.countDown()
+            assertEquals(1, attempts.count { it.get() })
+            assertEquals(RuntimePhase.GENERATING, lifecycle.snapshot().phase)
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     @Test fun runtime_options_reject_automatic_tool_execution() {
