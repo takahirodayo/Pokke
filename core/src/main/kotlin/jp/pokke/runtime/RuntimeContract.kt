@@ -294,18 +294,23 @@ class GenerationEventGate(
     private val generationId: GenerationId,
     private val observer: GenerationObserver,
 ) {
+    private var startedObserved = false
     private var terminalObserved = false
 
     @Synchronized
     fun emit(event: GenerationEvent): Boolean {
         require(event.generationId == generationId) { "Generation ID mismatch." }
         if (terminalObserved) return false
+        if (event !is GenerationEvent.Started && !startedObserved) return false
         when (event) {
+            is GenerationEvent.Started -> {
+                if (startedObserved) return false
+                startedObserved = true
+            }
             is GenerationEvent.Completed,
             is GenerationEvent.Failed,
             is GenerationEvent.Cancelled,
             is GenerationEvent.TerminalUnknown -> terminalObserved = true
-            is GenerationEvent.Started,
             is GenerationEvent.TokenDelta -> Unit
         }
         observer.onEvent(event)
