@@ -296,11 +296,12 @@ class GenerationEventGate(
 ) {
     private var startedObserved = false
     private var terminalObserved = false
+    private var observerFailed = false
 
     @Synchronized
     fun emit(event: GenerationEvent): Boolean {
         require(event.generationId == generationId) { "Generation ID mismatch." }
-        if (terminalObserved) return false
+        if (terminalObserved || observerFailed) return false
         if (event !is GenerationEvent.Started && !startedObserved) return false
         when (event) {
             is GenerationEvent.Started -> {
@@ -313,7 +314,14 @@ class GenerationEventGate(
             is GenerationEvent.TerminalUnknown -> terminalObserved = true
             is GenerationEvent.TokenDelta -> Unit
         }
-        observer.onEvent(event)
+        try {
+            observer.onEvent(event)
+        } catch (failure: Throwable) {
+            // The event has already been consumed. Poison the gate rather than delivering
+            // later events into an observer whose state may now be inconsistent.
+            observerFailed = true
+            throw failure
+        }
         return true
     }
 
