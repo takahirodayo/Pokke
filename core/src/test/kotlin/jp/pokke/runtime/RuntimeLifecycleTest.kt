@@ -135,4 +135,97 @@ class RuntimeLifecycleTest {
             runCatching { RuntimeOptions(automaticToolCalling = true) }.exceptionOrNull()
         )
     }
+
+    @Test fun fake_port_does_not_report_cancelled_until_terminal_observation() {
+        val port = FakeRuntimePort()
+        val events = mutableListOf<GenerationEvent>()
+        val openObserver = object : RuntimeOpenObserver {
+            override fun onOpened(operationId: OperationId, model: ModelRef) = Unit
+            override fun onFailed(operationId: OperationId, failure: RuntimeFailure) {
+                error("Unexpected open failure: $failure")
+            }
+        }
+        val openId = port.open(model, RuntimeOptions(), openObserver)
+        port.confirmOpen(openId)
+        val generation = port.start(GenerationRequest("hello", 16)) { events += it }
+
+        assertEquals(CancelRequestResult.Accepted, port.cancel(generation))
+        assertEquals(listOf(GenerationEvent.Started(generation)), events)
+        assertEquals(RuntimePhase.CANCELLING, port.snapshot().phase)
+
+        port.confirmCancelled(generation)
+        assertEquals(GenerationEvent.Cancelled(generation), events.last())
+        assertEquals(RuntimePhase.RESET_REQUIRED, port.snapshot().phase)
+        port.recreateConversation(generation)
+        assertEquals(RuntimePhase.READY, port.snapshot().phase)
+    }
+}
+
+private class FakeRuntimePort : RuntimePort {
+    private val lifecycle = RuntimeLifecycle()
+    private var sequence = 0
+    private var openOperation: OperationId? = null
+    private var closeOperation: OperationId? = null
+    private var openObserver: RuntimeOpenObserver? = null
+    private var closeObserver: RuntimeCloseObserver? = null
+    private var eventGate: GenerationEventGate? = null
+    private var model: ModelRef? = null
+
+    override fun snapshot() = lifecycle.snapshot()
+
+    override fun open(
+        model: ModelRef,
+        options: RuntimeOptions,
+        observer: RuntimeOpenObserver,
+    ): OperationId {
+        val id = OperationId("fake-open-${++sequence}")
+        check(lifecycle.beginOpen(id, model))
+        this.model = model
+        openOperation = id
+        openObserver = observer
+        return id
+    }
+
+    fun confirmOpen(id: OperationId) {
+        check(lifecycle.openSucceeded(id))
+        openObserver?.onOpened(id, requireNotNull(model))
+        openObserver = null
+        openOperation = null
+    }
+
+    override fun start(request: GenerationRequest, observer: GenerationObserver): GenerationId {
+        val id = GenerationId("fake-generation-${++sequence}")
+        check(lifecycle.beginGeneration(id))
+        eventGate = GenerationEventGate(id, observer)
+        check(requireNotNull(eventGate).emit(GenerationEvent.Started(id)))
+        return id
+    }
+
+    override fun cancel(generationId: GenerationId) = lifecycle.requestCancel(generationId)
+
+    fun confirmCancelled(id: GenerationId) {
+        check(lifecycle.generationCancelled(id))
+        check(requireNotNull(eventGate).emit(GenerationEvent.Cancelled(id)))
+    }
+
+    fun recreateConversation(id: GenerationId) {
+        check(lifecycle.conversationRecreated(id))
+        eventGate = null
+    }
+
+    override fun close(observer: RuntimeCloseObserver): OperationId {
+        val id = OperationId("fake-close-${++sequence}")
+        check(lifecycle.beginClose(id))
+        closeOperation = id
+        closeObserver = observer
+        return id
+    }
+
+    fun confirmClose(id: OperationId) {
+        check(lifecycle.closeSucceeded(id))
+        closeObserver?.onClosed(id)
+        closeObserver = null
+        closeOperation = null
+        model = null
+    }
 }
