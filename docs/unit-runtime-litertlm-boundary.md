@@ -8,7 +8,7 @@ This Unit implements the Android-independent contract and deterministic lifecycl
 - One Engine / one active generation lifecycle policy.
 - Explicit separation of cancellation request from terminal cancellation observation.
 - A cancelled Conversation is invalidated; another generation is blocked until the adapter confirms a fresh Conversation.
-- Missing/unknown terminal observations and runtime failures fail closed.
+- Missing/unknown terminal observations, conversation-reset failures, observer failures, and Runtime failures fail closed.
 - Unique operation/generation IDs within a Runtime lifecycle; reused IDs are rejected.
 - Event protocol requires exactly one Started before chunks/terminal and at most one terminal event; stale or out-of-order events are rejected.
 - Concurrent generation starts are synchronized; only one wins.
