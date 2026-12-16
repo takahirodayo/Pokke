@@ -174,6 +174,18 @@ class RuntimeLifecycleTest {
         assertEquals(3, seen.size)
     }
 
+    @Test fun generation_id_mismatch_poisons_event_gate() {
+        val generation = GenerationId("expected-g1")
+        val gate = GenerationEventGate(generation) { }
+        assertIs<IllegalArgumentException>(
+            runCatching {
+                gate.emit(GenerationEvent.Started(GenerationId("stale-g1")))
+            }.exceptionOrNull()
+        )
+        assertFalse(gate.emit(GenerationEvent.Started(generation)))
+        assertFalse(gate.emit(GenerationEvent.TokenDelta(generation, "must-not-deliver")))
+    }
+
     @Test fun observer_failure_poisons_event_gate_without_retrying_delivery() {
         val generation = GenerationId("observer-failure-g1")
         val gate = GenerationEventGate(generation) {
