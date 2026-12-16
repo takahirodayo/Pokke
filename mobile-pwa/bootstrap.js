@@ -12,6 +12,10 @@ const EVENT_RULES = {
 export function validateEvents(events) {
   if (!Array.isArray(events)) return false;
   const eventIds = new Set();
+  const threadIds = new Set();
+  const messageIds = new Set();
+  const workIds = new Set();
+  const deliverableIds = new Set();
   for (let i = 0; i < events.length; i++) {
     const event = events[i];
     if (!event || typeof event !== "object" || Array.isArray(event)) return false;
@@ -21,6 +25,33 @@ export function validateEvents(events) {
     if (!Object.hasOwn(EVENT_RULES, event.type)) return false;
     if (!event.payload || typeof event.payload !== "object" || Array.isArray(event.payload)) return false;
     if (!EVENT_RULES[event.type](event.payload)) return false;
+    const p = event.payload;
+    switch (event.type) {
+      case "THREAD_CREATED":
+        if (threadIds.has(p.threadId)) return false;
+        threadIds.add(p.threadId);
+        break;
+      case "MESSAGE_ADDED":
+        if (!threadIds.has(p.threadId) || messageIds.has(p.messageId)) return false;
+        messageIds.add(p.messageId);
+        break;
+      case "WORK_CREATED":
+        if (workIds.has(p.workId) || (p.threadId != null && !threadIds.has(p.threadId))) return false;
+        workIds.add(p.workId);
+        break;
+      case "WORK_STATUS_CHANGED":
+        if (!workIds.has(p.workId)) return false;
+        break;
+      case "DELIVERABLE_CREATED":
+        if (deliverableIds.has(p.deliverableId) || (p.threadId != null && !threadIds.has(p.threadId))) return false;
+        deliverableIds.add(p.deliverableId);
+        break;
+      case "ACCEPTANCE_RECORDED":
+        if (!deliverableIds.has(p.deliverableId)) return false;
+        break;
+      default:
+        return false;
+    }
     eventIds.add(event.eventId);
   }
   return true;
