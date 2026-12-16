@@ -105,3 +105,31 @@ export function initializeStore(storage) {
     return { store:null, raw:recoveryRaw, error, reason:"initialization" };
   }
 }
+
+
+export const BACKUP_STORAGE_KEY = "pokke.local.event-store.backup.v1";
+
+// インポートはアプリ自身が出力した形式だけを受け付け、全履歴を検証してから置換する。
+// 置換前のrawデータは別キーへ退避し、退避に失敗した場合は本体を書き換えない。
+export function restoreEvents(storage, importRaw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(importRaw);
+  } catch {
+    throw new Error("JSONファイルを読み取れません");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+      parsed.format !== "pokke-event-export-v1" || !Array.isArray(parsed.events) ||
+      !validateEvents(parsed.events)) {
+    throw new Error("Pokkeの形式ではないか、イベント履歴に不整合があります");
+  }
+
+  const currentRaw = storage.getItem(STORAGE_KEY);
+  const replacementRaw = JSON.stringify(parsed.events);
+  if (currentRaw !== null) storage.setItem(BACKUP_STORAGE_KEY, currentRaw);
+  storage.setItem(STORAGE_KEY, replacementRaw);
+  if (storage.getItem(STORAGE_KEY) !== replacementRaw) {
+    throw new Error("復元後の保存確認に失敗しました。バックアップを保持しています");
+  }
+  return { eventCount: parsed.events.length, backupSaved: currentRaw !== null };
+}
