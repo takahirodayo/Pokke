@@ -38,7 +38,8 @@ export function projectEvents(events) {
         const item = works.get(p.workId);
         if (item) {
           item.status = p.status;
-          state.activities.push({ id: event.eventId, text: "作業「" + item.title + "」を「" + p.status + "」に変更", at: event.occurredAt });
+          const labels = { todo:"未着手", doing:"進行中", interrupted:"中断中", done:"完了", cancelled:"中止" };
+          state.activities.push({ id: event.eventId, text: "作業「" + item.title + "」を「" + (labels[p.status] ?? "状態変更") + "」に変更", at: event.occurredAt });
         }
         break;
       }
@@ -54,7 +55,8 @@ export function projectEvents(events) {
           item.acceptance = p.result;
           item.acceptanceNote = p.note ?? "";
           item.acceptedAt = event.occurredAt;
-          state.activities.push({ id: event.eventId, text: "資料「" + item.title + "」を" + p.result + "に変更", at: event.occurredAt });
+          const labels = { pending:"確認待ち", accepted:"受入済み", rejected:"差し戻し", blocked:"保留" };
+          state.activities.push({ id: event.eventId, text: "資料「" + item.title + "」を「" + (labels[p.result] ?? "判断更新") + "」に変更", at: event.occurredAt });
         }
         break;
       }
@@ -62,7 +64,13 @@ export function projectEvents(events) {
     }
   }
 
-  state.threads = [...threads.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  for (const thread of threads.values()) {
+    thread.lastActivityAt = thread.messages.at(-1)?.occurredAt ?? thread.createdAt;
+  }
+  state.threads = [...threads.values()].sort((a, b) => {
+    const byActivity = b.lastActivityAt.localeCompare(a.lastActivityAt);
+    return byActivity || b.id.localeCompare(a.id);
+  });
   state.works = [...works.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   state.deliverables = [...deliverables.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   state.activities = state.activities.slice(-30).reverse();

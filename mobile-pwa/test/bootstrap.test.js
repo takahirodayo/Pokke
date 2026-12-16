@@ -142,3 +142,50 @@ test("既存の空イベント配列は自動seedで上書きしない", () => {
   assert.equal(storage.getItem(STORAGE_KEY), raw);
   assert.equal(result.store.readEvents().length, 0);
 });
+
+
+test("未知Thread・Work・Deliverable参照や重複Entity IDを含む履歴は拒否して元データを保持する", () => {
+  const base = (type, payload, sequence = 1) => ({
+    eventId:"e" + sequence, sequence, type,
+    occurredAt:"2026-12-14T00:00:00Z", payload
+  });
+  const invalidCases = [
+    [base("MESSAGE_ADDED", { threadId:"missing", messageId:"m1", sender:"A", body:"x" })],
+    [base("WORK_STATUS_CHANGED", { workId:"missing", status:"done" })],
+    [base("ACCEPTANCE_RECORDED", { deliverableId:"missing", result:"accepted" })],
+    [
+      base("THREAD_CREATED", { threadId:"t1", title:"A" }),
+      base("THREAD_CREATED", { threadId:"t1", title:"B" }, 2)
+    ],
+    [
+      base("THREAD_CREATED", { threadId:"t1", title:"A" }),
+      base("WORK_CREATED", { workId:"w1", title:"W", assignee:"A", threadId:"missing" }, 2)
+    ]
+  ];
+  for (const events of invalidCases) {
+    const raw = JSON.stringify(events);
+    const storage = memoryStorage(raw);
+    const result = initializeStore(storage);
+    assert.equal(result.store, null);
+    assert.equal(result.reason, "invalid-data");
+    assert.equal(result.raw, raw);
+    assert.equal(storage.getItem(STORAGE_KEY), raw);
+  }
+});
+
+test("既存の正常なイベント参照を含む履歴は読み込める", () => {
+  const events = [
+    { eventId:"e1", sequence:1, type:"THREAD_CREATED", occurredAt:"2026-12-14T00:00:00Z", payload:{threadId:"t1",title:"A"} },
+    { eventId:"e2", sequence:2, type:"MESSAGE_ADDED", occurredAt:"2026-12-14T00:01:00Z", payload:{threadId:"t1",messageId:"m1",sender:"A",body:"x"} },
+    { eventId:"e3", sequence:3, type:"WORK_CREATED", occurredAt:"2026-12-14T00:02:00Z", payload:{workId:"w1",title:"W",assignee:"A",threadId:"t1"} },
+    { eventId:"e4", sequence:4, type:"WORK_STATUS_CHANGED", occurredAt:"2026-12-14T00:03:00Z", payload:{workId:"w1",status:"done"} },
+    { eventId:"e5", sequence:5, type:"DELIVERABLE_CREATED", occurredAt:"2026-12-14T00:04:00Z", payload:{deliverableId:"d1",title:"D",description:"",owner:"A",threadId:"t1"} },
+    { eventId:"e6", sequence:6, type:"ACCEPTANCE_RECORDED", occurredAt:"2026-12-14T00:05:00Z", payload:{deliverableId:"d1",result:"accepted"} }
+  ];
+  const raw = JSON.stringify(events);
+  const storage = memoryStorage(raw);
+  const result = initializeStore(storage);
+  assert.ok(result.store);
+  assert.equal(result.store.getState().deliverables[0].acceptance, "accepted");
+  assert.equal(storage.getItem(STORAGE_KEY), raw);
+});

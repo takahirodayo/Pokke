@@ -20,6 +20,8 @@ const modalActions = document.querySelector("#modal-actions");
 const toastNode = document.querySelector("#toast");
 let currentView = "inbox";
 let selectedThreadId = null;
+let selectedDeliverableId = null;
+let workFilter = "all";
 let toastTimer;
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
@@ -99,7 +101,13 @@ function render() {
     if (currentView === "inbox") app.innerHTML = renderInbox(state);
     if (currentView === "threads") app.innerHTML = renderThreads(state);
     if (currentView === "work") app.innerHTML = renderWork(state);
-    if (currentView === "docs") app.innerHTML = renderDocs(state);
+    if (currentView === "docs") {
+      app.innerHTML = renderDocs(state);
+      if (selectedDeliverableId) {
+        const target = app.querySelector('[data-doc-id="' + CSS.escape(selectedDeliverableId) + '"]');
+        if (target) { target.scrollIntoView({ block:"center", behavior:"smooth" }); target.classList.add("focused-doc"); }
+      }
+    }
     if (currentView === "settings") app.innerHTML = renderSettings();
   } catch (error) {
     showStorageFailure(error);
@@ -115,9 +123,10 @@ function threadRow(thread) {
 }
 
 function workCard(work) {
-  const next = work.status === "todo" ? "doing" : work.status === "doing" ? "done" : work.status === "interrupted" ? "doing" : "todo";
+  const statuses = ["todo","doing","interrupted","done","cancelled"];
+  const next = statuses[(statuses.indexOf(work.status) + 1) % statuses.length];
   const pill = work.status === "done" ? "green" : work.status === "interrupted" ? "amber" : "purple";
-  return '<article class="surface-card work-card"><button class="work-check ' + (work.status === "done" ? "done" : "") + '" data-action="cycle-work" data-id="' + esc(work.id) + '" aria-label="作業状態を変更">' + (work.status === "done" ? "✓" : "") + '</button><div class="card-main"><div class="work-title">' + esc(work.title) + '</div><div class="work-meta">' + esc(work.assignee) + ' · <span class="pill ' + pill + '">' + statusLabel(work.status) + '</span></div></div><button class="icon-button" data-action="work-menu" data-id="' + esc(work.id) + '" data-next="' + next + '" aria-label="状態を変更">···</button></article>';
+  return '<article class="surface-card work-card"><button class="work-check ' + (work.status === "done" ? "done" : "") + '" data-action="cycle-work" data-id="' + esc(work.id) + '" data-next="' + next + '" aria-label="作業状態を変更">' + (work.status === "done" ? "✓" : "") + '</button><div class="card-main"><div class="work-title">' + esc(work.title) + '</div><div class="work-meta">' + esc(work.assignee) + ' · <span class="pill ' + pill + '">' + statusLabel(work.status) + '</span></div></div><button class="icon-button" data-action="work-menu" data-id="' + esc(work.id) + '" data-next="' + next + '" aria-label="状態を変更">···</button></article>';
 }
 
 function renderInbox(state) {
@@ -163,11 +172,14 @@ function renderThreadDetail(state, id) {
 }
 
 function renderWork(state) {
-  const counts = { todo:0, doing:0, interrupted:0, done:0 };
+  const counts = { todo:0, doing:0, interrupted:0, done:0, cancelled:0 };
   state.works.forEach(x => { if (counts[x.status] !== undefined) counts[x.status]++; });
+  const filters = [["all","すべて",state.works.length],["todo","未着手",counts.todo],["doing","進行中",counts.doing],["interrupted","中断中",counts.interrupted],["done","完了",counts.done],["cancelled","中止",counts.cancelled]];
+  const chips = filters.map(([key,label,count]) => '<button type="button" class="filter-chip ' + (workFilter === key ? "active" : "") + '" data-action="filter-work" data-filter="' + key + '" aria-pressed="' + (workFilter === key) + '">' + label + " " + count + '</button>').join("");
+  const visible = workFilter === "all" ? state.works : state.works.filter(x => x.status === workFilter);
   return '<div class="page-head"><div><div class="eyebrow">Work tracker</div><h1>作業</h1><p class="subcopy">担当と状態を端末内で管理します。</p></div><button class="primary-button" data-action="new-work">＋ 追加</button></div>' +
-    '<div class="filter-row"><span class="filter-chip active">すべて ' + state.works.length + '</span><span class="filter-chip">未着手 ' + counts.todo + '</span><span class="filter-chip">進行中 ' + counts.doing + '</span><span class="filter-chip">完了 ' + counts.done + '</span></div>' +
-    '<div class="card-list">' + (state.works.map(workCard).join("") || emptyState("◷","作業はありません","作業を追加すると、ここで進捗を管理できます。")) + '</div>';
+    '<div class="filter-row" role="group" aria-label="作業状態で絞り込む">' + chips + '</div>' +
+    '<div class="card-list">' + (visible.map(workCard).join("") || emptyState("◷","該当する作業はありません","別の状態を選ぶか、新しい作業を追加してください。")) + '</div>';
 }
 
 function renderDocs(state) {
@@ -176,7 +188,7 @@ function renderDocs(state) {
     const actions = item.acceptance === "pending"
       ? '<div class="doc-actions"><button class="secondary-button small-button" data-action="accept-doc" data-id="' + esc(item.id) + '">受け入れる</button><button class="quiet-button small-button" data-action="block-doc" data-id="' + esc(item.id) + '">保留</button><button class="danger-button small-button" data-action="reject-doc" data-id="' + esc(item.id) + '">差し戻す</button></div>'
       : '<div class="doc-actions"><button class="quiet-button small-button" data-action="reopen-doc" data-id="' + esc(item.id) + '">判断をやり直す</button></div>';
-    return '<article class="surface-card doc-card"><div class="doc-icon">▤</div><div class="doc-content"><div class="meta-line"><span class="pill ' + tone + '">' + acceptanceLabel(item.acceptance) + '</span><span>' + esc(item.owner) + '</span></div><div class="card-title">' + esc(item.title) + '</div><div class="card-desc">' + esc(item.description) + '</div><div class="card-desc" style="margin-top:7px">登録：' + shortDate(item.createdAt) + '</div>' + actions +
+    return '<article class="surface-card doc-card" data-doc-id="' + esc(item.id) + '"><div class="doc-icon">▤</div><div class="doc-content"><div class="meta-line"><span class="pill ' + tone + '">' + acceptanceLabel(item.acceptance) + '</span><span>' + esc(item.owner) + '</span></div><div class="card-title">' + esc(item.title) + '</div><div class="card-desc">' + esc(item.description) + '</div><div class="card-desc" style="margin-top:7px">登録：' + shortDate(item.createdAt) + '</div>' + actions +
       (item.acceptanceNote ? '<p class="subcopy" style="margin-top:8px">メモ：' + esc(item.acceptanceNote) + '</p>' : '') + '</div></article>';
   }).join("");
   return '<div class="page-head"><div><div class="eyebrow">Deliverables</div><h1>資料</h1><p class="subcopy">成果物と受入判断を管理します。</p></div><button class="primary-button" data-action="new-doc">＋ 登録</button></div>' +
@@ -192,9 +204,30 @@ function renderSettings() {
     '<div class="surface-card danger-zone" style="padding:14px"><div class="card-title">データについて</div><p class="card-desc">ブラウザのデータ削除・別端末への移行では、保存内容が失われる場合があります。定期的にJSONをエクスポートしてください。エクスポートにはスレッド本文が含まれます。</p></div><p class="subcopy" style="text-align:center;margin-top:22px">Pokke · Local prototype 0.1</p>';
 }
 
+function syncRoute(replace = false) {
+  const params = new URLSearchParams();
+  params.set("view", currentView);
+  if (currentView === "threads" && selectedThreadId) params.set("thread", selectedThreadId);
+  if (currentView === "docs" && selectedDeliverableId) params.set("doc", selectedDeliverableId);
+  const hash = "#" + params.toString();
+  if (location.hash !== hash) (replace ? history.replaceState : history.pushState).call(history, null, "", hash);
+}
+
+function restoreRoute() {
+  const params = new URLSearchParams(location.hash.replace(/^#/, ""));
+  const allowed = ["inbox","threads","work","docs","settings"];
+  const view = params.get("view");
+  currentView = allowed.includes(view) ? view : "inbox";
+  selectedThreadId = currentView === "threads" ? params.get("thread") : null;
+  selectedDeliverableId = currentView === "docs" ? params.get("doc") : null;
+  render();
+}
+
 function showView(view) {
   currentView = view;
   selectedThreadId = null;
+  selectedDeliverableId = null;
+  syncRoute();
   render();
   window.scrollTo({ top:0, behavior:"smooth" });
 }
@@ -209,6 +242,7 @@ function openNewThread() {
     const event = store.createThread(values.title.trim(), values.topic?.trim() ?? "");
     selectedThreadId = event.payload.threadId;
     currentView = "threads";
+    syncRoute();
     render();
     toast("スレッドを作成しました");
   }, "作成する");
@@ -274,15 +308,16 @@ app.addEventListener("click", event => {
   if (action === "new-thread") openNewThread();
   if (action === "new-work") openNewWork(target.dataset.threadId || null);
   if (action === "new-doc") openNewDoc();
-  if (action === "open-thread") { selectedThreadId = id; currentView = "threads"; render(); }
-  if (action === "thread-back") { selectedThreadId = null; render(); }
+  if (action === "open-thread") { selectedThreadId = id; currentView = "threads"; syncRoute(); render(); }
+  if (action === "thread-back") { selectedThreadId = null; syncRoute(); render(); }
+  if (action === "filter-work") { workFilter = target.dataset.filter || "all"; render(); }
   if (action === "cycle-work" || action === "work-menu") {
     const work = store.getState().works.find(x => x.id === id);
     if (!work) return;
-    const next = action === "work-menu" ? target.dataset.next : work.status === "done" ? "todo" : "done";
+    const next = action === "work-menu" ? target.dataset.next : target.dataset.next;
     store.changeWorkStatus(id, next); render(); toast("作業状態を更新しました");
   }
-  if (action === "open-doc") showView("docs");
+  if (action === "open-doc") { selectedDeliverableId = id; currentView = "docs"; syncRoute(); render(); }
   if (action === "accept-doc") recordAcceptance(id, "accepted");
   if (action === "reject-doc") recordAcceptance(id, "rejected");
   if (action === "block-doc") recordAcceptance(id, "blocked");
@@ -309,6 +344,7 @@ app.addEventListener("submit", event => {
   if (!body || !selectedThreadId) return;
   try {
     store.addMessage(selectedThreadId, sender, body);
+    syncRoute(true);
     render(); toast("メッセージを端末内に記録しました");
   } catch (error) {
     showStorageFailure(error);
@@ -316,7 +352,8 @@ app.addEventListener("submit", event => {
 });
 modal.addEventListener("click", event => { if (event.target.closest("[data-modal-cancel]") || event.target === modal) modal.close(); });
 modal.addEventListener("close", () => { modal.onsubmit = null; });
-render();
+restoreRoute();
+window.addEventListener("popstate", restoreRoute);
 if (store && "serviceWorker" in navigator && location.protocol.startsWith("http")) {
   window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
 }
