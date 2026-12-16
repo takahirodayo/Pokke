@@ -1,0 +1,138 @@
+package jp.pokke.runtime
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class RuntimeLifecycleTest {
+    private val model = ModelRef("tiny-model", "v1", "a".repeat(64))
+    private val openId = OperationId("open-1")
+
+    private fun ready(lifecycle: RuntimeLifecycle = RuntimeLifecycle()): RuntimeLifecycle {
+        assertTrue(lifecycle.beginOpen(openId, model))
+        assertTrue(lifecycle.openSucceeded(openId))
+        assertEquals(RuntimePhase.READY, lifecycle.snapshot().phase)
+        return lifecycle
+    }
+
+    @Test fun start_is_rejected_until_open_is_confirmed() {
+        val lifecycle = RuntimeLifecycle()
+        assertFalse(lifecycle.beginGeneration(GenerationId("g1")))
+        assertTrue(lifecycle.beginOpen(openId, model))
+        assertEquals(RuntimePhase.INITIALIZING, lifecycle.snapshot().phase)
+        assertFalse(lifecycle.beginOpen(OperationId("open-2"), model))
+        assertFalse(lifecycle.openSucceeded(OperationId("stale-open")))
+        assertTrue(lifecycle.openSucceeded(openId))
+        assertTrue(lifecycle.beginGeneration(GenerationId("g1")))
+    }
+
+    @Test fun only_one_generation_can_be_active_and_ids_are_not_reused() {
+        val lifecycle = ready()
+        val generation = GenerationId("g1")
+        assertTrue(lifecycle.beginGeneration(generation))
+        assertFalse(lifecycle.beginGeneration(GenerationId("g2")))
+        assertFalse(lifecycle.beginGeneration(generation))
+        assertTrue(lifecycle.generationCompleted(generation))
+        assertFalse(lifecycle.beginGeneration(generation))
+        assertTrue(lifecycle.beginGeneration(GenerationId("g2")))
+    }
+
+    @Test fun cancel_request_is_not_cancellation_confirmation() {
+        val lifecycle = ready()
+        val generation = GenerationId("g1")
+        assertTrue(lifecycle.beginGeneration(generation))
+        assertEquals(CancelRequestResult.Accepted, lifecycle.requestCancel(generation))
+        assertEquals(RuntimePhase.CANCELLING, lifecycle.snapshot().phase)
+        assertEquals(generation, lifecycle.snapshot().activeGenerationId)
+        assertEquals(CancelRequestResult.AlreadyRequested, lifecycle.requestCancel(generation))
+        assertFalse(lifecycle.beginGeneration(GenerationId("g2")))
+    }
+
+    @Test fun normal_completion_can_win_cancel_race() {
+        val lifecycle = ready()
+        val generation = GenerationId("g1")
+        assertTrue(lifecycle.beginGeneration(generation))
+        assertEquals(CancelRequestResult.Accepted, lifecycle.requestCancel(generation))
+        assertTrue(lifecycle.generationCompleted(generation))
+        assertEquals(RuntimePhase.READY, lifecycle.snapshot().phase)
+        assertEquals(null, lifecycle.snapshot().invalidatedConversationGenerationId)
+    }
+
+    @Test fun cancelled_conversation_must_be_recreated_before_next_generation() {
+        val lifecycle = ready()
+        val generation = GenerationId("g1")
+        assertTrue(lifecycle.beginGeneration(generation))
+        assertEquals(CancelRequestResult.Accepted, lifecycle.requestCancel(generation))
+        assertTrue(lifecycle.generationCancelled(generation))
+        assertEquals(RuntimePhase.RESET_REQUIRED, lifecycle.snapshot().phase)
+        assertEquals(generation, lifecycle.snapshot().invalidatedConversationGenerationId)
+        assertFalse(lifecycle.beginGeneration(GenerationId("g2")))
+        assertFalse(lifecycle.conversationRecreated(GenerationId("stale")))
+        assertTrue(lifecycle.conversationRecreated(generation))
+        assertEquals(RuntimePhase.READY, lifecycle.snapshot().phase)
+        assertTrue(lifecycle.beginGeneration(GenerationId("g2")))
+    }
+
+    @Test fun missing_terminal_event_faults_and_blocks_new_work() {
+        val lifecycle = ready()
+        val generation = GenerationId("g1")
+        assertTrue(lifecycle.beginGeneration(generation))
+        assertTrue(lifecycle.terminalUnknown(generation))
+        assertEquals(RuntimePhase.FAULTED, lifecycle.snapshot().phase)
+        assertEquals(RuntimeErrorCode.TERMINAL_EVENT_MISSING, lifecycle.snapshot().failure?.code)
+        assertFalse(lifecycle.beginGeneration(GenerationId("g2")))
+        assertFalse(lifecycle.beginOpen(OperationId("open-2"), model))
+    }
+
+    @Test fun generation_failure_faults_and_stale_callbacks_do_not_mutate_state() {
+        val lifecycle = ready()
+        val generation = GenerationId("g1")
+        assertTrue(lifecycle.beginGeneration(generation))
+        assertTrue(lifecycle.generationFailed(generation, RuntimeFailure(RuntimeErrorCode.GENERATION_FAILED)))
+        assertFalse(lifecycle.generationCompleted(generation))
+        assertEquals(RuntimePhase.FAULTED, lifecycle.snapshot().phase)
+    }
+
+    @Test fun close_requires_matching_operation_and_success_returns_to_closed() {
+        val lifecycle = ready()
+        val closeId = OperationId("close-1")
+        assertTrue(lifecycle.beginClose(closeId))
+        assertFalse(lifecycle.closeSucceeded(OperationId("stale-close")))
+        assertEquals(RuntimePhase.CLOSING, lifecycle.snapshot().phase)
+        assertTrue(lifecycle.closeSucceeded(closeId))
+        assertEquals(RuntimePhase.CLOSED, lifecycle.snapshot().phase)
+        assertEquals(null, lifecycle.snapshot().model)
+    }
+
+    @Test fun close_failure_blocks_reopen() {
+        val lifecycle = ready()
+        val closeId = OperationId("close-1")
+        assertTrue(lifecycle.beginClose(closeId))
+        assertTrue(lifecycle.closeFailed(closeId, RuntimeFailure(RuntimeErrorCode.CLOSE_FAILED)))
+        assertEquals(RuntimePhase.FAULTED, lifecycle.snapshot().phase)
+        assertFalse(lifecycle.beginOpen(OperationId("open-2"), model))
+    }
+
+    @Test fun generation_event_gate_serializes_and_rejects_events_after_terminal() {
+        val seen = mutableListOf<GenerationEvent>()
+        val generation = GenerationId("g1")
+        val gate = GenerationEventGate(generation) { seen += it }
+        assertTrue(gate.emit(GenerationEvent.Started(generation)))
+        assertTrue(gate.emit(GenerationEvent.TokenDelta(generation, "hello")))
+        assertTrue(gate.emit(GenerationEvent.Completed(generation, "STOP")))
+        assertFalse(gate.emit(GenerationEvent.TokenDelta(generation, "late")))
+        assertFalse(gate.emit(GenerationEvent.Cancelled(generation)))
+        assertTrue(gate.hasTerminalEvent())
+        assertEquals(3, seen.size)
+        assertIs<GenerationEvent.Completed>(seen.last())
+    }
+
+    @Test fun runtime_options_reject_automatic_tool_execution() {
+        assertEquals(false, RuntimeOptions().automaticToolCalling)
+        assertIs<IllegalArgumentException>(
+            runCatching { RuntimeOptions(automaticToolCalling = true) }.exceptionOrNull()
+        )
+    }
+}
