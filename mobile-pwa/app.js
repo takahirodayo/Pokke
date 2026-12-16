@@ -126,7 +126,7 @@ function workCard(work) {
   const statuses = ["todo","doing","interrupted","done","cancelled"];
   const next = statuses[(statuses.indexOf(work.status) + 1) % statuses.length];
   const pill = work.status === "done" ? "green" : work.status === "interrupted" ? "amber" : "purple";
-  return '<article class="surface-card work-card"><button class="work-check ' + (work.status === "done" ? "done" : "") + '" data-action="cycle-work" data-id="' + esc(work.id) + '" aria-label="作業状態を変更">' + (work.status === "done" ? "✓" : "") + '</button><div class="card-main"><div class="work-title">' + esc(work.title) + '</div><div class="work-meta">' + esc(work.assignee) + ' · <span class="pill ' + pill + '">' + statusLabel(work.status) + '</span></div></div><button class="icon-button" data-action="work-menu" data-id="' + esc(work.id) + '" data-next="' + next + '" aria-label="状態を変更">···</button></article>';
+  return '<article class="surface-card work-card"><button class="work-check ' + (work.status === "done" ? "done" : "") + '" data-action="cycle-work" data-id="' + esc(work.id) + '" data-next="' + next + '" aria-label="作業状態を変更">' + (work.status === "done" ? "✓" : "") + '</button><div class="card-main"><div class="work-title">' + esc(work.title) + '</div><div class="work-meta">' + esc(work.assignee) + ' · <span class="pill ' + pill + '">' + statusLabel(work.status) + '</span></div></div><button class="icon-button" data-action="work-menu" data-id="' + esc(work.id) + '" data-next="' + next + '" aria-label="状態を変更">···</button></article>';
 }
 
 function renderInbox(state) {
@@ -242,6 +242,7 @@ function openNewThread() {
     const event = store.createThread(values.title.trim(), values.topic?.trim() ?? "");
     selectedThreadId = event.payload.threadId;
     currentView = "threads";
+    syncRoute();
     render();
     toast("スレッドを作成しました");
   }, "作成する");
