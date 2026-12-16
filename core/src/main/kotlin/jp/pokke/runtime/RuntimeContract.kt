@@ -301,7 +301,9 @@ class RuntimeLifecycle {
 
 /**
  * Serializes observer delivery and allows at most one terminal event for a generation.
- * This does not manufacture a terminal event when the underlying Runtime omits one.
+ * Protocol violations (wrong ID, invalid ordering, duplicate Started, reentrancy) and observer
+ * failures poison the gate so no later event can be delivered. This does not manufacture a
+ * terminal event when the underlying Runtime omits one.
  */
 class GenerationEventGate(
     private val generationId: GenerationId,
@@ -323,10 +325,16 @@ class GenerationEventGate(
             gatePoisoned = true
             throw IllegalStateException("Reentrant event delivery is not allowed.")
         }
-        if (event !is GenerationEvent.Started && !startedObserved) return false
+        if (event !is GenerationEvent.Started && !startedObserved) {
+            gatePoisoned = true
+            return false
+        }
         when (event) {
             is GenerationEvent.Started -> {
-                if (startedObserved) return false
+                if (startedObserved) {
+                    gatePoisoned = true
+                    return false
+                }
                 startedObserved = true
             }
             is GenerationEvent.Completed,
