@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { initializeStore } from "../bootstrap.js";
+import { initializeStore, restoreEvents, BACKUP_STORAGE_KEY } from "../bootstrap.js";
 import { STORAGE_KEY } from "../store.js";
 
 function memoryStorage(initial = null) {
@@ -188,4 +188,68 @@ test("既存の正常なイベント参照を含む履歴は読み込める", ()
   assert.ok(result.store);
   assert.equal(result.store.getState().deliverables[0].acceptance, "accepted");
   assert.equal(storage.getItem(STORAGE_KEY), raw);
+});
+
+
+test("正常なPokke JSONは全履歴を検証し、置換前データをバックアップして復元する", () => {
+  const original = JSON.stringify([{ eventId:"old", sequence:1, type:"THREAD_CREATED", occurredAt:"2026-12-14T00:00:00Z", payload:{threadId:"old-thread",title:"old"} }]);
+  const importedEvents = [{ eventId:"new", sequence:1, type:"THREAD_CREATED", occurredAt:"2026-12-15T00:00:00Z", payload:{threadId:"new-thread",title:"new"} }];
+  const storage = memoryStorage(original);
+  const result = restoreEvents(storage, JSON.stringify({ format:"pokke-event-export-v1", exportedAt:"2026-12-16T00:00:00Z", events:importedEvents }));
+  assert.equal(result.eventCount, 1);
+  assert.equal(result.backupSaved, true);
+  assert.equal(storage.getItem(BACKUP_STORAGE_KEY), original);
+  assert.deepEqual(JSON.parse(storage.getItem(STORAGE_KEY)), importedEvents);
+});
+
+test("不正なJSONやイベント履歴は既存データを変更しない", () => {
+  const original = "keep-me";
+  const invalidImports = [
+    "{broken",
+    JSON.stringify({ format:"other", events:[] }),
+    JSON.stringify({ format:"pokke-event-export-v1", events:[{ eventId:"e1", sequence:2 }] })
+  ];
+  for (const raw of invalidImports) {
+    const storage = memoryStorage(original);
+    assert.throws(() => restoreEvents(storage, raw));
+    assert.equal(storage.getItem(STORAGE_KEY), original);
+    assert.equal(storage.getItem(BACKUP_STORAGE_KEY), null);
+  }
+});
+
+test("置換前データのバックアップに失敗したら本体を置換しない", () => {
+  const original = "keep-me";
+  const values = new Map([[STORAGE_KEY, original]]);
+  const storage = {
+    getItem(key) { return values.get(key) ?? null; },
+    setItem(key, value) {
+      if (key === BACKUP_STORAGE_KEY) throw new Error("quota");
+      values.set(key, value);
+    }
+  };
+  const validExport = JSON.stringify({
+    format:"pokke-event-export-v1",
+    events:[{ eventId:"e1", sequence:1, type:"THREAD_CREATED", occurredAt:"2026-12-15T00:00:00Z", payload:{threadId:"t1",title:"T"} }]
+  });
+  assert.throws(() => restoreEvents(storage, validExport), /quota/);
+  assert.equal(storage.getItem(STORAGE_KEY), original);
+});
+
+test("本体置換が失敗しても元データと退避バックアップを保持する", () => {
+  const original = JSON.stringify([{ eventId:"old", sequence:1, type:"THREAD_CREATED", occurredAt:"2026-12-14T00:00:00Z", payload:{threadId:"old-thread",title:"old"} }]);
+  const values = new Map([[STORAGE_KEY, original]]);
+  const storage = {
+    getItem(key) { return values.get(key) ?? null; },
+    setItem(key, value) {
+      if (key === STORAGE_KEY) throw new Error("quota");
+      values.set(key, value);
+    }
+  };
+  const validExport = JSON.stringify({
+    format:"pokke-event-export-v1",
+    events:[{ eventId:"new", sequence:1, type:"THREAD_CREATED", occurredAt:"2026-12-15T00:00:00Z", payload:{threadId:"new-thread",title:"new"} }]
+  });
+  assert.throws(() => restoreEvents(storage, validExport), /quota/);
+  assert.equal(storage.getItem(STORAGE_KEY), original);
+  assert.equal(storage.getItem(BACKUP_STORAGE_KEY), original);
 });
