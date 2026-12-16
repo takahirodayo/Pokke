@@ -310,6 +310,7 @@ class GenerationEventGate(
     private var startedObserved = false
     private var terminalObserved = false
     private var gatePoisoned = false
+    private var delivering = false
 
     @Synchronized
     fun emit(event: GenerationEvent): Boolean {
@@ -318,6 +319,10 @@ class GenerationEventGate(
             throw IllegalArgumentException("Generation ID mismatch.")
         }
         if (terminalObserved || gatePoisoned) return false
+        if (delivering) {
+            gatePoisoned = true
+            throw IllegalStateException("Reentrant event delivery is not allowed.")
+        }
         if (event !is GenerationEvent.Started && !startedObserved) return false
         when (event) {
             is GenerationEvent.Started -> {
@@ -330,6 +335,7 @@ class GenerationEventGate(
             is GenerationEvent.TerminalUnknown -> terminalObserved = true
             is GenerationEvent.TokenDelta -> Unit
         }
+        delivering = true
         try {
             observer.onEvent(event)
         } catch (failure: Throwable) {
@@ -337,6 +343,8 @@ class GenerationEventGate(
             // later events into an observer whose state may now be inconsistent.
             gatePoisoned = true
             throw failure
+        } finally {
+            delivering = false
         }
         return true
     }
