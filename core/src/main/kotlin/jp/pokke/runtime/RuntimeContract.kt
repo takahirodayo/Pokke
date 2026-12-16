@@ -144,6 +144,7 @@ class RuntimeLifecycle {
     private var activeGeneration: GenerationId? = null
     private var invalidatedGeneration: GenerationId? = null
     private var failure: RuntimeFailure? = null
+    private val seenOperationIds = mutableSetOf<OperationId>()
     private val seenGenerationIds = mutableSetOf<GenerationId>()
 
     @Synchronized
@@ -153,7 +154,7 @@ class RuntimeLifecycle {
 
     @Synchronized
     fun beginOpen(operationId: OperationId, modelRef: ModelRef): Boolean {
-        if (phase != RuntimePhase.CLOSED) return false
+        if (phase != RuntimePhase.CLOSED || !seenOperationIds.add(operationId)) return false
         phase = RuntimePhase.INITIALIZING
         openingOperation = operationId
         model = modelRef
@@ -256,7 +257,7 @@ class RuntimeLifecycle {
                 RuntimePhase.READY,
                 RuntimePhase.RESET_REQUIRED,
                 RuntimePhase.FAULTED,
-            )
+            ) || !seenOperationIds.add(operationId)
         ) return false
         closingOperation = operationId
         phase = RuntimePhase.CLOSING
