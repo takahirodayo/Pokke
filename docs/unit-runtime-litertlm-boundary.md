@@ -10,7 +10,7 @@ This Unit implements the Android-independent contract and deterministic lifecycl
 - A cancelled Conversation is invalidated; another generation is blocked until the adapter confirms a fresh Conversation.
 - Missing/unknown terminal observations, conversation-reset failures, observer failures, and Runtime failures fail closed.
 - Unique operation/generation IDs within a Runtime lifecycle; reused IDs are rejected.
-- Event protocol requires exactly one Started before chunks/terminal and at most one terminal event; stale or out-of-order events are rejected. A generation-ID mismatch, reentrant delivery attempt, or observer callback failure poisons the gate and prevents all later delivery.
+- Event protocol requires exactly one Started before chunks/terminal and at most one terminal event. An event before Started, duplicate Started, generation-ID mismatch, reentrant delivery attempt, or observer callback failure poisons the gate and prevents all later delivery.
 - Concurrent generation starts are synchronized; only one wins.
 - Automatic Runtime tool calling is prohibited at the contract boundary.
 
