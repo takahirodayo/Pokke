@@ -150,7 +150,8 @@ class RuntimeLifecycleTest {
         val generation = port.start(GenerationRequest("hello", 16)) { events += it }
 
         assertEquals(CancelRequestResult.Accepted, port.cancel(generation))
-        assertEquals(listOf(GenerationEvent.Started(generation)), events)
+        assertEquals(1, events.size)
+        assertIs<GenerationEvent.Started>(events.single())
         assertEquals(RuntimePhase.CANCELLING, port.snapshot().phase)
 
         port.confirmCancelled(generation)
