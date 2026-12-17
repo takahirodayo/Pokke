@@ -824,4 +824,72 @@ class WorkspaceCoreTest {
         assertEquals(8L, result.diagnostic.lastAcceptedSequence)
     }
 
+
+    @Test fun core_state_failed_command_leaves_active_state_unchanged_and_consumes_nothing() {
+        val c = core()
+        append(c, 1, WorkCreated(EventId("e1"), workId = WorkId("w1")))
+        append(c, 2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
+        val before = c.viewFor(humanPrincipal)
+        // COMPLETE close is rejected because no opinions exist yet; the candidate must be discarded whole.
+        assertFailsWith<DomainViolation> {
+            append(c, 3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        }
+        assertEquals(before, c.viewFor(humanPrincipal))
+        assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
+        // Neither sequence 3 nor EventId e3 was consumed by the rejected command.
+        append(c, 3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.INCOMPLETE))
+        assertEquals(RoundClosure.INCOMPLETE, c.viewFor(humanPrincipal).rounds.single().closure)
+    }
+
+    @Test fun core_state_successful_command_publishes_candidate_as_a_whole() {
+        val c = core()
+        append(c, 1, WorkCreated(EventId("e1"), workId = WorkId("w1")))
+        append(c, 2, StopRequested(EventId("e2"), workId = WorkId("w1"), stopRequestId = StopRequestId("s1")))
+        append(c, 3, WorkCompleted(EventId("e3"), workId = WorkId("w1")))
+        val work = c.viewFor(humanPrincipal).works.single()
+        // WorkState transition and contradictory stop observation become visible together.
+        assertEquals(WorkState.COMPLETED, work.state)
+        assertEquals(StopResolution.CONTRADICTORY, work.stopRequests.single().resolution)
+    }
+
+    @Test fun core_state_idempotent_retry_survives_caller_mutating_required_reviewers() {
+        val c = core()
+        val reviewers = mutableSetOf(human)
+        val original = RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = reviewers)
+        append(c, 1, original)
+        reviewers += ai
+        // The accepted event was snapshotted, so the original content still retries idempotently.
+        append(c, 1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human)))
+        // The mutated content is a different command under the same EventId and is rejected.
+        assertFailsWith<DomainViolation> {
+            append(c, 1, RoundOpened(EventId("e1"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai)))
+        }
+        // Projection also kept the original required set: human alone can complete the round.
+        append(c, 2, OpinionSubmitted(EventId("e2"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("opinion")))
+        append(c, 3, RoundClosed(EventId("e3"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
+        assertEquals(RoundClosure.COMPLETE, c.viewFor(humanPrincipal).rounds.single().closure)
+    }
+
+    @Test fun core_state_replay_projection_matches_append_projection() {
+        val events: List<Triple<PrincipalToken, EventSourceKind, DomainEvent>> = listOf(
+            Triple(humanPrincipal, EventSourceKind.HUMAN, WorkCreated(EventId("e1"), workId = WorkId("w1"))),
+            Triple(humanPrincipal, EventSourceKind.HUMAN, DeliverableVersionSubmitted(EventId("e2"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body"))),
+            Triple(humanPrincipal, EventSourceKind.HUMAN, RoundOpened(EventId("e3"), roundId = RoundId("r1"), requiredReviewers = setOf(human, ai), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1"))),
+            Triple(aiPrincipal, EventSourceKind.AI, OpinionSubmitted(EventId("e4"), roundId = RoundId("r1"), reviewerId = ai, evidence = ref("ai-opinion"))),
+            Triple(humanPrincipal, EventSourceKind.HUMAN, OpinionSubmitted(EventId("e5"), roundId = RoundId("r1"), reviewerId = human, evidence = ref("human-opinion", otherHash))),
+            Triple(humanPrincipal, EventSourceKind.HUMAN, RoundClosed(EventId("e6"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE)),
+            Triple(humanPrincipal, EventSourceKind.HUMAN, AcceptanceRecorded(EventId("e7"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
+        )
+        val appended = core()
+        events.forEachIndexed { index, (principal, _, event) -> append(appended, index + 1L, event, principal) }
+        val history = events.mapIndexed { index, (_, sourceKind, event) ->
+            RecordedEvent(index + 1L, event, sourceKind, if (sourceKind == EventSourceKind.AI) ai.value else human.value)
+        }
+        val result = WorkspaceCore.replay(mapOf(human to MemberKind.HUMAN, ai to MemberKind.AI), verifier, allowAllTestPolicy, history)
+        assertTrue(result is ReplayResult.Healthy)
+        val replayed = (result as ReplayResult.Healthy).core
+        assertEquals(appended.viewFor(humanPrincipal), replayed.viewFor(humanPrincipal))
+        assertEquals(appended.viewFor(aiPrincipal), replayed.viewFor(aiPrincipal))
+    }
+
 }
