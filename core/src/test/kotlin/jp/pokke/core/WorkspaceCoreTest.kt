@@ -193,6 +193,18 @@ class WorkspaceCoreTest {
     }
 
 
+    @Test fun rejected_command_preserves_the_committed_projection_and_next_sequence() {
+        val c = core()
+        append(c, 1, WorkCreated(EventId("e1"), workId = WorkId("w1")))
+        val before = c.viewFor(humanPrincipal)
+        assertFailsWith<DomainViolation> {
+            append(c, 2, WorkCreated(EventId("e2"), workId = WorkId("w1")))
+        }
+        assertEquals(before, c.viewFor(humanPrincipal))
+        append(c, 2, WorkCreated(EventId("e3"), workId = WorkId("w2")))
+        assertEquals(setOf(WorkId("w1"), WorkId("w2")), c.viewFor(humanPrincipal).works.map { it.workId }.toSet())
+    }
+
     @Test fun command_reverse_sequence_rejects_without_restricting() {
         val c = core()
         append(c, 1, WorkCreated(EventId("e1"), workId = WorkId("w1")))
