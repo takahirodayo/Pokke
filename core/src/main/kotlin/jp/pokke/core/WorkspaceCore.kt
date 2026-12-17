@@ -6,11 +6,12 @@ import java.util.Collections
  * Deterministic in-memory domain boundary. Persistence, Android, ArtifactStore and adapters are out of scope.
  * This instance is single-thread confined; callers must serialize all commands and reads.
  *
- * 状態公開方式（統合設計 v0.5）:
- * WorkspaceCore の状態は単一の immutable な [CoreState] として保持し、Command 適用時は
- * candidate state を Reducer で構築して、成功時に Active state 参照を一度だけ置換する。
- * 失敗時は candidate を捨てるだけなので、Active state は一切変化しない。
- * Replay も同じ Reducer を使うため、通常 append と Replay の遷移意味論は常に一致する。
+ * 状態公開方式（統合設計 v0.5 A-6）:
+ * 本番経路では Active Core 参照の所有者は [WorkspaceApplicationService] に一本化する。
+ * WorkspaceCore は副作用なしに immutable candidate を構築する責務だけを持ち、
+ * Store commit・readback・Semantic Match の後に Service が Active 参照を一度だけ置換する。
+ * 旧 [append] は単体利用・既存テスト向けの互換経路であり、Service 管理下の Core では
+ * 二重所有・二重公開を防ぐため拒否される。Replay も同じ Reducer を使う。
  */
 class WorkspaceCore private constructor(
     members: Map<MemberId, MemberKind>,
@@ -34,6 +35,13 @@ class WorkspaceCore private constructor(
      * single-thread confinement が前提のため volatile / 同期は付けない。
      */
     private var activeState: CoreState = initialState
+
+    /**
+     * Service 管理下かどうか。true の Core は互換経路 [append] で直接公開できず、
+     * Active 公開は [WorkspaceApplicationService] の参照置換だけに限定される。
+     * candidate の次状態 Core も構築時点で封印し、candidate 自体が後から変化しないようにする。
+     */
+    internal var appendSealed: Boolean = false
 
     init { require(this.members.isNotEmpty()) }
 
@@ -82,12 +90,72 @@ class WorkspaceCore private constructor(
     )
 
     /**
+     * 副作用なしに構築された不変 candidate。
+     *
+     * [baseGeneration] は構築基点の Active 世代であり、Service は公開前に現在の
+     * Active 世代と一致するか検証して古い candidate を拒否する。[record] は Store へ
+     * commit する永続化対象であり、Event は入口で snapshot 化済みである。
+     * [nextCore] は外部へ公開せず、Service が commit 成功後に Active として一度だけ公開する。
+     * [alreadyApplied] は同一 EventId・同一 sequence・同一 event の冪等リトライを表し、
+     * Store commit も世代更新も行わない。
+     */
+    class Candidate internal constructor(
+        val baseGeneration: Long,
+        val record: RecordedEvent,
+        internal val nextCore: WorkspaceCore,
+        val alreadyApplied: Boolean
+    )
+
+    /**
+     * candidate を副作用なしに構築する本番経路の入口。
+     *
+     * この Core の Active state、sequence、EventId は一切変化しない。認可と Reducer 検証は
+     * ここで完了し、失敗時は DomainViolation を投げて candidate を作らない。
+     * 構築された candidate は不変であり、呼び出し側が元の MutableSet 等を変更しても影響しない。
+     */
+    fun prepareAppend(
+        baseGeneration: Long,
+        sequence: Long,
+        principal: PrincipalToken,
+        event: DomainEvent
+    ): Candidate {
+        val actor = principalVerifier.resolve(principal) ?: throw DomainViolation("unauthenticated principal")
+        val state = activeState
+        validateActor(state, actor, event)
+        val snapshot = snapshotEvent(event)
+        val sourceKind = when (actor.kind) {
+            PrincipalKind.HUMAN -> EventSourceKind.HUMAN
+            PrincipalKind.AI -> EventSourceKind.AI
+            PrincipalKind.SYSTEM -> EventSourceKind.SYSTEM
+        }
+        val sourceId = actor.memberId?.value ?: "system"
+        val record = RecordedEvent(sequence, snapshot, sourceKind, sourceId)
+        val prior = state.acceptedEvents[event.eventId]
+        if (prior != null) {
+            if (prior.first == sequence && prior.second == snapshot) {
+                return Candidate(baseGeneration, record, this, alreadyApplied = true)
+            }
+            throw DomainViolation("event id conflicts with an accepted command")
+        }
+        if (state.integrityStatus == IntegrityStatus.RESTRICTED) throw DomainViolation("workspace is restricted")
+        val nextState = reduce(state, sequence, snapshot, actor)
+        val nextCore = WorkspaceCore(members, principalVerifier, accessPolicy, nextState)
+        // candidate の次状態を互換経路で書き換えられないよう封印する。
+        nextCore.appendSealed = true
+        return Candidate(baseGeneration, record, nextCore, alreadyApplied = false)
+    }
+
+    /**
      * Atomic in-memory command ingress. Validation and transition happen on a private candidate state;
      * the live projection is published by a single reference replacement only after the complete
      * event application succeeds. A rejected command therefore changes no part of the Active state
      * and consumes neither the sequence nor the EventId.
      */
     fun append(sequence: Long, principal: PrincipalToken, event: DomainEvent) {
+        // 本番 Active は Service 所有であり、互換経路からの二重公開をここで遮断する。
+        if (appendSealed) {
+            throw DomainViolation("append is unavailable for an application-service managed core")
+        }
         val actor = principalVerifier.resolve(principal) ?: throw DomainViolation("unauthenticated principal")
         val state = activeState
         validateActor(state, actor, event)
