@@ -601,10 +601,14 @@ class WorkspaceCoreTest {
     @Test fun deliverable_submitter_provenance_is_internal_and_does_not_block_self_review() {
         val c = core()
         append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")), aiPrincipal)
-        val field = WorkspaceCore::class.java.getDeclaredField("deliverableSubmitters")
-        field.isAccessible = true
+        // Provenance is now part of the single immutable CoreState, not a WorkspaceCore field.
+        val activeStateField = WorkspaceCore::class.java.getDeclaredField("activeState")
+        activeStateField.isAccessible = true
+        val activeState = activeStateField.get(c)
+        val provenanceField = activeState.javaClass.getDeclaredField("deliverableSubmitters")
+        provenanceField.isAccessible = true
         @Suppress("UNCHECKED_CAST")
-        val provenance = field.get(c) as Map<Pair<DeliverableId, VersionId>, MemberId>
+        val provenance = provenanceField.get(activeState) as Map<Pair<DeliverableId, VersionId>, MemberId>
         assertEquals(ai, provenance[DeliverableId("d1") to VersionId("v1")])
         assertTrue(c.viewFor(aiPrincipal).deliverables.single().let { it.deliverableId == DeliverableId("d1") })
         append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(ai), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
