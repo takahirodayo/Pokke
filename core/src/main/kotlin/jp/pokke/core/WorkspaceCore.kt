@@ -15,18 +15,60 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         val interruptionObservations: MutableSet<StopRequestId> = linkedSetOf(),
         val contradictoryStopRequests: MutableSet<StopRequestId> = linkedSetOf()
     )
-    private val works = linkedMapOf<WorkId, WorkAggregate>()
-    private val rounds = linkedMapOf<RoundId, RoundState>()
-    private val deliverables = linkedMapOf<Pair<DeliverableId, VersionId>, DeliverableVersion>()
     private data class AcceptanceEntry(val roundId: RoundId, val record: AcceptanceRecord, val sequence: Long)
-    private val acceptanceHistory = mutableListOf<AcceptanceEntry>()
-    private val eventIds = mutableSetOf<EventId>()
-    private val acceptedEvents = mutableMapOf<EventId, Pair<Long, DomainEvent>>()
-    /** Internal provenance; intentionally excluded from all member-facing projections. */
-    private val deliverableSubmitters = mutableMapOf<Pair<DeliverableId, VersionId>, MemberId>()
-    private var lastSequence = 0L
-    private var integrityStatus = IntegrityStatus.HEALTHY
-    private var faultCode: IntegrityFaultCode? = null
+
+    /**
+     * A committed state is owned by this WorkspaceCore and is never mutated after publication.
+     * A command receives a deep mutable copy, applies the complete transition there, then publishes
+     * the candidate by replacing this single reference. No collection is copied into the live state
+     * one field at a time.
+     *
+     * Collections are mutable only to keep the reducer implementation local and allocation-aware;
+     * they are encapsulated and the ownership rule above makes each committed instance a snapshot.
+     */
+    private data class CoreState(
+        val works: MutableMap<WorkId, WorkAggregate>,
+        val rounds: MutableMap<RoundId, RoundState>,
+        val deliverables: MutableMap<Pair<DeliverableId, VersionId>, DeliverableVersion>,
+        val acceptanceHistory: MutableList<AcceptanceEntry>,
+        val eventIds: MutableSet<EventId>,
+        val acceptedEvents: MutableMap<EventId, Pair<Long, DomainEvent>>,
+        val deliverableSubmitters: MutableMap<Pair<DeliverableId, VersionId>, MemberId>,
+        var lastSequence: Long,
+        var integrityStatus: IntegrityStatus,
+        var faultCode: IntegrityFaultCode?
+    )
+
+    private var state = CoreState(
+        works = linkedMapOf(),
+        rounds = linkedMapOf(),
+        deliverables = linkedMapOf(),
+        acceptanceHistory = mutableListOf(),
+        eventIds = mutableSetOf(),
+        acceptedEvents = mutableMapOf(),
+        deliverableSubmitters = mutableMapOf(),
+        lastSequence = 0L,
+        integrityStatus = IntegrityStatus.HEALTHY,
+        faultCode = null
+    )
+
+    private val works get() = state.works
+    private val rounds get() = state.rounds
+    private val deliverables get() = state.deliverables
+    private val acceptanceHistory get() = state.acceptanceHistory
+    private val eventIds get() = state.eventIds
+    private val acceptedEvents get() = state.acceptedEvents
+    private val deliverableSubmitters get() = state.deliverableSubmitters
+    private var lastSequence: Long
+        get() = state.lastSequence
+        set(value) { state.lastSequence = value }
+    private var integrityStatus: IntegrityStatus
+        get() = state.integrityStatus
+        set(value) { state.integrityStatus = value }
+    private var faultCode: IntegrityFaultCode?
+        get() = state.faultCode
+        set(value) { state.faultCode = value }
+
     init { require(this.members.isNotEmpty()) }
 
     /**
@@ -45,7 +87,7 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         val candidate = fork()
         candidate.applyEvent(sequence, event, actor)
         candidate.acceptedEvents[event.eventId] = sequence to event
-        publish(candidate)
+        state = candidate.state
     }
 
     /** Only public member-scoped read API; the internal projection is never returned. */
@@ -173,26 +215,6 @@ class WorkspaceCore(members: Map<MemberId, MemberKind>, private val principalVer
         return copy
     }
 
-    private fun publish(candidate: WorkspaceCore) {
-        works.clear()
-        candidate.works.forEach { (id, w) ->
-            works[id] = WorkAggregate(w.state, w.terminalEventSeen, w.stopRequests.toMutableSet(),
-                w.stopConfirmations.toMutableSet(), w.interruptionObservations.toMutableSet(), w.contradictoryStopRequests.toMutableSet())
-        }
-        rounds.clear()
-        candidate.rounds.forEach { (id, r) ->
-            rounds[id] = RoundState(r.required.toSet(), r.purpose, r.deliverableId, r.versionId,
-                r.opinions.toMutableMap(), r.closure, r.completedSequence)
-        }
-        deliverables.clear(); deliverables.putAll(candidate.deliverables)
-        acceptanceHistory.clear(); acceptanceHistory.addAll(candidate.acceptanceHistory)
-        eventIds.clear(); eventIds.addAll(candidate.eventIds)
-        acceptedEvents.clear(); acceptedEvents.putAll(candidate.acceptedEvents)
-        deliverableSubmitters.clear(); deliverableSubmitters.putAll(candidate.deliverableSubmitters)
-        lastSequence = candidate.lastSequence
-        integrityStatus = candidate.integrityStatus
-        faultCode = candidate.faultCode
-    }
 
     companion object {
         /** Rebuilds a fresh projection from persisted envelopes; corrupt history yields metadata only. */
