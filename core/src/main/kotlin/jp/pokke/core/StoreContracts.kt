@@ -121,7 +121,13 @@ sealed interface CommandExecutionResult {
 }
 
 sealed interface CommandReconciliation {
-    data class ConfirmedCommitted(val receipt: CommandReceipt) : CommandReconciliation
+    /**
+     * Provider-returned Receipt candidate found by CommandId + RequestHash.
+     * This is untrusted evidence, not a committed-success assertion. The
+     * CommandCoordinator must validate the Receipt binding and persisted Event
+     * range/hash before it may report ConfirmedCommitted.
+     */
+    data class ReceiptCandidate(val receipt: CommandReceipt) : CommandReconciliation
     data class ConfirmedNotCommitted(val evidenceRef: String) : CommandReconciliation {
         init { require(evidenceRef.isNotBlank()) }
     }
@@ -148,6 +154,11 @@ data class EventPage(val events: List<RecordedEvent>, val lastSequence: Long) {
  * Provider port. Implementations must commit all events and the receipt atomically.
  * A Committed result is valid only after the commit outcome is known. If commit ACK
  * is ambiguous, return CommitUnknown and require reconciliation before any retry.
+ *
+ * reconcile is a read-only identity lookup. ReceiptCandidate is deliberately not
+ * named ConfirmedCommitted: it is a provider-supplied candidate that the
+ * CommandCoordinator must independently verify against the request and persisted
+ * Event range/hash before reporting a confirmed commit to its caller.
  */
 interface TransactionalEventStore {
     fun execute(request: CommandRequest, events: List<PendingEvent>): CommandExecutionResult
