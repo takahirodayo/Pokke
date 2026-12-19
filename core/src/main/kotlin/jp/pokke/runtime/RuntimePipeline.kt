@@ -7,9 +7,10 @@ package jp.pokke.runtime
  * ingress/delivery dispatchers are separate orchestration concerns and must not be
  * implemented by calling SDK APIs or observers from this reducer.
  */
-@JvmInline
-value class RuntimeEpochId(val value: String) {
-    init { require(value.isNotBlank()) }
+data class RuntimeEpochId(val runId: RuntimeRunId?, val local: String) {
+    constructor(value: String) : this(null, value)
+    init { require(local.isNotBlank()) }
+    val value: String get() = local
 }
 
 /**
@@ -65,6 +66,27 @@ enum class PipelinePhase {
     FAULTED,
 }
 
+/** Resource axis: Engine/Conversation resource lifecycle. */
+enum class ResourcePhase { CLOSED, INITIALIZING, OPEN, CLOSING, FAULTED }
+
+/** Generation axis, orthogonal to [ResourcePhase]. */
+enum class GenerationPhase { READY, GENERATING, CANCELLING, TERMINAL_DELIVERY_PENDING, RESET_REQUIRED, NONE }
+
+enum class DispatchOutcome { DISPATCHED, FAILED, UNKNOWN }
+enum class DispatchRecordStatus { PENDING_REPORT, REPORTED, UNKNOWN_UNRESOLVED, RESOLVED }
+
+/**
+ * One Effect/Dispatch ledger entry. This ledger is separate from the Observer
+ * Delivery ledger ([PipelineState.pendingDeliveries]); the two are never mixed.
+ */
+data class DispatchRecord(
+    val effectSequence: Long,
+    val kind: String,
+    val status: DispatchRecordStatus = DispatchRecordStatus.PENDING_REPORT,
+)
+
+enum class OperationState { PENDING, SUCCEEDED, FAILED }
+
 data class DeliveryTicket(
     val id: DeliveryId,
     val epoch: RuntimeEpochId,
@@ -98,13 +120,53 @@ data class PipelineState(
     val nextAdmissionOrdinal: AdmissionOrdinal = AdmissionOrdinal(1),
     /** Set once Long.MAX_VALUE has been minted; further consumption fails closed. */
     val admissionOrdinalExhausted: Boolean = false,
-)
+    /** Run identity for structural IDs; renewed only on process restart. */
+    val runId: RuntimeRunId = RuntimeRunId("run-local"),
+    /** First fault wins; never overwritten by later faults. */
+    val primaryFault: RuntimeFailure? = null,
+    /** Best-effort diagnostic absorption count, saturating. Not guaranteed to
+     * survive restart; unpersisted diagnostics are never treated as persisted. */
+    val diagnosticAbsorbedCount: Int = 0,
+    /** Effect/Dispatch ledger, separate from Observer pendingDeliveries. */
+    val dispatchLedger: List<DispatchRecord> = emptyList(),
+    val nextEffectSequence: Long = 1,
+    /**
+     * Watermark: the largest EffectSequence such that every sequence up to it has
+     * had its Dispatch result report accepted. DispatchUnknown also advances it
+     * (it is reported), but stays pending until Resolution. Watermark advance
+     * does not mean execution success, resolution, or pending disappearance.
+     */
+    val dispatchWatermark: Long = 0,
+    /** Operation terminal states are authoritative; notifications only wake waiters. */
+    val operationStates: Map<OperationId, OperationState> = emptyMap(),
+) {
+    val resourcePhase: ResourcePhase
+        get() = when (phase) {
+            PipelinePhase.CLOSED -> ResourcePhase.CLOSED
+            PipelinePhase.INITIALIZING -> ResourcePhase.INITIALIZING
+            PipelinePhase.CLOSING -> ResourcePhase.CLOSING
+            PipelinePhase.FAULTED -> ResourcePhase.FAULTED
+            else -> ResourcePhase.OPEN
+        }
+    val generationPhase: GenerationPhase
+        get() = when (phase) {
+            PipelinePhase.READY -> GenerationPhase.READY
+            PipelinePhase.GENERATING -> GenerationPhase.GENERATING
+            PipelinePhase.CANCELLING -> GenerationPhase.CANCELLING
+            PipelinePhase.TERMINAL_DELIVERY_PENDING -> GenerationPhase.TERMINAL_DELIVERY_PENDING
+            PipelinePhase.RESET_REQUIRED -> GenerationPhase.RESET_REQUIRED
+            else -> GenerationPhase.NONE
+        }
+    val hasUnresolvedDispatchUnknown: Boolean
+        get() = dispatchLedger.any { it.status == DispatchRecordStatus.UNKNOWN_UNRESOLVED }
+}
 
 sealed interface RuntimeIngress {
     data class OpenRequested(
         val newEpoch: RuntimeEpochId,
         val operationId: OperationId,
         val model: ModelRef,
+        val options: RuntimeOptions = RuntimeOptions(),
     ) : RuntimeIngress
 
     data class OpenSucceeded(
@@ -121,6 +183,7 @@ sealed interface RuntimeIngress {
     data class GenerationRequested(
         val epoch: RuntimeEpochId,
         val generationId: GenerationId,
+        val request: GenerationRequest,
     ) : RuntimeIngress
 
     data class CancelRequested(
@@ -161,6 +224,28 @@ sealed interface RuntimeIngress {
         val operationId: OperationId,
     ) : RuntimeIngress
 
+    /** Host reports an Effect dispatch result. UNKNOWN keeps the record pending. */
+    data class EffectDispatchReported(
+        val effectSequence: Long,
+        val outcome: DispatchOutcome,
+    ) : RuntimeIngress
+
+    /** Human-accepted Resolution of a DispatchUnknown. Never auto re-dispatches. */
+    data class DispatchResolved(val effectSequence: Long) : RuntimeIngress
+
+    /** Emergency close: only with explicit human risk-acceptance reference. */
+    data class EmergencyCloseRequested(
+        val epoch: RuntimeEpochId,
+        val operationId: OperationId,
+        val humanApprovalRef: String,
+    ) : RuntimeIngress
+
+    /** Terminal observation missing; detected without fabricating an SDK event. */
+    data class TerminalObservationMissing(
+        val epoch: RuntimeEpochId,
+        val generationId: GenerationId,
+    ) : RuntimeIngress
+
     data class CloseSucceeded(val operationId: OperationId) : RuntimeIngress
     data class CloseFailed(
         val operationId: OperationId,
@@ -176,6 +261,21 @@ enum class AdmissionRejection {
     DELIVERY_OUT_OF_ORDER,
     IDENTIFIER_REUSED,
     ORDINAL_EXHAUSTED,
+    DISPATCH_UNKNOWN_PENDING,
+}
+
+/**
+ * Effect instructions issued by the Reducer as part of a transition. The Reducer
+ * is the sole issuer; Admission only mints EffectIds and returns them.
+ * RuntimeOptions/GenerationRequest travel Ingress -> instruction -> Effect -> Host
+ * and are never copied into PipelineState.
+ */
+sealed interface EffectInstruction {
+    data class Open(val epoch: RuntimeEpochId, val operationId: OperationId, val model: ModelRef, val options: RuntimeOptions) : EffectInstruction
+    data class Generate(val epoch: RuntimeEpochId, val generationId: GenerationId, val request: GenerationRequest) : EffectInstruction
+    data class Cancel(val epoch: RuntimeEpochId, val generationId: GenerationId) : EffectInstruction
+    data class RecreateConversation(val invalidatedEpoch: RuntimeEpochId, val generationId: GenerationId) : EffectInstruction
+    data class Close(val invalidatedEpoch: RuntimeEpochId, val operationId: OperationId) : EffectInstruction
 }
 
 sealed interface PipelineAdmission {
@@ -187,6 +287,8 @@ sealed interface PipelineAdmission {
         override val state: PipelineState,
         val delivery: DeliveryTicket? = null,
         override val admissionOrdinal: AdmissionOrdinal = AdmissionOrdinal(1),
+        val effectInstructions: List<EffectInstruction> = emptyList(),
+        val notifications: List<RuntimeOperationNotification> = emptyList(),
     ) : PipelineAdmission
 
     data class Rejected(
@@ -198,6 +300,20 @@ sealed interface PipelineAdmission {
 
     /** Late callbacks from an invalidated or superseded epoch are state-neutral. */
     data class StaleEpoch(override val state: PipelineState) : PipelineAdmission {
+        override val admissionOrdinal: AdmissionOrdinal? = null
+    }
+
+    /** Callback from a previous Runtime run; state-neutral. */
+    data class StaleRun(override val state: PipelineState) : PipelineAdmission {
+        override val admissionOrdinal: AdmissionOrdinal? = null
+    }
+
+    /**
+     * FAULTED-state absorption of a same-generation late event: state transition
+     * fields, PrimaryFault, ordinal, EffectSequence, pending and watermark are
+     * unchanged; only the saturating diagnostic counter may increase.
+     */
+    data class Absorbed(override val state: PipelineState) : PipelineAdmission {
         override val admissionOrdinal: AdmissionOrdinal? = null
     }
 
@@ -232,7 +348,7 @@ object RuntimePipelineReducer {
                     PipelineAdmission.Rejected(state, AdmissionRejection.ORDINAL_EXHAUSTED)
                 } else {
                     decision.copy(
-                        state = decision.state.copy(
+                        state = appendDispatchLedger(decision).copy(
                             nextAdmissionOrdinal = nextOrdinal(ordinal),
                             admissionOrdinalExhausted = ordinal.value == Long.MAX_VALUE,
                         ),
@@ -245,7 +361,7 @@ object RuntimePipelineReducer {
                     PipelineAdmission.Rejected(state, AdmissionRejection.ORDINAL_EXHAUSTED)
                 } else {
                     decision.copy(
-                        state = decision.state.copy(
+                        state = appendDispatchLedger(decision).copy(
                             nextAdmissionOrdinal = nextOrdinal(ordinal),
                             admissionOrdinalExhausted = ordinal.value == Long.MAX_VALUE,
                         ),
@@ -254,7 +370,9 @@ object RuntimePipelineReducer {
                 }
             }
             is PipelineAdmission.Rejected,
-            is PipelineAdmission.StaleEpoch -> decision
+            is PipelineAdmission.StaleEpoch,
+            is PipelineAdmission.StaleRun,
+            is PipelineAdmission.Absorbed -> decision
         }
     }
 
@@ -262,12 +380,47 @@ object RuntimePipelineReducer {
         if (ordinal.value == Long.MAX_VALUE) ordinal
         else AdmissionOrdinal(ordinal.value + 1)
 
+    private fun appendDispatchLedger(decision: PipelineAdmission.Accepted): PipelineState {
+        if (decision.effectInstructions.isEmpty()) return decision.state
+        var seq = decision.state.nextEffectSequence
+        val records = decision.effectInstructions.map { instruction ->
+            DispatchRecord(seq++, instruction::class.simpleName ?: "Effect")
+        }
+        return decision.state.copy(
+            dispatchLedger = decision.state.dispatchLedger + records,
+            nextEffectSequence = seq,
+        )
+    }
+
+    private fun ingressRunIds(ingress: RuntimeIngress): List<RuntimeRunId?> = when (ingress) {
+        is RuntimeIngress.OpenRequested -> listOf(ingress.newEpoch.runId, ingress.operationId.runId)
+        is RuntimeIngress.OpenSucceeded -> listOf(ingress.epoch.runId, ingress.operationId.runId)
+        is RuntimeIngress.OpenFailed -> listOf(ingress.epoch.runId, ingress.operationId.runId)
+        is RuntimeIngress.GenerationRequested -> listOf(ingress.epoch.runId, ingress.generationId.runId)
+        is RuntimeIngress.CancelRequested -> listOf(ingress.epoch.runId, ingress.generationId.runId)
+        is RuntimeIngress.SdkEventObserved -> listOf(ingress.epoch.runId, ingress.event.generationId.runId)
+        is RuntimeIngress.DeliveryAcknowledged -> listOf(ingress.epoch.runId)
+        is RuntimeIngress.DeliveryFailed -> listOf(ingress.epoch.runId)
+        is RuntimeIngress.ConversationResetSucceeded -> listOf(ingress.epoch.runId, ingress.generationId.runId, ingress.newEpoch.runId)
+        is RuntimeIngress.ConversationResetFailed -> listOf(ingress.epoch.runId, ingress.generationId.runId)
+        is RuntimeIngress.CloseRequested -> listOf(ingress.epoch.runId, ingress.operationId.runId)
+        is RuntimeIngress.EmergencyCloseRequested -> listOf(ingress.epoch.runId, ingress.operationId.runId)
+        is RuntimeIngress.TerminalObservationMissing -> listOf(ingress.epoch.runId, ingress.generationId.runId)
+        is RuntimeIngress.CloseSucceeded -> listOf(ingress.operationId.runId)
+        is RuntimeIngress.CloseFailed -> listOf(ingress.operationId.runId)
+        is RuntimeIngress.EffectDispatchReported -> emptyList()
+        is RuntimeIngress.DispatchResolved -> emptyList()
+    }
+
     private fun reduceTransition(
         state: PipelineState,
         ingress: RuntimeIngress,
         ordinal: AdmissionOrdinal,
-    ): PipelineAdmission =
-        when (ingress) {
+    ): PipelineAdmission {
+        if (ingressRunIds(ingress).any { it != null && it != state.runId }) {
+            return PipelineAdmission.StaleRun(state)
+        }
+        return when (ingress) {
             is RuntimeIngress.OpenRequested -> openRequested(state, ingress)
             is RuntimeIngress.OpenSucceeded -> withEpoch(state, ingress.epoch) {
                 if (state.phase != PipelinePhase.INITIALIZING ||
@@ -278,7 +431,15 @@ object RuntimePipelineReducer {
                         phase = PipelinePhase.READY,
                         openingOperationId = null,
                         failure = null,
-                    )
+                        operationStates = state.operationStates +
+                            (ingress.operationId to OperationState.SUCCEEDED),
+                    ),
+                    notifications = listOf(
+                        RuntimeOperationNotification.Opened(
+                            ingress.operationId,
+                            state.model ?: error("Accepted OpenSucceeded must retain model."),
+                        )
+                    ),
                 )
             }
             is RuntimeIngress.OpenFailed -> withEpoch(state, ingress.epoch) {
@@ -289,8 +450,14 @@ object RuntimePipelineReducer {
                     state.copy(
                         phase = PipelinePhase.FAULTED,
                         openingOperationId = null,
-                        failure = ingress.failure,
-                    )
+                        failure = state.primaryFault ?: ingress.failure,
+                        primaryFault = state.primaryFault ?: ingress.failure,
+                        operationStates = state.operationStates +
+                            (ingress.operationId to OperationState.FAILED),
+                    ),
+                    notifications = listOf(
+                        RuntimeOperationNotification.OpenFailed(ingress.operationId, ingress.failure)
+                    ),
                 )
             }
             is RuntimeIngress.GenerationRequested -> withEpoch(state, ingress.epoch) {
@@ -316,7 +483,10 @@ object RuntimePipelineReducer {
                         invalidatedGenerationId = null,
                         failure = null,
                         seenGenerationIds = state.seenGenerationIds + ingress.generationId,
-                    )
+                    ),
+                    effectInstructions = listOf(
+                        EffectInstruction.Generate(ingress.epoch, ingress.generationId, ingress.request)
+                    ),
                 )
             }
             is RuntimeIngress.CancelRequested -> withEpoch(state, ingress.epoch) {
@@ -328,7 +498,10 @@ object RuntimePipelineReducer {
                 }
                 when (state.phase) {
                     PipelinePhase.GENERATING -> PipelineAdmission.Accepted(
-                        state.copy(phase = PipelinePhase.CANCELLING)
+                        state.copy(phase = PipelinePhase.CANCELLING),
+                        effectInstructions = listOf(
+                            EffectInstruction.Cancel(ingress.epoch, ingress.generationId)
+                        ),
                     )
                     PipelinePhase.CANCELLING -> PipelineAdmission.Rejected(
                         state,
@@ -368,10 +541,30 @@ object RuntimePipelineReducer {
                     state.invalidatedGenerationId != ingress.generationId
                 ) return@withEpoch protocolFault(state)
                 PipelineAdmission.Accepted(
-                    state.copy(phase = PipelinePhase.FAULTED, failure = ingress.failure)
+                    state.copy(
+                        phase = PipelinePhase.FAULTED,
+                        failure = state.primaryFault ?: ingress.failure,
+                        primaryFault = state.primaryFault ?: ingress.failure,
+                    )
                 )
             }
             is RuntimeIngress.CloseRequested -> closeRequested(state, ingress)
+            is RuntimeIngress.EffectDispatchReported -> effectDispatchReported(state, ingress)
+            is RuntimeIngress.DispatchResolved -> dispatchResolved(state, ingress)
+            is RuntimeIngress.EmergencyCloseRequested -> emergencyCloseRequested(state, ingress)
+            is RuntimeIngress.TerminalObservationMissing -> withEpoch(state, ingress.epoch) {
+                if (state.activeGenerationId != ingress.generationId ||
+                    state.phase !in setOf(PipelinePhase.GENERATING, PipelinePhase.CANCELLING)
+                ) return@withEpoch PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+                val failure = RuntimeFailure(RuntimeErrorCode.TERMINAL_EVENT_MISSING)
+                PipelineAdmission.Accepted(
+                    state.copy(
+                        phase = PipelinePhase.FAULTED,
+                        failure = state.primaryFault ?: failure,
+                        primaryFault = state.primaryFault ?: failure,
+                    )
+                )
+            }
             is RuntimeIngress.CloseSucceeded -> {
                 if (state.phase != PipelinePhase.CLOSING ||
                     state.closingOperationId != ingress.operationId
@@ -391,7 +584,13 @@ object RuntimePipelineReducer {
                             pendingDeliveries = emptyList(),
                             invalidatedGenerationId = null,
                             failure = null,
-                        )
+                            primaryFault = null,
+                            operationStates = state.operationStates +
+                                (ingress.operationId to OperationState.SUCCEEDED),
+                        ),
+                        notifications = listOf(
+                            RuntimeOperationNotification.Closed(ingress.operationId)
+                        ),
                     )
                 }
             }
@@ -405,12 +604,79 @@ object RuntimePipelineReducer {
                         state.copy(
                             phase = PipelinePhase.FAULTED,
                             closingOperationId = null,
-                            failure = ingress.failure,
-                        )
+                            failure = state.primaryFault ?: ingress.failure,
+                            primaryFault = state.primaryFault ?: ingress.failure,
+                            operationStates = state.operationStates +
+                                (ingress.operationId to OperationState.FAILED),
+                        ),
+                        notifications = listOf(
+                            RuntimeOperationNotification.CloseFailed(ingress.operationId, ingress.failure)
+                        ),
                     )
                 }
             }
         }
+    }
+
+    private fun effectDispatchReported(
+        state: PipelineState,
+        ingress: RuntimeIngress.EffectDispatchReported,
+    ): PipelineAdmission {
+        val record = state.dispatchLedger.firstOrNull { it.effectSequence == ingress.effectSequence }
+            ?: return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        if (record.status != DispatchRecordStatus.PENDING_REPORT) {
+            return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        }
+        val status = when (ingress.outcome) {
+            DispatchOutcome.UNKNOWN -> DispatchRecordStatus.UNKNOWN_UNRESOLVED
+            else -> DispatchRecordStatus.REPORTED
+        }
+        val ledger = state.dispatchLedger.map {
+            if (it.effectSequence == ingress.effectSequence) it.copy(status = status) else it
+        }
+        var watermark = state.dispatchWatermark
+        while (ledger.any { it.effectSequence == watermark + 1 && it.status != DispatchRecordStatus.PENDING_REPORT }) {
+            watermark++
+        }
+        return PipelineAdmission.Accepted(
+            state.copy(dispatchLedger = ledger, dispatchWatermark = watermark)
+        )
+    }
+
+    private fun dispatchResolved(
+        state: PipelineState,
+        ingress: RuntimeIngress.DispatchResolved,
+    ): PipelineAdmission {
+        val record = state.dispatchLedger.firstOrNull { it.effectSequence == ingress.effectSequence }
+            ?: return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        if (record.status != DispatchRecordStatus.UNKNOWN_UNRESOLVED) {
+            return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        }
+        // Resolution never emits an Effect: no automatic re-dispatch.
+        return PipelineAdmission.Accepted(
+            state.copy(
+                dispatchLedger = state.dispatchLedger.map {
+                    if (it.effectSequence == ingress.effectSequence) {
+                        it.copy(status = DispatchRecordStatus.RESOLVED)
+                    } else it
+                }
+            )
+        )
+    }
+
+    private fun emergencyCloseRequested(
+        state: PipelineState,
+        ingress: RuntimeIngress.EmergencyCloseRequested,
+    ): PipelineAdmission {
+        if (ingress.humanApprovalRef.isBlank()) {
+            return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        }
+        return closeRequested(
+            state,
+            RuntimeIngress.CloseRequested(ingress.epoch, ingress.operationId),
+            emergency = true,
+        )
+    }
 
     private fun openRequested(
         state: PipelineState,
@@ -437,7 +703,13 @@ object RuntimePipelineReducer {
                 failure = null,
                 seenEpochIds = state.seenEpochIds + ingress.newEpoch,
                 seenOperationIds = state.seenOperationIds + ingress.operationId,
-            )
+                primaryFault = null,
+                operationStates = state.operationStates +
+                    (ingress.operationId to OperationState.PENDING),
+            ),
+            effectInstructions = listOf(
+                EffectInstruction.Open(ingress.newEpoch, ingress.operationId, ingress.model, ingress.options)
+            ),
         )
     }
 
@@ -445,7 +717,21 @@ object RuntimePipelineReducer {
         state: PipelineState,
         ingress: RuntimeIngress.SdkEventObserved,
         ordinal: AdmissionOrdinal,
-    ): PipelineAdmission = withEpoch(state, ingress.epoch) {
+    ): PipelineAdmission {
+        if (state.phase == PipelinePhase.FAULTED && state.epoch == ingress.epoch &&
+            ingress.event.generationId in setOfNotNull(
+                state.activeGenerationId,
+                state.invalidatedGenerationId,
+                state.terminalObservation?.generationId,
+            )
+        ) {
+            return PipelineAdmission.Absorbed(
+                state.copy(
+                    diagnosticAbsorbedCount = minOf(state.diagnosticAbsorbedCount + 1, 1_000_000)
+                )
+            )
+        }
+        return withEpoch(state, ingress.epoch) {
         if (state.activeGenerationId != ingress.event.generationId) {
             return@withEpoch protocolFault(state)
         }
@@ -491,12 +777,14 @@ object RuntimePipelineReducer {
                     state.copy(
                         phase = nextPhase,
                         terminalObservation = event,
-                        failure = failure,
+                        failure = state.primaryFault ?: failure,
+                        primaryFault = state.primaryFault ?: failure,
                     ),
                     ingress,
                     ordinal,
                 )
             }
+        }
         }
     }
 
@@ -556,7 +844,12 @@ object RuntimePipelineReducer {
                         null
                     },
                     pendingDeliveries = remaining,
-                )
+                ),
+                effectInstructions = if (terminal is GenerationEvent.Cancelled) {
+                    listOf(EffectInstruction.RecreateConversation(ingress.epoch, first.generationId))
+                } else {
+                    emptyList()
+                },
             )
         }
         PipelineAdmission.Accepted(state.copy(pendingDeliveries = remaining))
@@ -583,7 +876,8 @@ object RuntimePipelineReducer {
             state.copy(
                 phase = PipelinePhase.FAULTED,
                 pendingDeliveries = emptyList(),
-                failure = ingress.failure,
+                failure = state.primaryFault ?: ingress.failure,
+                primaryFault = state.primaryFault ?: ingress.failure,
                 // Keep the SDK terminal observation independently from delivery outcome.
                 terminalObservation = state.terminalObservation,
             )
@@ -597,7 +891,11 @@ object RuntimePipelineReducer {
     private fun closeRequested(
         state: PipelineState,
         ingress: RuntimeIngress.CloseRequested,
+        emergency: Boolean = false,
     ): PipelineAdmission {
+        if (!emergency && state.hasUnresolvedDispatchUnknown) {
+            return PipelineAdmission.Rejected(state, AdmissionRejection.DISPATCH_UNKNOWN_PENDING)
+        }
         val retryingFailedClose =
             state.phase == PipelinePhase.FAULTED &&
                 state.epoch == null &&
@@ -623,7 +921,12 @@ object RuntimePipelineReducer {
                 activeGenerationId = null,
                 pendingDeliveries = emptyList(),
                 seenOperationIds = state.seenOperationIds + ingress.operationId,
-            )
+                operationStates = state.operationStates +
+                    (ingress.operationId to OperationState.PENDING),
+            ),
+            effectInstructions = listOf(
+                EffectInstruction.Close(ingress.epoch, ingress.operationId)
+            ),
         )
     }
 
@@ -636,11 +939,22 @@ object RuntimePipelineReducer {
         return transition()
     }
 
-    private fun protocolFault(state: PipelineState) = PipelineAdmission.ProtocolViolation(
-        state.copy(
-            phase = PipelinePhase.FAULTED,
-            pendingDeliveries = emptyList(),
-            failure = RuntimeFailure(RuntimeErrorCode.PROTOCOL_VIOLATION),
+    private fun protocolFault(state: PipelineState): PipelineAdmission {
+        if (state.phase == PipelinePhase.FAULTED) {
+            return PipelineAdmission.Absorbed(
+                state.copy(
+                    diagnosticAbsorbedCount = minOf(state.diagnosticAbsorbedCount + 1, 1_000_000)
+                )
+            )
+        }
+        val failure = RuntimeFailure(RuntimeErrorCode.PROTOCOL_VIOLATION)
+        return PipelineAdmission.ProtocolViolation(
+            state.copy(
+                phase = PipelinePhase.FAULTED,
+                pendingDeliveries = emptyList(),
+                failure = state.primaryFault ?: failure,
+                primaryFault = state.primaryFault ?: failure,
+            )
         )
-    )
+    }
 }

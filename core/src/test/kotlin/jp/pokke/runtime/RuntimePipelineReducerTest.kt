@@ -19,7 +19,7 @@ class RuntimePipelineReducerTest {
 
     private fun generating(): PipelineState {
         val state = opened()
-        return accepted(state, RuntimeIngress.GenerationRequested(epoch, generation))
+        return accepted(state, RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128)))
     }
 
     private fun accepted(state: PipelineState, ingress: RuntimeIngress): PipelineState =
@@ -139,7 +139,7 @@ class RuntimePipelineReducerTest {
         val state = opened()
         val result = RuntimePipelineReducer.reduce(
             state,
-            RuntimeIngress.GenerationRequested(RuntimeEpochId("old-epoch"), generation),
+            RuntimeIngress.GenerationRequested(RuntimeEpochId("old-epoch"), generation, GenerationRequest("prompt", 128)),
         )
         assertIs<PipelineAdmission.StaleEpoch>(result)
         assertEquals(state, result.state)
@@ -341,14 +341,14 @@ class RuntimePipelineReducerTest {
 
         val generationReuse = RuntimePipelineReducer.reduce(
             state,
-            RuntimeIngress.GenerationRequested(epoch, generation),
+            RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128)),
         )
         assertIs<PipelineAdmission.Rejected>(generationReuse)
         assertEquals(AdmissionRejection.IDENTIFIER_REUSED, generationReuse.reason)
 
         val nextGeneration = accepted(
             state,
-            RuntimeIngress.GenerationRequested(epoch, GenerationId("generation-2")),
+            RuntimeIngress.GenerationRequested(epoch, GenerationId("generation-2"), GenerationRequest("prompt", 128)),
         )
         // DeliveryIds are minted by the reducer from the AdmissionOrdinal, so a
         // later generation structurally receives a fresh ID; callers cannot
@@ -425,7 +425,7 @@ class RuntimePipelineReducerTest {
             RuntimeIngress.ConversationResetSucceeded(epoch, generation, epoch2),
         )
         val generation2 = GenerationId("generation-2")
-        state = accepted(state, RuntimeIngress.GenerationRequested(epoch2, generation2))
+        state = accepted(state, RuntimeIngress.GenerationRequested(epoch2, generation2, GenerationRequest("prompt", 128)))
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(epoch2, GenerationEvent.Started(generation2)),

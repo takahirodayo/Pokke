@@ -19,7 +19,7 @@ class RuntimeAdmissionTest {
         val open = admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
 
         assertEquals(
-            listOf(RuntimeEffect.Open(EffectId(AdmissionOrdinal(1), 0), epoch, openId, model)),
+            listOf(RuntimeEffect.Open(EffectId(AdmissionOrdinal(1), 0), epoch, openId, model, RuntimeOptions())),
             open.effects,
         )
         assertEquals(PipelinePhase.INITIALIZING, admission.snapshot().phase)
@@ -32,10 +32,10 @@ class RuntimeAdmissionTest {
         assertEquals(emptyList(), opened.effects)
 
         val generationResult = admission.admit(
-            RuntimeIngress.GenerationRequested(epoch, generation)
+            RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128))
         )
         assertEquals(
-            listOf(RuntimeEffect.Generate(EffectId(AdmissionOrdinal(3), 0), epoch, generation)),
+            listOf(RuntimeEffect.Generate(EffectId(AdmissionOrdinal(3), 0), epoch, generation, GenerationRequest("prompt", 128))),
             generationResult.effects,
         )
         assertEquals(PipelinePhase.GENERATING, admission.snapshot().phase)
@@ -45,7 +45,7 @@ class RuntimeAdmissionTest {
     fun rejected_or_stale_ingress_never_emits_dispatch_instructions() {
         val admission = RuntimeAdmission()
         val rejected = admission.admit(
-            RuntimeIngress.GenerationRequested(epoch, generation)
+            RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128))
         )
 
         assertIs<PipelineAdmission.StaleEpoch>(rejected.admission)
@@ -70,7 +70,7 @@ class RuntimeAdmissionTest {
         val admission = RuntimeAdmission()
         accepted(admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model)))
         accepted(admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId)))
-        accepted(admission.admit(RuntimeIngress.GenerationRequested(epoch, generation)))
+        accepted(admission.admit(RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128))))
 
         val started = admission.admit(
             RuntimeIngress.SdkEventObserved(
@@ -108,7 +108,7 @@ class RuntimeAdmissionTest {
         val admission = RuntimeAdmission()
         accepted(admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model)))
         accepted(admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId)))
-        accepted(admission.admit(RuntimeIngress.GenerationRequested(epoch, generation)))
+        accepted(admission.admit(RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128))))
 
         val result = admission.admit(
             RuntimeIngress.SdkEventObserved(

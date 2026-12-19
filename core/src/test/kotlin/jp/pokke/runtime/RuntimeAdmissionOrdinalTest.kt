@@ -37,7 +37,7 @@ class RuntimeAdmissionOrdinalTest {
 
         val stale = RuntimePipelineReducer.reduce(
             initial,
-            RuntimeIngress.GenerationRequested(epoch, generation),
+            RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128)),
         )
         assertIs<PipelineAdmission.StaleEpoch>(stale)
         assertNull(stale.admissionOrdinal)
@@ -54,7 +54,7 @@ class RuntimeAdmissionOrdinalTest {
         // Rejected: generation is not valid while INITIALIZING.
         val rejected = RuntimePipelineReducer.reduce(
             openAccepted.state,
-            RuntimeIngress.GenerationRequested(epoch, generation),
+            RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128)),
         )
         assertIs<PipelineAdmission.Rejected>(rejected)
         assertNull(rejected.admissionOrdinal)
@@ -64,7 +64,7 @@ class RuntimeAdmissionOrdinalTest {
             openAccepted.state,
             RuntimeIngress.OpenSucceeded(epoch, openId),
         )
-        state = accepted(state, RuntimeIngress.GenerationRequested(epoch, generation))
+        state = accepted(state, RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128)))
         assertEquals(AdmissionOrdinal(4), state.nextAdmissionOrdinal)
 
         // ProtocolViolation commits the FAULTED state, so it consumes ordinal 4.
@@ -107,7 +107,7 @@ class RuntimeAdmissionOrdinalTest {
         val open = admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
         admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId))
         val generate = admission.admit(
-            RuntimeIngress.GenerationRequested(epoch, generation)
+            RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128))
         )
         val cancel = admission.admit(RuntimeIngress.CancelRequested(epoch, generation))
 
@@ -139,7 +139,7 @@ class RuntimeAdmissionOrdinalTest {
     @Test
     fun delivery_ids_are_minted_from_ordinal_and_forged_ack_is_rejected() {
         var state = opened()
-        state = accepted(state, RuntimeIngress.GenerationRequested(epoch, generation))
+        state = accepted(state, RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128)))
 
         val started = assertIs<PipelineAdmission.Accepted>(
             RuntimePipelineReducer.reduce(
