@@ -380,6 +380,7 @@ class RuntimeBlockerFixTest {
             val gate = DurableDispatchGate(
                 FakeTracePort(appendResult = append),
                 RuntimeHostBoundary { executed = true; null },
+                RuntimeRunId("run-1"),
             )
             assertEquals(expected, gate.dispatch(started, effect))
             assertEquals(false, executed)
