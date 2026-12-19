@@ -275,7 +275,7 @@ class WorkspaceCoreTest {
         val c = core()
         append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
         append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(ai), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
-        val roundView = c.viewFor(humanPrincipal).rounds.single()
+        val roundView = c.viewFor(aiPrincipal).rounds.single()
         assertEquals(RoundPurpose.DELIVERABLE_REVIEW, roundView.purpose)
         assertEquals(DeliverableId("d1"), roundView.deliverableId)
         assertEquals(VersionId("v1"), roundView.versionId)
@@ -580,7 +580,7 @@ class WorkspaceCoreTest {
         val c = core(policy)
         append(c,1, DeliverableVersionSubmitted(EventId("e1"), deliverableId = DeliverableId("d1"), versionId = VersionId("v1"), evidence = ref("body")))
         append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(ai), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
-        val view = c.viewFor(humanPrincipal).rounds.single()
+        val view = c.viewFor(aiPrincipal).rounds.single()
         assertNull(view.deliverableId)
         assertNull(view.versionId)
         append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = ai, evidence = ref("opinion")), aiPrincipal)
@@ -624,7 +624,7 @@ class WorkspaceCoreTest {
             append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
         }
         assertEquals(IntegrityStatus.HEALTHY, c.viewFor(humanPrincipal).integrityStatus)
-        assertNull(c.viewFor(humanPrincipal).rounds.single().closure)
+        assertNull(c.viewFor(aiPrincipal).rounds.single().closure)
     }
 
     @Test fun independent_review_human_submitter_with_ai_reviewer_can_complete() {
@@ -660,7 +660,7 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
         }
-        assertNull(c.viewFor(humanPrincipal).rounds.single().closure)
+        assertNull(c.viewFor(aiPrincipal).rounds.single().closure)
     }
 
     @Test fun independent_review_incomplete_is_recorded_and_cannot_accept() {
@@ -669,7 +669,7 @@ class WorkspaceCoreTest {
         append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(ai), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
         append(c,3, OpinionSubmitted(EventId("e3"), roundId = RoundId("r1"), reviewerId = ai, evidence = ref("self-review")), aiPrincipal)
         append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.INCOMPLETE))
-        assertEquals(RoundClosure.INCOMPLETE, c.viewFor(humanPrincipal).rounds.single().closure)
+        assertEquals(RoundClosure.INCOMPLETE, c.viewFor(aiPrincipal).rounds.single().closure)
         assertFailsWith<DomainViolation> {
             append(c,5, AcceptanceRecorded(EventId("e5"), roundId = RoundId("r1"), record = AcceptanceRecord(human, DeliverableId("d1"), VersionId("v1"), hash, AcceptanceKind.INITIAL, AcceptanceDecision.ACCEPTED, null)))
         }
