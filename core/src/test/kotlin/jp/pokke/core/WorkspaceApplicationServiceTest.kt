@@ -204,7 +204,7 @@ class WorkspaceApplicationServiceTest {
         // candidate の次状態 Core は封印されており、旧互換経路から二重公開できない。
         val service = service()
         val candidate = service.prepare(1, humanPrincipal, workCreated("e1", "w1"))
-        val sealedGetter = WorkspaceCore::class.java.getDeclaredMethod("getAppendSealed\\$core")
+        val sealedGetter = WorkspaceCore::class.java.getDeclaredMethod("getAppendSealed\$core")
         sealedGetter.isAccessible = true
         assertEquals(true, sealedGetter.invoke(candidate.nextCore))
         assertFailsWith<DomainViolation> {
