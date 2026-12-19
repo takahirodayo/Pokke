@@ -138,19 +138,24 @@ class WorkspaceApplicationServiceTest {
 
     @Test fun a6_stale_candidate_is_rejected_before_store_commit() {
         val service = service()
-        val stale = service.prepare(1, humanPrincipal, workCreated("e1", "w1"))
-        val ok = RecordingStore()
         assertEquals(
             WorkspaceCommandResult.Published(1L),
-            service.execute(1, humanPrincipal, workCreated("e2", "w2"), ok)
+            service.execute(1, humanPrincipal, workCreated("e0", "w0"), RecordingStore())
+        )
+        // Capture a candidate at a non-zero base generation, then advance Active again.
+        val stale = service.prepare(2, humanPrincipal, workCreated("e1", "w1"))
+        val ok = RecordingStore()
+        assertEquals(
+            WorkspaceCommandResult.Published(2L),
+            service.execute(2, humanPrincipal, workCreated("e2", "w2"), ok)
         )
         val store = RecordingStore()
         val result = service.execute(stale, store)
-        assertEquals(WorkspaceCommandResult.StaleCandidate(0L, 1L), result)
-        assertEquals(0L, (result as WorkspaceCommandResult.StaleCandidate).baseGeneration)
-        assertEquals(1L, result.activeGeneration)
+        assertEquals(WorkspaceCommandResult.StaleCandidate(1L, 2L), result)
+        assertEquals(1L, (result as WorkspaceCommandResult.StaleCandidate).baseGeneration)
+        assertEquals(2L, result.activeGeneration)
         assertEquals(0, store.commitCount)
-        assertEquals(listOf(WorkId("w2")), service.viewFor(humanPrincipal).works.map { it.workId })
+        assertEquals(listOf(WorkId("w0"), WorkId("w2")), service.viewFor(humanPrincipal).works.map { it.workId })
     }
 
     @Test fun a6_same_candidate_cannot_be_published_twice() {
