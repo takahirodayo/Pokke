@@ -97,7 +97,7 @@ internal class InMemoryTransactionalEventStore(
         if (hashes[commandId] != requestHash) {
             return CommandReconciliation.CommandHashConflict
         }
-        return CommandReconciliation.ConfirmedCommitted(receipt)
+        return CommandReconciliation.ReceiptCandidate(receipt)
     }
 
     @Synchronized
