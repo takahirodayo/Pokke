@@ -69,7 +69,7 @@ class InMemoryTransactionalEventStoreTest {
             store.execute(request("cmd-1"), listOf(event("e1")))
         )
         assertEquals("commit-ack-lost:cmd-1", unknown.incidentRef)
-        val reconciled = assertIs<CommandReconciliation.ConfirmedCommitted>(
+        val reconciled = assertIs<CommandReconciliation.ReceiptCandidate>(
             store.reconcile(CommandId("cmd-1"), hash)
         )
         val retry = assertIs<CommandExecutionResult.Committed>(
