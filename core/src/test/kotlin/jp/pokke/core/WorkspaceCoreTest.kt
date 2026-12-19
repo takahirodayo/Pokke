@@ -609,10 +609,10 @@ class WorkspaceCoreTest {
         val stateField = WorkspaceCore::class.java.getDeclaredField("activeState")
         stateField.isAccessible = true
         val state = stateField.get(c)
-        val field = state.javaClass.getDeclaredField("deliverableSubmitters")
-        field.isAccessible = true
+        val getter = state.javaClass.getDeclaredMethod("getDeliverableSubmitters")
+        getter.isAccessible = true
         @Suppress("UNCHECKED_CAST")
-        val provenance = field.get(state) as Map<Pair<DeliverableId, VersionId>, MemberId>
+        val provenance = getter.invoke(state) as Map<Pair<DeliverableId, VersionId>, MemberId>
         assertEquals(ai, provenance[DeliverableId("d1") to VersionId("v1")])
         assertTrue(c.viewFor(aiPrincipal).deliverables.single().let { it.deliverableId == DeliverableId("d1") })
         append(c,2, RoundOpened(EventId("e2"), roundId = RoundId("r1"), requiredReviewers = setOf(ai), purpose = RoundPurpose.DELIVERABLE_REVIEW, deliverableId = DeliverableId("d1"), versionId = VersionId("v1")))
