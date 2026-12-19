@@ -465,13 +465,8 @@ object RuntimePipelineReducer {
                 phase = PipelinePhase.FAULTED,
                 pendingDeliveries = emptyList(),
                 failure = ingress.failure,
-                // Keep terminalObservation: SDK observation and delivery outcome are separate facts.
-                terminalObservation = state.terminalObservation ?: pending.event.takeIf {
-                    it is GenerationEvent.Completed ||
-                        it is GenerationEvent.Cancelled ||
-                        it is GenerationEvent.Failed ||
-                        it is GenerationEvent.TerminalUnknown
-                },
+                // Keep the SDK terminal observation independently from delivery outcome.
+                terminalObservation = state.terminalObservation,
             )
         )
     }
