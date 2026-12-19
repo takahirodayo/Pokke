@@ -17,22 +17,34 @@ class RuntimeDesignAlignmentTest {
     private val openId = OperationId("open-1")
 
     private fun acceptance(seq: Long, closeId: OperationId = OperationId("close-1")) =
-        RiskAcceptanceRecord(
-            approvalId = "approval-1", actorId = "human-1",
+        RiskAcceptanceRecord.create(
+            approvalId = "approval-1", acceptanceId = "acceptance-1",
+            resolutionId = "resolution-1", actorId = "human-1",
             targetEpoch = epoch, closeOperationId = closeId,
             unresolvedEffectSequences = setOf(seq),
             reason = "accept unknown dispatch risk",
             evidenceRefs = listOf("evidence-1"),
+            issuedAtMillis = 0, expiresAtMillis = Long.MAX_VALUE / 2,
+            reauthenticationRef = "reauth-1",
         )
 
+    private fun verifier(ok: (RiskAcceptanceRecord) -> Boolean) =
+        RiskAcceptanceVerifier { record, _ ->
+            RiskAcceptanceVerification(
+                ok(record), record.approvalId, record.canonicalHash, record.actorId,
+            )
+        }
+
     private fun admissionWithUnknown(
-        verifier: ((RiskAcceptanceRecord) -> Boolean)?,
+        verifier: RiskAcceptanceVerifier?,
     ): Pair<RuntimeAdmission, Long> {
         val admission = RuntimeAdmission(PipelineState(), riskAcceptanceVerifier = verifier)
         admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
         admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId))
         val seq = admission.snapshot().dispatchLedger.single().effectSequence
-        admission.admit(RuntimeIngress.EffectDispatchReported(seq, DispatchOutcome.UNKNOWN))
+        admission.admit(RuntimeIngress.EffectDispatchReported(
+            admission.snapshot().dispatchLedger.single().target!!, DispatchOutcome.UNKNOWN,
+        ))
         return admission to seq
     }
 
@@ -50,7 +62,7 @@ class RuntimeDesignAlignmentTest {
         assertTrue(rejected.effects.isEmpty())
 
         // Verifier confirms a different record only: rejected.
-        val (wrongRecord, seq2) = admissionWithUnknown { it.approvalId == "other" }
+        val (wrongRecord, seq2) = admissionWithUnknown(verifier { it.approvalId == "other" })
         assertIs<PipelineAdmission.Rejected>(
             wrongRecord.admit(
                 RuntimeIngress.EmergencyCloseRequested(epoch, OperationId("close-1"), acceptance(seq2))
@@ -58,7 +70,7 @@ class RuntimeDesignAlignmentTest {
         )
 
         // Verified but bound to the wrong unresolved set / close operation: rejected.
-        val (mismatch, seq3) = admissionWithUnknown { true }
+        val (mismatch, seq3) = admissionWithUnknown(verifier { true })
         assertIs<PipelineAdmission.Rejected>(
             mismatch.admit(
                 RuntimeIngress.EmergencyCloseRequested(epoch, OperationId("close-1"), acceptance(seq3 + 99))
@@ -83,23 +95,34 @@ class RuntimeDesignAlignmentTest {
     @Test
     fun trace_replay_reconstructs_ledger_watermark_and_next_sequence() {
         val runId = RuntimeRunId("run-1")
+        fun target(ordinal: Long, seq: Long) =
+            DispatchTarget(runId, epoch, ordinal, 0, seq)
         val history = DispatchHistory(
-            started = listOf(
-                DispatchStartedRecord(1, "Open", runId, admissionOrdinal = 1, effectIndex = 0),
-                DispatchStartedRecord(2, "Generate", runId, admissionOrdinal = 3, effectIndex = 0),
-                DispatchStartedRecord(3, "Close", runId, admissionOrdinal = 9, effectIndex = 0),
+            entries = listOf(
+                DispatchHistoryEntry.Started(DispatchStartedRecord(target(1, 1), "Open")),
+                DispatchHistoryEntry.Started(DispatchStartedRecord(target(3, 2), "Generate")),
+                DispatchHistoryEntry.Started(DispatchStartedRecord(target(9, 3), "Close")),
+                DispatchHistoryEntry.Outcome(
+                    DispatchOutcomeRecord(target(1, 1), DispatchOutcome.DISPATCHED)
+                ),
+                DispatchHistoryEntry.Outcome(
+                    DispatchOutcomeRecord(target(3, 2), DispatchOutcome.UNKNOWN)
+                ),
+                DispatchHistoryEntry.Resolution(
+                    DispatchResolutionRecord.create(
+                        "resolution-1", target(3, 2),
+                        ResolutionClassification.CONFIRMED_DISPATCHED,
+                        "human-1", "acceptance-1", "verified dispatched",
+                        listOf("evidence-1"),
+                    )
+                ),
             ),
-            outcomes = listOf(
-                DispatchOutcomeRecord(1, DispatchOutcome.DISPATCHED, runId),
-                DispatchOutcomeRecord(2, DispatchOutcome.UNKNOWN, runId),
-            ),
-            resolutions = listOf(DispatchResolutionRecord(2, runId)),
         )
         val replayed = DispatchLedgerReplay.replay(history)
         assertEquals(
             listOf(
-                DispatchRecordStatus.REPORTED,
-                DispatchRecordStatus.RESOLVED,
+                DispatchRecordStatus.DISPATCHED,
+                DispatchRecordStatus.RESOLVED_CONFIRMED_DISPATCHED,
                 DispatchRecordStatus.UNKNOWN_UNRESOLVED,
             ),
             replayed.dispatchLedger.map { it.status },
@@ -114,26 +137,48 @@ class RuntimeDesignAlignmentTest {
         // Gap in EffectSequence.
         assertFailsWith<IllegalArgumentException> {
             DispatchLedgerReplay.replay(
-                DispatchHistory(started = listOf(DispatchStartedRecord(2, "Open", runId)))
+                DispatchHistory(entries = listOf(
+                    DispatchHistoryEntry.Started(
+                        DispatchStartedRecord(DispatchTarget(runId, epoch, 1, 0, 2), "Open")
+                    )
+                ))
             )
         }
         // Outcome for unstarted sequence.
         assertFailsWith<IllegalArgumentException> {
             DispatchLedgerReplay.replay(
-                DispatchHistory(
-                    started = listOf(DispatchStartedRecord(1, "Open", runId)),
-                    outcomes = listOf(DispatchOutcomeRecord(2, DispatchOutcome.DISPATCHED, runId)),
-                )
+                DispatchHistory(entries = listOf(
+                    DispatchHistoryEntry.Started(
+                        DispatchStartedRecord(DispatchTarget(runId, epoch, 1, 0, 1), "Open")
+                    ),
+                    DispatchHistoryEntry.Outcome(
+                        DispatchOutcomeRecord(
+                            DispatchTarget(runId, epoch, 2, 0, 2), DispatchOutcome.DISPATCHED,
+                        )
+                    ),
+                ))
             )
         }
         // Resolution without UNKNOWN outcome.
         assertFailsWith<IllegalArgumentException> {
             DispatchLedgerReplay.replay(
-                DispatchHistory(
-                    started = listOf(DispatchStartedRecord(1, "Open", runId)),
-                    outcomes = listOf(DispatchOutcomeRecord(1, DispatchOutcome.DISPATCHED, runId)),
-                    resolutions = listOf(DispatchResolutionRecord(1, runId)),
-                )
+                DispatchHistory(entries = listOf(
+                    DispatchHistoryEntry.Started(
+                        DispatchStartedRecord(DispatchTarget(runId, epoch, 1, 0, 1), "Open")
+                    ),
+                    DispatchHistoryEntry.Outcome(
+                        DispatchOutcomeRecord(
+                            DispatchTarget(runId, epoch, 1, 0, 1), DispatchOutcome.DISPATCHED,
+                        )
+                    ),
+                    DispatchHistoryEntry.Resolution(
+                        DispatchResolutionRecord.create(
+                            "resolution-1", DispatchTarget(runId, epoch, 1, 0, 1),
+                            ResolutionClassification.CONFIRMED_DISPATCHED,
+                            "human-1", "acceptance-1", "verified", listOf("evidence-1"),
+                        )
+                    ),
+                ))
             )
         }
     }
@@ -155,7 +200,11 @@ class RuntimeDesignAlignmentTest {
         assertEquals(
             DurableDispatchResult.CommitUnknown,
             DurableDispatchGate(throwing, host)
-                .dispatch(DispatchStartedRecord(1, "Close", RuntimeRunId("run-1")), effect),
+                .dispatch(
+                    DispatchStartedRecord(
+                        DispatchTarget(RuntimeRunId("run-1"), epoch, 1, 0, 1), "Close",
+                    ), effect,
+                ),
         )
         assertEquals(false, executed)
     }
@@ -182,6 +231,7 @@ class RuntimeDesignAlignmentTest {
             },
             onAcknowledged = { },
             onDeliveryFailed = { _, _ -> error("must not fail") },
+            onDeliveryDiscarded = { _, _ -> error("must not discard") },
         )
         dispatcher.dispatch(
             DeliveryTicket(DeliveryId(AdmissionOrdinal(1)), epoch, generation, GenerationEvent.Started(generation))

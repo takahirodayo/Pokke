@@ -73,7 +73,113 @@ enum class ResourcePhase { CLOSED, INITIALIZING, OPEN, CLOSING, FAULTED }
 enum class GenerationPhase { READY, GENERATING, CANCELLING, TERMINAL_DELIVERY_PENDING, RESET_REQUIRED, NONE }
 
 enum class DispatchOutcome { DISPATCHED, FAILED, UNKNOWN }
-enum class DispatchRecordStatus { PENDING_REPORT, REPORTED, UNKNOWN_UNRESOLVED, RESOLVED }
+enum class DispatchRecordStatus {
+    PENDING_REPORT,
+    /** Outcome DISPATCHED reported; preserved distinctly from FAILED. */
+    DISPATCHED,
+    /** Outcome FAILED (confirmed not dispatched) reported. */
+    FAILED,
+    UNKNOWN_UNRESOLVED,
+    RESOLVED_CONFIRMED_DISPATCHED,
+    RESOLVED_CONFIRMED_NOT_DISPATCHED,
+}
+
+enum class ResolutionClassification {
+    CONFIRMED_DISPATCHED,
+    CONFIRMED_NOT_DISPATCHED,
+    /** Evidence insufficient: stays UNKNOWN_UNRESOLVED, no capacity release. */
+    STILL_UNKNOWN,
+}
+
+/**
+ * Full target binding of one dispatched Effect: Run + Epoch + EffectId
+ * (AdmissionOrdinal/index) + EffectSequence. Callbacks (Outcome/Resolution)
+ * must present the exact target; sequence alone never identifies an Effect
+ * across Runs/Epochs.
+ */
+data class DispatchTarget(
+    val runId: RuntimeRunId,
+    val epoch: RuntimeEpochId,
+    val effectOrdinal: Long,
+    val effectIndex: Int,
+    val effectSequence: Long,
+) {
+    init {
+        require(effectOrdinal > 0)
+        require(effectIndex >= 0)
+        require(effectSequence > 0)
+    }
+    val effectId: EffectId get() = EffectId(AdmissionOrdinal(effectOrdinal), effectIndex)
+}
+
+internal fun canonicalSha256Hex(canonical: String): String =
+    java.security.MessageDigest.getInstance("SHA-256")
+        .digest(canonical.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+
+/**
+ * Durable Resolution fact for a DispatchUnknown (DR-03/DR-01): classification
+ * (including STILL_UNKNOWN), ResolutionId, actor/Acceptance identity, exact
+ * target tuple, reason, EvidenceRefs, and a canonical content hash that is
+ * verified at construction, so a tampered copy cannot be built. A confirmed
+ * resolution never auto re-dispatches, including CONFIRMED_NOT_DISPATCHED.
+ */
+data class DispatchResolutionRecord(
+    val resolutionId: String,
+    val target: DispatchTarget,
+    val classification: ResolutionClassification,
+    val actorId: String,
+    val acceptanceId: String,
+    val reason: String,
+    val evidenceRefs: List<String>,
+    val canonicalHash: String,
+) {
+    init {
+        require(resolutionId.isNotBlank())
+        require(actorId.isNotBlank())
+        require(acceptanceId.isNotBlank())
+        require(reason.isNotBlank())
+        require(evidenceRefs.isNotEmpty() && evidenceRefs.all { it.isNotBlank() })
+        require(canonicalHash == computeCanonicalHash(
+            resolutionId, target, classification, actorId, acceptanceId, reason, evidenceRefs,
+        )) { "Resolution canonicalHash does not match its content." }
+    }
+
+    companion object {
+        fun create(
+            resolutionId: String,
+            target: DispatchTarget,
+            classification: ResolutionClassification,
+            actorId: String,
+            acceptanceId: String,
+            reason: String,
+            evidenceRefs: List<String>,
+        ): DispatchResolutionRecord = DispatchResolutionRecord(
+            resolutionId, target, classification, actorId, acceptanceId, reason, evidenceRefs,
+            computeCanonicalHash(
+                resolutionId, target, classification, actorId, acceptanceId, reason, evidenceRefs,
+            ),
+        )
+
+        fun computeCanonicalHash(
+            resolutionId: String,
+            target: DispatchTarget,
+            classification: ResolutionClassification,
+            actorId: String,
+            acceptanceId: String,
+            reason: String,
+            evidenceRefs: List<String>,
+        ): String = canonicalSha256Hex(
+            listOf(
+                "resolution-v1", resolutionId, target.runId.value,
+                target.epoch.runId?.value ?: "", target.epoch.local,
+                target.effectOrdinal.toString(), target.effectIndex.toString(),
+                target.effectSequence.toString(), classification.name,
+                actorId, acceptanceId, reason, evidenceRefs.joinToString(","),
+            ).joinToString("|")
+        )
+    }
+}
 
 /**
  * One Effect/Dispatch ledger entry. This ledger is separate from the Observer
@@ -86,7 +192,22 @@ data class DispatchRecord(
     /** AdmissionOrdinal of the emitting transition; null only for replayed legacy records. */
     val admissionOrdinal: Long? = null,
     val effectIndex: Int? = null,
-)
+    /** Run/Epoch binding of the Effect; null only for replayed legacy records. */
+    val runId: RuntimeRunId? = null,
+    val epoch: RuntimeEpochId? = null,
+    /** Reported Outcome, preserved (DISPATCHED vs FAILED vs UNKNOWN). */
+    val outcome: DispatchOutcome? = null,
+    val resolutionClassification: ResolutionClassification? = null,
+    val resolutionId: String? = null,
+) {
+    /** Exact callback target, or null for a legacy record without binding. */
+    val target: DispatchTarget?
+        get() = if (runId != null && epoch != null && admissionOrdinal != null && effectIndex != null) {
+            DispatchTarget(runId, epoch, admissionOrdinal, effectIndex, effectSequence)
+        } else {
+            null
+        }
+}
 
 /**
  * Independent human RiskAcceptance fact for EmergencyClose. This is not a
@@ -100,20 +221,89 @@ data class DispatchRecord(
  */
 data class RiskAcceptanceRecord(
     val approvalId: String,
+    /** Human Acceptance identity (DR-01), distinct from the Approval id. */
+    val acceptanceId: String,
+    /** Resolution/decision this acceptance belongs to. */
+    val resolutionId: String,
     val actorId: String,
     val targetEpoch: RuntimeEpochId,
     val closeOperationId: OperationId,
     val unresolvedEffectSequences: Set<Long>,
     val reason: String,
     val evidenceRefs: List<String>,
+    /** One-shot Approval validity window (DR-01 TTL), epoch millis. */
+    val issuedAtMillis: Long,
+    val expiresAtMillis: Long,
+    /** Fresh reauthentication binding reference (DR-02), verified by the verifier. */
+    val reauthenticationRef: String,
+    val canonicalHash: String,
 ) {
     init {
         require(approvalId.isNotBlank())
+        require(acceptanceId.isNotBlank())
+        require(resolutionId.isNotBlank())
         require(actorId.isNotBlank())
         require(unresolvedEffectSequences.isNotEmpty())
         require(unresolvedEffectSequences.all { it > 0 })
         require(reason.isNotBlank())
         require(evidenceRefs.isNotEmpty() && evidenceRefs.all { it.isNotBlank() })
+        require(expiresAtMillis > issuedAtMillis)
+        require(reauthenticationRef.isNotBlank())
+        require(canonicalHash == computeCanonicalHash(
+            approvalId, acceptanceId, resolutionId, actorId, targetEpoch, closeOperationId,
+            unresolvedEffectSequences, reason, evidenceRefs,
+            issuedAtMillis, expiresAtMillis, reauthenticationRef,
+        )) { "RiskAcceptance canonicalHash does not match its content." }
+    }
+
+    companion object {
+        fun create(
+            approvalId: String,
+            acceptanceId: String,
+            resolutionId: String,
+            actorId: String,
+            targetEpoch: RuntimeEpochId,
+            closeOperationId: OperationId,
+            unresolvedEffectSequences: Set<Long>,
+            reason: String,
+            evidenceRefs: List<String>,
+            issuedAtMillis: Long,
+            expiresAtMillis: Long,
+            reauthenticationRef: String,
+        ): RiskAcceptanceRecord = RiskAcceptanceRecord(
+            approvalId, acceptanceId, resolutionId, actorId, targetEpoch, closeOperationId,
+            unresolvedEffectSequences, reason, evidenceRefs,
+            issuedAtMillis, expiresAtMillis, reauthenticationRef,
+            computeCanonicalHash(
+                approvalId, acceptanceId, resolutionId, actorId, targetEpoch, closeOperationId,
+                unresolvedEffectSequences, reason, evidenceRefs,
+                issuedAtMillis, expiresAtMillis, reauthenticationRef,
+            ),
+        )
+
+        fun computeCanonicalHash(
+            approvalId: String,
+            acceptanceId: String,
+            resolutionId: String,
+            actorId: String,
+            targetEpoch: RuntimeEpochId,
+            closeOperationId: OperationId,
+            unresolvedEffectSequences: Set<Long>,
+            reason: String,
+            evidenceRefs: List<String>,
+            issuedAtMillis: Long,
+            expiresAtMillis: Long,
+            reauthenticationRef: String,
+        ): String = canonicalSha256Hex(
+            listOf(
+                "risk-acceptance-v1", approvalId, acceptanceId, resolutionId, actorId,
+                targetEpoch.runId?.value ?: "", targetEpoch.local,
+                closeOperationId.runId?.value ?: "", closeOperationId.local,
+                unresolvedEffectSequences.sorted().joinToString(","),
+                reason, evidenceRefs.joinToString(","),
+                issuedAtMillis.toString(), expiresAtMillis.toString(), reauthenticationRef,
+            ).joinToString("|")
+        )
     }
 }
 
@@ -179,6 +369,10 @@ data class PipelineState(
     val dispatchWatermark: Long = 0,
     /** Operation terminal states are authoritative; notifications only wake waiters. */
     val operationStates: Map<OperationId, OperationState> = emptyMap(),
+    /** One-shot RiskAcceptance Approval ids already consumed by EmergencyClose. */
+    val consumedRiskApprovalIds: Set<String> = emptySet(),
+    /** Accepted Resolution facts, for ResolutionId/hash idempotency checks. */
+    val dispatchResolutions: List<DispatchResolutionRecord> = emptyList(),
 ) {
     val resourcePhase: ResourcePhase
         get() = when (phase) {
@@ -264,14 +458,22 @@ sealed interface RuntimeIngress {
         val operationId: OperationId,
     ) : RuntimeIngress
 
-    /** Host reports an Effect dispatch result. UNKNOWN keeps the record pending. */
+    /**
+     * Host reports an Effect dispatch result against the exact target tuple
+     * (Run/Epoch/EffectId/EffectSequence). UNKNOWN keeps the record pending.
+     * A previous-Run target is StaleRun; a wrong-Epoch target is StaleEpoch.
+     */
     data class EffectDispatchReported(
-        val effectSequence: Long,
+        val target: DispatchTarget,
         val outcome: DispatchOutcome,
     ) : RuntimeIngress
 
-    /** Human-accepted Resolution of a DispatchUnknown. Never auto re-dispatches. */
-    data class DispatchResolved(val effectSequence: Long) : RuntimeIngress
+    /**
+     * Human-accepted Resolution fact of a DispatchUnknown. Never auto
+     * re-dispatches, including CONFIRMED_NOT_DISPATCHED. STILL_UNKNOWN keeps
+     * the record UNKNOWN_UNRESOLVED with no capacity release.
+     */
+    data class DispatchResolved(val resolution: DispatchResolutionRecord) : RuntimeIngress
 
     /** Emergency close: only with a bound, independently verified RiskAcceptanceRecord. */
     data class EmergencyCloseRequested(
@@ -430,9 +632,20 @@ object RuntimePipelineReducer {
         if (decision.effectInstructions.isEmpty()) return decision.state
         var seq = decision.state.nextEffectSequence
         val records = decision.effectInstructions.mapIndexed { index, instruction ->
+            // EffectSequence is minted here, in instruction order, by the
+            // Reducer (sole issuer); the Executor/Gate never mint sequences,
+            // they read this ledger projection to build DispatchStarted.
+            val epoch = when (instruction) {
+                is EffectInstruction.Open -> instruction.epoch
+                is EffectInstruction.Generate -> instruction.epoch
+                is EffectInstruction.Cancel -> instruction.epoch
+                is EffectInstruction.RecreateConversation -> instruction.invalidatedEpoch
+                is EffectInstruction.Close -> instruction.invalidatedEpoch
+            }
             DispatchRecord(
                 seq++, instruction::class.simpleName ?: "Effect",
                 admissionOrdinal = ordinal.value, effectIndex = index,
+                runId = decision.state.runId, epoch = epoch,
             )
         }
         return decision.state.copy(
@@ -457,8 +670,10 @@ object RuntimePipelineReducer {
         is RuntimeIngress.TerminalObservationMissing -> listOf(ingress.epoch.runId, ingress.generationId.runId)
         is RuntimeIngress.CloseSucceeded -> listOf(ingress.operationId.runId)
         is RuntimeIngress.CloseFailed -> listOf(ingress.operationId.runId)
-        is RuntimeIngress.EffectDispatchReported -> emptyList()
-        is RuntimeIngress.DispatchResolved -> emptyList()
+        is RuntimeIngress.EffectDispatchReported ->
+            listOf(ingress.target.runId, ingress.target.epoch.runId)
+        is RuntimeIngress.DispatchResolved ->
+            listOf(ingress.resolution.target.runId, ingress.resolution.target.epoch.runId)
     }
 
     private fun reduceTransition(
@@ -667,21 +882,41 @@ object RuntimePipelineReducer {
         }
     }
 
+    /** Exact target match, or the state-neutral/rejection decision for a mismatch. */
+    private fun targetMismatch(
+        state: PipelineState,
+        record: DispatchRecord,
+        target: DispatchTarget,
+    ): PipelineAdmission? {
+        if (record.target == target) return null
+        // Wrong Epoch (same Run; wrong Run already returned StaleRun):
+        // state-neutral, the current ledger is never mutated by it.
+        if (record.epoch != null && target.epoch != record.epoch) {
+            return PipelineAdmission.StaleEpoch(state)
+        }
+        return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+    }
+
     private fun effectDispatchReported(
         state: PipelineState,
         ingress: RuntimeIngress.EffectDispatchReported,
     ): PipelineAdmission {
-        val record = state.dispatchLedger.firstOrNull { it.effectSequence == ingress.effectSequence }
-            ?: return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        val record = state.dispatchLedger.firstOrNull {
+            it.effectSequence == ingress.target.effectSequence
+        } ?: return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        targetMismatch(state, record, ingress.target)?.let { return it }
         if (record.status != DispatchRecordStatus.PENDING_REPORT) {
             return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
         }
         val status = when (ingress.outcome) {
+            DispatchOutcome.DISPATCHED -> DispatchRecordStatus.DISPATCHED
+            DispatchOutcome.FAILED -> DispatchRecordStatus.FAILED
             DispatchOutcome.UNKNOWN -> DispatchRecordStatus.UNKNOWN_UNRESOLVED
-            else -> DispatchRecordStatus.REPORTED
         }
         val ledger = state.dispatchLedger.map {
-            if (it.effectSequence == ingress.effectSequence) it.copy(status = status) else it
+            if (it.effectSequence == ingress.target.effectSequence) {
+                it.copy(status = status, outcome = ingress.outcome)
+            } else it
         }
         var watermark = state.dispatchWatermark
         while (ledger.any { it.effectSequence == watermark + 1 && it.status != DispatchRecordStatus.PENDING_REPORT }) {
@@ -696,19 +931,48 @@ object RuntimePipelineReducer {
         state: PipelineState,
         ingress: RuntimeIngress.DispatchResolved,
     ): PipelineAdmission {
-        val record = state.dispatchLedger.firstOrNull { it.effectSequence == ingress.effectSequence }
-            ?: return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        val resolution = ingress.resolution
+        // ResolutionId/hash idempotency: exact re-delivery is a no-op;
+        // the same id with different content is rejected.
+        val prior = state.dispatchResolutions.firstOrNull {
+            it.resolutionId == resolution.resolutionId
+        }
+        if (prior != null) {
+            return if (prior == resolution) {
+                PipelineAdmission.Accepted(state)
+            } else {
+                PipelineAdmission.Rejected(state, AdmissionRejection.IDENTIFIER_REUSED)
+            }
+        }
+        val record = state.dispatchLedger.firstOrNull {
+            it.effectSequence == resolution.target.effectSequence
+        } ?: return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        targetMismatch(state, record, resolution.target)?.let { return it }
         if (record.status != DispatchRecordStatus.UNKNOWN_UNRESOLVED) {
             return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        }
+        val status = when (resolution.classification) {
+            ResolutionClassification.CONFIRMED_DISPATCHED ->
+                DispatchRecordStatus.RESOLVED_CONFIRMED_DISPATCHED
+            ResolutionClassification.CONFIRMED_NOT_DISPATCHED ->
+                DispatchRecordStatus.RESOLVED_CONFIRMED_NOT_DISPATCHED
+            // Insufficient evidence: remains UNKNOWN, no release, no re-dispatch.
+            ResolutionClassification.STILL_UNKNOWN ->
+                DispatchRecordStatus.UNKNOWN_UNRESOLVED
         }
         // Resolution never emits an Effect: no automatic re-dispatch.
         return PipelineAdmission.Accepted(
             state.copy(
                 dispatchLedger = state.dispatchLedger.map {
-                    if (it.effectSequence == ingress.effectSequence) {
-                        it.copy(status = DispatchRecordStatus.RESOLVED)
+                    if (it.effectSequence == resolution.target.effectSequence) {
+                        it.copy(
+                            status = status,
+                            resolutionClassification = resolution.classification,
+                            resolutionId = resolution.resolutionId,
+                        )
                     } else it
-                }
+                },
+                dispatchResolutions = state.dispatchResolutions + resolution,
             )
         )
     }
@@ -723,15 +987,27 @@ object RuntimePipelineReducer {
             .map { it.effectSequence }.toSet()
         if (acceptance.targetEpoch != ingress.epoch ||
             acceptance.closeOperationId != ingress.operationId ||
-            acceptance.unresolvedEffectSequences != unresolved
+            acceptance.unresolvedEffectSequences != unresolved ||
+            acceptance.approvalId in state.consumedRiskApprovalIds
         ) {
             return PipelineAdmission.Rejected(state, AdmissionRejection.RISK_ACCEPTANCE_INVALID)
         }
-        return closeRequested(
+        val decision = closeRequested(
             state,
             RuntimeIngress.CloseRequested(ingress.epoch, ingress.operationId),
             emergency = true,
         )
+        // One-shot: a consumed Approval id can never authorise another close.
+        return if (decision is PipelineAdmission.Accepted) {
+            decision.copy(
+                state = decision.state.copy(
+                    consumedRiskApprovalIds =
+                        decision.state.consumedRiskApprovalIds + acceptance.approvalId,
+                )
+            )
+        } else {
+            decision
+        }
     }
 
     private fun openRequested(

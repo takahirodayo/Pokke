@@ -35,10 +35,13 @@ SDK, model, device, and real Provider durability remain separately gated.
 - Structural IDs embed a Runtime Run ID generated at startup and renewed on
   restart; previous-run callbacks are rejected as StaleRun.
 - Automatic Runtime tool calling is prohibited at the contract boundary.
-- `DeliveryDispatcher` invokes observer/ack/failure callbacks outside its
-  internal lock; reentrant and cross-thread dispatch is queued and serialized
-  without deadlock. Observer failure is reported once, queued tickets are
-  dropped, and the failed ticket is never redelivered.
+- `DeliveryDispatcher` invokes observer/ack/failure/discard callbacks outside
+  its internal lock; reentrant and cross-thread dispatch is queued and
+  serialized without deadlock. Observer failure is reported once, every
+  queued ticket is drained with an explicit `onDeliveryDiscarded` fact (never
+  silently cleared), later tickets in the failed state are discarded the
+  same way, and no ticket is redelivered. JVM Error drains/discards queued
+  tickets explicitly and then propagates.
 
 ## Dispatch ledger vs Trace/EventStore (durability boundary)
 
@@ -54,19 +57,40 @@ only.
   full history for replay. EventType/schema/upcast and ArtifactStore details
   are undecided and are not fixed by this port.
 - Persistence boundary, explicitly: `RuntimeAdmission.admit()` does **not**
-  durably append Admission transitions. An Effect must be executed only
-  through `DurableDispatchGate`, which requires a COMMITTED DispatchStarted
-  append before calling the host; NOT_COMMITTED, UNKNOWN, and ordinary port
-  exceptions prohibit execution (no blind retry; JVM Error propagates).
-  Executing an Effect returned by `admit()` without the gate makes no
-  durability claim. After execution the caller records the Outcome
-  explicitly; the gate never fabricates one.
-- Restart replay: `DispatchLedgerReplay` reconstructs ledger, watermark, and
-  next EffectSequence from `loadDispatchHistory()`, failing closed on
-  duplicate/gapped EffectSequence, Outcome/Resolution for an unstarted
-  sequence, duplicate Outcome/Resolution, or Resolution without a prior
-  UNKNOWN Outcome. Started-without-Outcome restores as
-  `UNKNOWN_UNRESOLVED` (DispatchUnknown) and is never auto-redispatched.
+  durably append Admission transitions. The supported execution boundary is
+  `RuntimeEffectExecutor` (Admission -> Gate composition): every emitted
+  Effect runs only through `DurableDispatchGate` with the DispatchStarted
+  record derived from the Admission ledger projection (exact
+  Run/Epoch/EffectId/EffectSequence/kind target; EffectSequence is minted
+  only by the Reducer, in instruction order), requiring a COMMITTED append
+  before calling the host; NOT_COMMITTED, UNKNOWN, BindingMismatch, and
+  ordinary port exceptions prohibit execution (no blind retry; JVM Error
+  propagates). The Executor then appends the Outcome and reports it back to
+  Admission; host exceptions record UNKNOWN, never FAILED. Executing an
+  Effect description by hand outside this composition is unsupported and
+  makes no durability claim. Admission-transition durability, bounded
+  ingress/Outcome reservation, Artifact descriptor storage, and Provider
+  durability remain separately gated / unimplemented.
+- Target binding: `EffectDispatchReported` and `DispatchResolved` carry the
+  exact `DispatchTarget` (Run/Epoch/EffectId/EffectSequence). Previous-Run
+  callbacks are StaleRun, wrong-Epoch callbacks StaleEpoch, both
+  state-neutral; sequence alone never identifies an Effect across Runs.
+- Resolution evidence: `DispatchResolutionRecord` carries ResolutionId,
+  classification (CONFIRMED_DISPATCHED / CONFIRMED_NOT_DISPATCHED /
+  STILL_UNKNOWN), actor/Acceptance identity, exact target, reason,
+  EvidenceRefs, and a construction-verified canonical hash. Exact
+  id+hash re-delivery is idempotent, conflicting id reuse is rejected,
+  STILL_UNKNOWN stays unresolved with no release, and no classification
+  auto re-dispatches.
+- Restart replay: history is a single append-ordered entry list.
+  `DispatchLedgerReplay` validates that order itself (never sorts):
+  Started sequences must arrive 1,2,3,...; Outcome/Resolution must follow
+  their Started entry and match its exact target; duplicate/gap, Run/Epoch
+  mismatch, duplicate Outcome, second confirmed Resolution, conflicting
+  ResolutionId, and Resolution without prior UNKNOWN all fail closed.
+  DISPATCHED vs FAILED and Resolution classification are preserved.
+  Started-without-Outcome restores as `UNKNOWN_UNRESOLVED`
+  (DispatchUnknown) and is never auto-redispatched.
 - Not proven here: real Provider durability, crash/power-loss behaviour,
   Admission-transition durability, bounded ingress/Outcome reservation, and
   concrete capacities/timeouts. Fake/in-memory ports prove JVM contract only.
@@ -74,19 +98,28 @@ only.
 ## EmergencyClose RiskAcceptance binding
 
 `EmergencyCloseRequested` carries a typed `RiskAcceptanceRecord`
-(approvalId, actorId, targetEpoch, closeOperationId,
-unresolvedEffectSequences, reason, evidenceRefs) — not a free-form string.
+(approvalId, acceptanceId, resolutionId, actorId, targetEpoch,
+closeOperationId, unresolvedEffectSequences, reason, evidenceRefs,
+issuedAt/expiresAt TTL window, reauthenticationRef, construction-verified
+canonicalHash) — not a free-form string.
 
 - Reducer binding check: targetEpoch and closeOperationId must match the
-  ingress, and `unresolvedEffectSequences` must exactly equal the current
-  unresolved set; otherwise `RISK_ACCEPTANCE_INVALID` with state unchanged.
-- Independent verification: `RuntimeAdmission` requires a
-  `riskAcceptanceVerifier` (e.g. `DurableDispatchGate.verifyRiskAcceptance`,
-  backed by Trace/EventStore) to confirm the exact record exists. No
-  verifier, a false result, or a throwing verifier rejects fail-closed.
+  ingress, `unresolvedEffectSequences` must exactly equal the current
+  unresolved set, and the one-shot approvalId must be unconsumed (consumed
+  ids are recorded in state); otherwise `RISK_ACCEPTANCE_INVALID` with
+  state unchanged.
+- Independent verification: `RuntimeAdmission` checks the TTL window and
+  requires a `RiskAcceptanceVerifier` whose result binds approvalId,
+  canonicalHash, and actorId exactly. The Trace-backed adapter
+  (`DurableDispatchGate.riskAcceptanceVerifier()`) confirms the exact record
+  was appended to the authoritative history (`recordRiskAcceptance` by the
+  authorised human acceptance flow, before EmergencyClose) and that
+  epoch/operation/unresolved-set/TTL match the context. No verifier, a
+  mismatched/false result, or a throwing verifier rejects fail-closed.
   Direct Reducer use validates binding only and cannot prove recording;
-  Admission is the enforcement boundary. Authentication/authority
-  (DR-03/DR-02/DR-01) remains the verifier/provider's responsibility.
+  Admission is the enforcement boundary. Authentication/authority and
+  reauthentication proof (DR-03/DR-02/DR-01) remain the
+  verifier/provider's responsibility.
 
 ## OperationWaiter scope
 
@@ -137,7 +170,12 @@ waiter_requeries_and_pending_timeout_does_not_fail_operation,
 dispatch_started_must_commit_before_effect_execution; plus
 RuntimeDesignAlignmentTest (RiskAcceptance verification/binding, replay
 reconstruction and fail-closed history, gate CommitUnknown, dispatcher
-lock-outside callbacks, waiter subscribe/recheck/unsubscribe).
+lock-outside callbacks, waiter subscribe/recheck/unsubscribe) and
+RuntimeBlockerFixTest (B1-B7: stale Run/Epoch callbacks, Resolution
+classification/idempotency, RiskAcceptance TTL/Trace-verify/one-shot, Gate
+identity mismatch, Replay append-order/target validation and outcome
+preservation, Executor Admission->Gate path and append-result matrix,
+explicit Delivery discard + Error propagation).
 
 ## Not included / separately gated
 

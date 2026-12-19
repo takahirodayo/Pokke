@@ -72,6 +72,42 @@ data class RuntimeAdmissionResult(
     val notifications: List<RuntimeOperationNotification> = emptyList(),
 )
 
+/** Context a RiskAcceptance verifier must bind its check to. */
+data class RiskAcceptanceVerificationContext(
+    val targetEpoch: RuntimeEpochId,
+    val closeOperationId: OperationId,
+    val unresolvedEffectSequences: Set<Long>,
+    val nowMillis: Long,
+)
+
+/**
+ * Independent verifier result. Admission accepts only when [verified] is
+ * true AND approvalId/canonicalHash/actorId exactly match the presented
+ * record, so a verifier confirming a different fact cannot authorise it.
+ */
+data class RiskAcceptanceVerification(
+    val verified: Boolean,
+    val approvalId: String,
+    val canonicalHash: String,
+    val actorId: String,
+)
+
+/**
+ * Independent RiskAcceptance verifier contract (DR-03/DR-02/DR-01): given the
+ * exact record and binding context, confirm from the authoritative
+ * Trace/EventStore that this exact fact was recorded by an authorised human
+ * actor, that its one-shot Approval is still valid/unconsumed, and that the
+ * fresh-reauthentication binding holds. Authentication/authority itself is
+ * the verifier/provider responsibility; Admission checks TTL window, exact
+ * result binding, and one-shot consumption in state.
+ */
+fun interface RiskAcceptanceVerifier {
+    fun verify(
+        record: RiskAcceptanceRecord,
+        context: RiskAcceptanceVerificationContext,
+    ): RiskAcceptanceVerification
+}
+
 /**
  * Sole mutable owner of PipelineState. Admission only serializes calls, lets
  * the Reducer decide transitions and EffectInstructions, mints EffectIds from
@@ -87,7 +123,8 @@ data class RuntimeAdmissionResult(
  */
 class RuntimeAdmission(
     initialState: PipelineState = PipelineState(runId = RuntimeRunId.generate()),
-    private val riskAcceptanceVerifier: ((RiskAcceptanceRecord) -> Boolean)? = null,
+    private val riskAcceptanceVerifier: RiskAcceptanceVerifier? = null,
+    private val nowMillis: () -> Long = { System.currentTimeMillis() },
 ) {
     private var currentState: PipelineState = initialState
     private val listeners = mutableSetOf<(RuntimeOperationNotification) -> Unit>()
@@ -114,8 +151,26 @@ class RuntimeAdmission(
 
     fun admit(ingress: RuntimeIngress): RuntimeAdmissionResult {
         if (ingress is RuntimeIngress.EmergencyCloseRequested) {
+            val record = ingress.riskAcceptance
+            val now = nowMillis()
+            val context = RiskAcceptanceVerificationContext(
+                targetEpoch = ingress.epoch,
+                closeOperationId = ingress.operationId,
+                unresolvedEffectSequences = snapshot().dispatchLedger
+                    .filter { it.status == DispatchRecordStatus.UNKNOWN_UNRESOLVED }
+                    .map { it.effectSequence }.toSet(),
+                nowMillis = now,
+            )
             val verified = try {
-                riskAcceptanceVerifier?.invoke(ingress.riskAcceptance) == true
+                // TTL window is checked here; one-shot consumption in the
+                // Reducer state; recording/authority/reauth by the verifier.
+                now in record.issuedAtMillis until record.expiresAtMillis &&
+                    riskAcceptanceVerifier?.verify(record, context)?.let { result ->
+                        result.verified &&
+                            result.approvalId == record.approvalId &&
+                            result.canonicalHash == record.canonicalHash &&
+                            result.actorId == record.actorId
+                    } == true
             } catch (failure: Exception) {
                 false
             }

@@ -265,6 +265,7 @@ class RuntimeMigrationTest {
             },
             onAcknowledged = { },
             onDeliveryFailed = { _, _ -> error("must not fail") },
+            onDeliveryDiscarded = { _, _ -> error("must not discard") },
         )
         dispatcher.dispatch(
             DeliveryTicket(DeliveryId(AdmissionOrdinal(1)), epoch, generation, GenerationEvent.Started(generation))
@@ -315,6 +316,7 @@ class RuntimeMigrationTest {
             observer = { throw IllegalStateException("observer boom") },
             onAcknowledged = { error("must not ack") },
             onDeliveryFailed = { ticket, _ -> failures += ticket },
+            onDeliveryDiscarded = { ticket, _ -> failures += ticket },
         )
         val ticket = DeliveryTicket(
             DeliveryId(AdmissionOrdinal(1)), epoch, generation, GenerationEvent.Started(generation),
@@ -402,11 +404,14 @@ class RuntimeMigrationTest {
 
     @Test
     fun dispatch_unknown_blocks_normal_close_until_resolution() {
-        val admission = RuntimeAdmission(PipelineState(), riskAcceptanceVerifier = { true })
+        val admission = RuntimeAdmission(PipelineState(), riskAcceptanceVerifier = RiskAcceptanceVerifier { record, _ ->
+            RiskAcceptanceVerification(true, record.approvalId, record.canonicalHash, record.actorId)
+        })
         admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
         admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId))
         val seq = admission.snapshot().dispatchLedger.single().effectSequence
-        admission.admit(RuntimeIngress.EffectDispatchReported(seq, DispatchOutcome.UNKNOWN))
+        val target = admission.snapshot().dispatchLedger.single().target!!
+        admission.admit(RuntimeIngress.EffectDispatchReported(target, DispatchOutcome.UNKNOWN))
         assertEquals(seq, admission.snapshot().dispatchWatermark)
         assertTrue(admission.snapshot().hasUnresolvedDispatchUnknown)
         val blocked = admission.admit(RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
@@ -419,19 +424,31 @@ class RuntimeMigrationTest {
         val emergency = admission.admit(
             RuntimeIngress.EmergencyCloseRequested(
                 epoch, OperationId("close-1"),
-                RiskAcceptanceRecord(
-                    approvalId = "approval-1", actorId = "human-1",
+                RiskAcceptanceRecord.create(
+                    approvalId = "approval-1", acceptanceId = "acceptance-1",
+                    resolutionId = "resolution-1", actorId = "human-1",
                     targetEpoch = epoch, closeOperationId = OperationId("close-1"),
                     unresolvedEffectSequences = setOf(seq),
                     reason = "accept unknown dispatch risk",
                     evidenceRefs = listOf("evidence-1"),
+                    issuedAtMillis = 0, expiresAtMillis = Long.MAX_VALUE / 2,
+                    reauthenticationRef = "reauth-1",
                 ),
             )
         )
         assertIs<PipelineAdmission.Accepted>(emergency.admission)
         assertIs<RuntimeEffect.Close>(emergency.effects.single())
         // Resolution emits no effect (no automatic re-dispatch).
-        val resolved = admission.admit(RuntimeIngress.DispatchResolved(seq))
+        val resolved = admission.admit(
+            RuntimeIngress.DispatchResolved(
+                DispatchResolutionRecord.create(
+                    "resolution-1", target,
+                    ResolutionClassification.CONFIRMED_NOT_DISPATCHED,
+                    "human-1", "acceptance-1", "verified not dispatched",
+                    listOf("evidence-1"),
+                )
+            )
+        )
         assertIs<PipelineAdmission.Accepted>(resolved.admission)
         assertTrue(resolved.effects.isEmpty())
     }
@@ -469,7 +486,9 @@ class RuntimeMigrationTest {
         var executed = false
         val host = RuntimeHostBoundary { executed = true; null }
         val effect = RuntimeEffect.Close(EffectId(AdmissionOrdinal(1), 0), epoch, OperationId("close-1"))
-        val started = DispatchStartedRecord(1, "Close", RuntimeRunId("run-1"))
+        val started = DispatchStartedRecord(
+            DispatchTarget(RuntimeRunId("run-1"), epoch, 1, 0, 1), "Close",
+        )
         val failingTrace = FakeTracePort(appendResult = TraceAppendResult.NOT_COMMITTED)
         val result = DurableDispatchGate(failingTrace, host).dispatch(started, effect)
         assertEquals(DurableDispatchResult.NotCommitted, result)
@@ -502,24 +521,37 @@ class FakeTracePort(
     val resolutions = mutableListOf<DispatchResolutionRecord>()
     val riskAcceptances = mutableListOf<RiskAcceptanceRecord>()
 
+    val entries = mutableListOf<DispatchHistoryEntry>()
+
     override fun appendDispatchStarted(record: DispatchStartedRecord): TraceAppendResult {
-        if (appendResult == TraceAppendResult.COMMITTED) started += record
+        if (appendResult == TraceAppendResult.COMMITTED) {
+            started += record
+            entries += DispatchHistoryEntry.Started(record)
+        }
         return appendResult
     }
     override fun appendDispatchOutcome(record: DispatchOutcomeRecord): TraceAppendResult {
-        if (appendResult == TraceAppendResult.COMMITTED) outcomes += record
+        if (appendResult == TraceAppendResult.COMMITTED) {
+            outcomes += record
+            entries += DispatchHistoryEntry.Outcome(record)
+        }
         return appendResult
     }
     override fun appendDispatchResolution(record: DispatchResolutionRecord): TraceAppendResult {
-        if (appendResult == TraceAppendResult.COMMITTED) resolutions += record
+        if (appendResult == TraceAppendResult.COMMITTED) {
+            resolutions += record
+            entries += DispatchHistoryEntry.Resolution(record)
+        }
         return appendResult
     }
     override fun appendRiskAcceptance(record: RiskAcceptanceRecord): TraceAppendResult {
-        if (appendResult == TraceAppendResult.COMMITTED) riskAcceptances += record
+        if (appendResult == TraceAppendResult.COMMITTED) {
+            riskAcceptances += record
+            entries += DispatchHistoryEntry.RiskAcceptance(record)
+        }
         return appendResult
     }
     override fun verifyRiskAcceptance(record: RiskAcceptanceRecord): Boolean =
         record in riskAcceptances
-    override fun loadDispatchHistory(): DispatchHistory =
-        DispatchHistory(started.toList(), outcomes.toList(), resolutions.toList(), riskAcceptances.toList())
+    override fun loadDispatchHistory(): DispatchHistory = DispatchHistory(entries.toList())
 }
