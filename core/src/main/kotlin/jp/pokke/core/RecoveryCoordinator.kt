@@ -164,7 +164,8 @@ sealed interface RecoveryAppendResult {
 }
 
 sealed interface RecoveryAppendReconciliation {
-    data class ConfirmedApplied(val record: RecoveryResolutionRecord) : RecoveryAppendReconciliation
+    /** Provider-returned record candidate; semantic confirmation belongs to RecoveryCoordinator. */
+    data class AppliedCandidate(val record: RecoveryResolutionRecord) : RecoveryAppendReconciliation
     data class ConfirmedNotApplied(val evidenceRef: String) : RecoveryAppendReconciliation
     data object CommandHashConflict : RecoveryAppendReconciliation
     data class RemainsUnknown(val incidentRef: String) : RecoveryAppendReconciliation {
@@ -214,6 +215,17 @@ sealed interface RecoveryResolutionReconciliation {
     data class RecoveryRequired(val reasonCode: String) : RecoveryResolutionReconciliation
 }
 
+sealed interface RecoveryResolutionLookup {
+    /** Identity-key lookup only; does not prove semantic equality with an original command. */
+    data class AppliedCandidate(val record: RecoveryResolutionRecord) : RecoveryResolutionLookup
+    data class ConfirmedNotApplied(val evidenceRef: String) : RecoveryResolutionLookup
+    data class Conflict(val reasonCode: String) : RecoveryResolutionLookup
+    data class Unknown(val reference: String) : RecoveryResolutionLookup {
+        init { require(reference.isNotBlank()) }
+    }
+    data class RecoveryRequired(val reasonCode: String) : RecoveryResolutionLookup
+}
+
 class RecoveryCoordinator(
     private val decisionStore: RecoveryDecisionStore,
     private val securityVerifier: RecoverySecurityVerifier
@@ -239,7 +251,7 @@ class RecoveryCoordinator(
             return RecoveryResolutionResult.RecoveryRequired("RECOVERY_COMMAND_LOOKUP_UNKNOWN")
         }
         when (prior) {
-            is RecoveryAppendReconciliation.ConfirmedApplied ->
+            is RecoveryAppendReconciliation.AppliedCandidate ->
                 return if (recordMatchesCommand(prior.record, stableCommand)) {
                     RecoveryResolutionResult.AlreadyApplied(prior.record)
                 } else {
@@ -390,7 +402,7 @@ class RecoveryCoordinator(
             )
         }
         return when (result) {
-            is RecoveryAppendReconciliation.ConfirmedApplied ->
+            is RecoveryAppendReconciliation.AppliedCandidate ->
                 if (recordMatchesCommand(result.record, stableCommand)) {
                     RecoveryResolutionReconciliation.ConfirmedApplied(result.record)
                 } else {
@@ -406,34 +418,36 @@ class RecoveryCoordinator(
     }
 
     /**
-     * Legacy read-only reconciliation by idempotency key only. Without the
-     * semantic command this cannot prove the returned decision is the one the
-     * caller intended, so it validates every binding that is checkable from
-     * the key and the incident snapshot, and fails closed on any mismatch.
-     * Prefer [reconcile] with the full command.
+     * Read-only lookup by idempotency key only. The result is intentionally an
+     * AppliedCandidate, never ConfirmedApplied: without the semantic command
+     * this API cannot prove that the record is the decision the caller intended.
+     * Use [reconcile] with the full command for semantic confirmation.
      */
-    fun reconcile(commandId: CommandId, requestHash: CanonicalRequestHash): RecoveryResolutionReconciliation {
+    fun lookupByIdempotencyKey(
+        commandId: CommandId,
+        requestHash: CanonicalRequestHash
+    ): RecoveryResolutionLookup {
         val result = try {
             decisionStore.reconcile(commandId, requestHash)
         } catch (_: Exception) {
-            return RecoveryResolutionReconciliation.Unknown("recovery-reconcile-exception:" + commandId.value)
+            return RecoveryResolutionLookup.Unknown("recovery-reconcile-exception:" + commandId.value)
         }
         return when (result) {
-            is RecoveryAppendReconciliation.ConfirmedApplied ->
+            is RecoveryAppendReconciliation.AppliedCandidate ->
                 if (result.record.commandId == commandId &&
                     result.record.requestHash == requestHash &&
                     recordMatchesIncident(result.record)
                 ) {
-                    RecoveryResolutionReconciliation.ConfirmedApplied(result.record)
+                    RecoveryResolutionLookup.AppliedCandidate(result.record)
                 } else {
-                    RecoveryResolutionReconciliation.RecoveryRequired("RECONCILED_RECOVERY_RECORD_MISMATCH")
+                    RecoveryResolutionLookup.RecoveryRequired("RECONCILED_RECOVERY_RECORD_MISMATCH")
                 }
             is RecoveryAppendReconciliation.ConfirmedNotApplied ->
-                RecoveryResolutionReconciliation.ConfirmedNotApplied(result.evidenceRef)
+                RecoveryResolutionLookup.ConfirmedNotApplied(result.evidenceRef)
             is RecoveryAppendReconciliation.CommandHashConflict ->
-                RecoveryResolutionReconciliation.Conflict("COMMAND_ID_HASH_MISMATCH")
+                RecoveryResolutionLookup.Conflict("COMMAND_ID_HASH_MISMATCH")
             is RecoveryAppendReconciliation.RemainsUnknown ->
-                RecoveryResolutionReconciliation.Unknown(result.incidentRef)
+                RecoveryResolutionLookup.Unknown(result.incidentRef)
         }
     }
 
