@@ -1,0 +1,125 @@
+package jp.pokke.runtime
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+
+class RuntimeAdmissionTest {
+    private val model = ModelRef("tiny-model", "v1")
+    private val epoch = RuntimeEpochId("epoch-1")
+    private val generation = GenerationId("generation-1")
+    private val openId = OperationId("open-1")
+
+    private fun accepted(result: RuntimeAdmissionResult): PipelineState =
+        assertIs<PipelineAdmission.Accepted>(result.admission).state
+
+    @Test
+    fun accepted_requests_return_effects_without_executing_them() {
+        val admission = RuntimeAdmission()
+        val open = admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
+
+        assertEquals(
+            listOf(RuntimeEffect.Open(epoch, openId, model)),
+            open.effects,
+        )
+        assertEquals(PipelinePhase.INITIALIZING, admission.snapshot().phase)
+
+        val opened = admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId))
+        assertEquals(
+            listOf(RuntimeOperationNotification.Opened(openId, model)),
+            opened.notifications,
+        )
+        assertEquals(emptyList(), opened.effects)
+
+        val generationResult = admission.admit(
+            RuntimeIngress.GenerationRequested(epoch, generation)
+        )
+        assertEquals(
+            listOf(RuntimeEffect.Generate(epoch, generation)),
+            generationResult.effects,
+        )
+        assertEquals(PipelinePhase.GENERATING, admission.snapshot().phase)
+    }
+
+    @Test
+    fun rejected_or_stale_ingress_never_emits_dispatch_instructions() {
+        val admission = RuntimeAdmission()
+        val rejected = admission.admit(
+            RuntimeIngress.GenerationRequested(epoch, generation)
+        )
+
+        assertIs<PipelineAdmission.Rejected>(rejected.admission)
+        assertEquals(emptyList(), rejected.effects)
+        assertEquals(emptyList(), rejected.deliveries)
+        assertEquals(emptyList(), rejected.notifications)
+        assertEquals(PipelineState(), admission.snapshot())
+
+        val stale = admission.admit(
+            RuntimeIngress.OpenSucceeded(RuntimeEpochId("old"), openId)
+        )
+        assertIs<PipelineAdmission.StaleEpoch>(stale.admission)
+        assertEquals(emptyList(), stale.effects)
+        assertEquals(PipelineState(), admission.snapshot())
+    }
+
+    @Test
+    fun cancelled_terminal_ack_emits_conversation_recreation_effect() {
+        val admission = RuntimeAdmission()
+        accepted(admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model)))
+        accepted(admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId)))
+        accepted(admission.admit(RuntimeIngress.GenerationRequested(epoch, generation)))
+
+        val started = admission.admit(
+            RuntimeIngress.SdkEventObserved(
+                epoch,
+                GenerationEvent.Started(generation),
+                DeliveryId("delivery-started"),
+            )
+        )
+        assertEquals(1, started.deliveries.size)
+
+        admission.admit(RuntimeIngress.CancelRequested(epoch, generation))
+        val cancelled = admission.admit(
+            RuntimeIngress.SdkEventObserved(
+                epoch,
+                GenerationEvent.Cancelled(generation),
+                DeliveryId("delivery-cancelled"),
+            )
+        )
+        assertEquals(1, cancelled.deliveries.size)
+
+        admission.admit(
+            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("delivery-started"))
+        )
+        val terminalAck = admission.admit(
+            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("delivery-cancelled"))
+        )
+
+        assertEquals(
+            listOf(RuntimeEffect.RecreateConversation(epoch, generation)),
+            terminalAck.effects,
+        )
+        assertEquals(PipelinePhase.RESET_REQUIRED, admission.snapshot().phase)
+    }
+
+    @Test
+    fun protocol_violation_updates_the_single_owned_state_but_emits_no_effect() {
+        val admission = RuntimeAdmission()
+        accepted(admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model)))
+        accepted(admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId)))
+        accepted(admission.admit(RuntimeIngress.GenerationRequested(epoch, generation)))
+
+        val result = admission.admit(
+            RuntimeIngress.SdkEventObserved(
+                epoch,
+                GenerationEvent.TokenDelta(generation, "before-start"),
+                DeliveryId("bad-delivery"),
+            )
+        )
+
+        assertIs<PipelineAdmission.ProtocolViolation>(result.admission)
+        assertEquals(emptyList(), result.effects)
+        assertEquals(PipelinePhase.FAULTED, admission.snapshot().phase)
+        assertEquals(admission.snapshot(), result.admission.state)
+    }
+}
