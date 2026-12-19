@@ -80,7 +80,10 @@ ProcessRun and WriterEpoch inside the atomic Event + Receipt transaction.
 A store exception is conservatively surfaced as CommitUnknown because the caller
 cannot infer whether the provider committed before acknowledgement failed.
 No automatic retry is performed. Reconciliation is read-only and preserves
-ConfirmedCommitted, ConfirmedNotCommitted and RemainsUnknown as distinct facts.
+ReceiptCandidate, ConfirmedNotCommitted and RemainsUnknown as distinct facts.
+A ReceiptCandidate is only untrusted provider evidence: the Coordinator must
+validate the Receipt against the request and read back the exact persisted Event
+range/hash before it can return CoordinatedReconciliationResult.ConfirmedCommitted.
 
 A returned Receipt is checked against CommandId, RequestHash,
 canonicalizationVersion, and (when known) the expected event count. Any mismatch
