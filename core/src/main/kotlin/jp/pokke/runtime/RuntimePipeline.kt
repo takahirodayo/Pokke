@@ -12,9 +12,45 @@ value class RuntimeEpochId(val value: String) {
     init { require(value.isNotBlank()) }
 }
 
+/**
+ * Monotonic identity of one state-committing Admission decision.
+ *
+ * Only the reducer mints ordinals. The internal constructor keeps callers from
+ * forging an ordinal (and therefore a DeliveryId or EffectId) in another module;
+ * callers may still read and compare ordinals returned to them.
+ */
 @JvmInline
-value class DeliveryId(val value: String) {
-    init { require(value.isNotBlank()) }
+value class AdmissionOrdinal internal constructor(val value: Long) {
+    init { require(value > 0) }
+}
+
+/**
+ * Correlation identity of one Effect emitted by an Admission transition.
+ *
+ * The ordinal identifies the emitting transition and [index] distinguishes
+ * multiple Effects from that same transition, so uniqueness is structural and
+ * needs no unbounded seen-ID set.
+ */
+class EffectId internal constructor(
+    val ordinal: AdmissionOrdinal,
+    val index: Int,
+) {
+    init { require(index >= 0) }
+    override fun equals(other: Any?): Boolean =
+        other is EffectId && ordinal == other.ordinal && index == other.index
+    override fun hashCode(): Int = 31 * ordinal.hashCode() + index
+    override fun toString(): String = "EffectId(ordinal=${ordinal.value}, index=$index)"
+}
+
+/**
+ * Identity of one observer delivery, derived from the AdmissionOrdinal of the
+ * SdkEventObserved transition that created it. Callers never supply it.
+ */
+class DeliveryId internal constructor(val ordinal: AdmissionOrdinal) {
+    override fun equals(other: Any?): Boolean =
+        other is DeliveryId && ordinal == other.ordinal
+    override fun hashCode(): Int = ordinal.hashCode()
+    override fun toString(): String = "DeliveryId(ordinal=${ordinal.value})"
 }
 
 enum class PipelinePhase {
@@ -55,7 +91,13 @@ data class PipelineState(
     val seenEpochIds: Set<RuntimeEpochId> = emptySet(),
     val seenOperationIds: Set<OperationId> = emptySet(),
     val seenGenerationIds: Set<GenerationId> = emptySet(),
-    val seenDeliveryIds: Set<DeliveryId> = emptySet(),
+    /**
+     * Next ordinal to mint. Retained across close/reopen for the whole Admission
+     * instance lifetime so IDs are never reused after an epoch ends.
+     */
+    val nextAdmissionOrdinal: AdmissionOrdinal = AdmissionOrdinal(1),
+    /** Set once Long.MAX_VALUE has been minted; further consumption fails closed. */
+    val admissionOrdinalExhausted: Boolean = false,
 )
 
 sealed interface RuntimeIngress {
@@ -89,7 +131,6 @@ sealed interface RuntimeIngress {
     data class SdkEventObserved(
         val epoch: RuntimeEpochId,
         val event: GenerationEvent,
-        val deliveryId: DeliveryId,
     ) : RuntimeIngress
 
     data class DeliveryAcknowledged(
@@ -134,28 +175,37 @@ enum class AdmissionRejection {
     DELIVERY_NOT_PENDING,
     DELIVERY_OUT_OF_ORDER,
     IDENTIFIER_REUSED,
+    ORDINAL_EXHAUSTED,
 }
 
 sealed interface PipelineAdmission {
     val state: PipelineState
+    /** Ordinal consumed by this decision, or null when none was consumed. */
+    val admissionOrdinal: AdmissionOrdinal?
 
     data class Accepted(
         override val state: PipelineState,
         val delivery: DeliveryTicket? = null,
+        override val admissionOrdinal: AdmissionOrdinal = AdmissionOrdinal(1),
     ) : PipelineAdmission
 
     data class Rejected(
         override val state: PipelineState,
         val reason: AdmissionRejection,
-    ) : PipelineAdmission
+    ) : PipelineAdmission {
+        override val admissionOrdinal: AdmissionOrdinal? = null
+    }
 
     /** Late callbacks from an invalidated or superseded epoch are state-neutral. */
-    data class StaleEpoch(override val state: PipelineState) : PipelineAdmission
+    data class StaleEpoch(override val state: PipelineState) : PipelineAdmission {
+        override val admissionOrdinal: AdmissionOrdinal? = null
+    }
 
     /** A malformed event within the current epoch fails the pipeline closed. */
     data class ProtocolViolation(
         override val state: PipelineState,
         val failure: RuntimeFailure = RuntimeFailure(RuntimeErrorCode.PROTOCOL_VIOLATION),
+        override val admissionOrdinal: AdmissionOrdinal = AdmissionOrdinal(1),
     ) : PipelineAdmission
 }
 
@@ -165,7 +215,58 @@ sealed interface PipelineAdmission {
  * observer callbacks.
  */
 object RuntimePipelineReducer {
-    fun reduce(state: PipelineState, ingress: RuntimeIngress): PipelineAdmission =
+    /**
+     * Applies one transition and accounts for its AdmissionOrdinal.
+     *
+     * Accepted and state-committing ProtocolViolation decisions consume the
+     * current ordinal exactly once; Rejected and StaleEpoch decisions consume
+     * none and return the input state unchanged. Overflow never wraps or
+     * reuses an ordinal: once exhausted, consuming transitions fail closed.
+     */
+    fun reduce(state: PipelineState, ingress: RuntimeIngress): PipelineAdmission {
+        val ordinal = state.nextAdmissionOrdinal
+        val decision = reduceTransition(state, ingress, ordinal)
+        return when (decision) {
+            is PipelineAdmission.Accepted -> {
+                if (state.admissionOrdinalExhausted) {
+                    PipelineAdmission.Rejected(state, AdmissionRejection.ORDINAL_EXHAUSTED)
+                } else {
+                    decision.copy(
+                        state = decision.state.copy(
+                            nextAdmissionOrdinal = nextOrdinal(ordinal),
+                            admissionOrdinalExhausted = ordinal.value == Long.MAX_VALUE,
+                        ),
+                        admissionOrdinal = ordinal,
+                    )
+                }
+            }
+            is PipelineAdmission.ProtocolViolation -> {
+                if (state.admissionOrdinalExhausted) {
+                    PipelineAdmission.Rejected(state, AdmissionRejection.ORDINAL_EXHAUSTED)
+                } else {
+                    decision.copy(
+                        state = decision.state.copy(
+                            nextAdmissionOrdinal = nextOrdinal(ordinal),
+                            admissionOrdinalExhausted = ordinal.value == Long.MAX_VALUE,
+                        ),
+                        admissionOrdinal = ordinal,
+                    )
+                }
+            }
+            is PipelineAdmission.Rejected,
+            is PipelineAdmission.StaleEpoch -> decision
+        }
+    }
+
+    private fun nextOrdinal(ordinal: AdmissionOrdinal): AdmissionOrdinal =
+        if (ordinal.value == Long.MAX_VALUE) ordinal
+        else AdmissionOrdinal(ordinal.value + 1)
+
+    private fun reduceTransition(
+        state: PipelineState,
+        ingress: RuntimeIngress,
+        ordinal: AdmissionOrdinal,
+    ): PipelineAdmission =
         when (ingress) {
             is RuntimeIngress.OpenRequested -> openRequested(state, ingress)
             is RuntimeIngress.OpenSucceeded -> withEpoch(state, ingress.epoch) {
@@ -239,7 +340,7 @@ object RuntimePipelineReducer {
                     )
                 }
             }
-            is RuntimeIngress.SdkEventObserved -> sdkEventObserved(state, ingress)
+            is RuntimeIngress.SdkEventObserved -> sdkEventObserved(state, ingress, ordinal)
             is RuntimeIngress.DeliveryAcknowledged -> deliveryAcknowledged(state, ingress)
             is RuntimeIngress.DeliveryFailed -> deliveryFailed(state, ingress)
             is RuntimeIngress.ConversationResetSucceeded -> withEpoch(state, ingress.epoch) {
@@ -343,6 +444,7 @@ object RuntimePipelineReducer {
     private fun sdkEventObserved(
         state: PipelineState,
         ingress: RuntimeIngress.SdkEventObserved,
+        ordinal: AdmissionOrdinal,
     ): PipelineAdmission = withEpoch(state, ingress.epoch) {
         if (state.activeGenerationId != ingress.event.generationId) {
             return@withEpoch protocolFault(state)
@@ -361,11 +463,12 @@ object RuntimePipelineReducer {
                 enqueueDelivery(
                     state.copy(startedObserved = true),
                     ingress,
+                    ordinal,
                 )
             }
             is GenerationEvent.TokenDelta -> {
                 if (!started || terminal) return@withEpoch protocolFault(state)
-                enqueueDelivery(state, ingress)
+                enqueueDelivery(state, ingress, ordinal)
             }
             is GenerationEvent.Completed,
             is GenerationEvent.Cancelled,
@@ -391,6 +494,7 @@ object RuntimePipelineReducer {
                         failure = failure,
                     ),
                     ingress,
+                    ordinal,
                 )
             }
         }
@@ -399,19 +503,19 @@ object RuntimePipelineReducer {
     private fun enqueueDelivery(
         state: PipelineState,
         ingress: RuntimeIngress.SdkEventObserved,
+        ordinal: AdmissionOrdinal,
     ): PipelineAdmission {
+        // The DeliveryId is minted here from this transition's ordinal. Because
+        // ordinals are never reused, delivery IDs cannot collide or be supplied
+        // by the caller, and no seen-ID set is needed.
         val ticket = DeliveryTicket(
-            id = ingress.deliveryId,
+            id = DeliveryId(ordinal),
             epoch = ingress.epoch,
             generationId = ingress.event.generationId,
             event = ingress.event,
         )
-        if (ticket.id in state.seenDeliveryIds) return protocolFault(state)
         return PipelineAdmission.Accepted(
-            state.copy(
-                pendingDeliveries = state.pendingDeliveries + ticket,
-                seenDeliveryIds = state.seenDeliveryIds + ticket.id,
-            ),
+            state.copy(pendingDeliveries = state.pendingDeliveries + ticket),
             delivery = ticket,
         )
     }

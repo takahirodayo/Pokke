@@ -19,7 +19,7 @@ class RuntimeAdmissionTest {
         val open = admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
 
         assertEquals(
-            listOf(RuntimeEffect.Open(epoch, openId, model)),
+            listOf(RuntimeEffect.Open(EffectId(AdmissionOrdinal(1), 0), epoch, openId, model)),
             open.effects,
         )
         assertEquals(PipelinePhase.INITIALIZING, admission.snapshot().phase)
@@ -35,7 +35,7 @@ class RuntimeAdmissionTest {
             RuntimeIngress.GenerationRequested(epoch, generation)
         )
         assertEquals(
-            listOf(RuntimeEffect.Generate(epoch, generation)),
+            listOf(RuntimeEffect.Generate(EffectId(AdmissionOrdinal(3), 0), epoch, generation)),
             generationResult.effects,
         )
         assertEquals(PipelinePhase.GENERATING, admission.snapshot().phase)
@@ -76,7 +76,6 @@ class RuntimeAdmissionTest {
             RuntimeIngress.SdkEventObserved(
                 epoch,
                 GenerationEvent.Started(generation),
-                DeliveryId("delivery-started"),
             )
         )
         assertEquals(1, started.deliveries.size)
@@ -86,20 +85,19 @@ class RuntimeAdmissionTest {
             RuntimeIngress.SdkEventObserved(
                 epoch,
                 GenerationEvent.Cancelled(generation),
-                DeliveryId("delivery-cancelled"),
             )
         )
         assertEquals(1, cancelled.deliveries.size)
 
         admission.admit(
-            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("delivery-started"))
+            RuntimeIngress.DeliveryAcknowledged(epoch, started.deliveries.first().id)
         )
         val terminalAck = admission.admit(
-            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("delivery-cancelled"))
+            RuntimeIngress.DeliveryAcknowledged(epoch, cancelled.deliveries.first().id)
         )
 
         assertEquals(
-            listOf(RuntimeEffect.RecreateConversation(epoch, generation)),
+            listOf(RuntimeEffect.RecreateConversation(EffectId(AdmissionOrdinal(8), 0), epoch, generation)),
             terminalAck.effects,
         )
         assertEquals(PipelinePhase.RESET_REQUIRED, admission.snapshot().phase)
@@ -116,7 +114,6 @@ class RuntimeAdmissionTest {
             RuntimeIngress.SdkEventObserved(
                 epoch,
                 GenerationEvent.TokenDelta(generation, "before-start"),
-                DeliveryId("bad-delivery"),
             )
         )
 

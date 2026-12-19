@@ -8,27 +8,32 @@ package jp.pokke.runtime
  */
 sealed interface RuntimeEffect {
     data class Open(
+        val effectId: EffectId,
         val epoch: RuntimeEpochId,
         val operationId: OperationId,
         val model: ModelRef,
     ) : RuntimeEffect
 
     data class Generate(
+        val effectId: EffectId,
         val epoch: RuntimeEpochId,
         val generationId: GenerationId,
     ) : RuntimeEffect
 
     data class Cancel(
+        val effectId: EffectId,
         val epoch: RuntimeEpochId,
         val generationId: GenerationId,
     ) : RuntimeEffect
 
     data class RecreateConversation(
+        val effectId: EffectId,
         val invalidatedEpoch: RuntimeEpochId,
         val generationId: GenerationId,
     ) : RuntimeEffect
 
     data class Close(
+        val effectId: EffectId,
         val invalidatedEpoch: RuntimeEpochId,
         val operationId: OperationId,
     ) : RuntimeEffect
@@ -104,35 +109,41 @@ class RuntimeAdmission(
             return RuntimeAdmissionResult(decision)
         }
 
-        val effects = when (ingress) {
-            is RuntimeIngress.OpenRequested -> listOf(
-                RuntimeEffect.Open(ingress.newEpoch, ingress.operationId, ingress.model)
-            )
-            is RuntimeIngress.GenerationRequested -> listOf(
-                RuntimeEffect.Generate(ingress.epoch, ingress.generationId)
-            )
-            is RuntimeIngress.CancelRequested -> listOf(
-                RuntimeEffect.Cancel(ingress.epoch, ingress.generationId)
-            )
+        // EffectIds are minted here, never supplied by callers: the consumed
+        // AdmissionOrdinal plus the Effect's index within this transition.
+        val effectFactories: List<(EffectId) -> RuntimeEffect> = when (ingress) {
+            is RuntimeIngress.OpenRequested -> listOf({ effectId ->
+                RuntimeEffect.Open(effectId, ingress.newEpoch, ingress.operationId, ingress.model)
+            })
+            is RuntimeIngress.GenerationRequested -> listOf({ effectId ->
+                RuntimeEffect.Generate(effectId, ingress.epoch, ingress.generationId)
+            })
+            is RuntimeIngress.CancelRequested -> listOf({ effectId ->
+                RuntimeEffect.Cancel(effectId, ingress.epoch, ingress.generationId)
+            })
             is RuntimeIngress.DeliveryAcknowledged -> {
                 val acknowledged = previousState.pendingDeliveries.firstOrNull()
                 if (acknowledged?.id == ingress.deliveryId &&
                     acknowledged.event is GenerationEvent.Cancelled
                 ) {
-                    listOf(
+                    listOf({ effectId ->
                         RuntimeEffect.RecreateConversation(
+                            effectId,
                             ingress.epoch,
                             acknowledged.generationId,
                         )
-                    )
+                    })
                 } else {
                     emptyList()
                 }
             }
-            is RuntimeIngress.CloseRequested -> listOf(
-                RuntimeEffect.Close(ingress.epoch, ingress.operationId)
-            )
+            is RuntimeIngress.CloseRequested -> listOf({ effectId ->
+                RuntimeEffect.Close(effectId, ingress.epoch, ingress.operationId)
+            })
             else -> emptyList()
+        }
+        val effects = effectFactories.mapIndexed { index, factory ->
+            factory(EffectId(decision.admissionOrdinal, index))
         }
 
         val notifications = when (ingress) {

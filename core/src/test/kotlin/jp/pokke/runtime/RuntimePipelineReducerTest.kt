@@ -33,25 +33,25 @@ class RuntimePipelineReducerTest {
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Started(generation), DeliveryId("d-start"),
+                epoch, GenerationEvent.Started(generation),
             ),
         )
         val terminal = GenerationEvent.Completed(generation, "STOP")
         state = accepted(
             state,
-            RuntimeIngress.SdkEventObserved(epoch, terminal, DeliveryId("d-terminal")),
+            RuntimeIngress.SdkEventObserved(epoch, terminal),
         )
         assertEquals(PipelinePhase.TERMINAL_DELIVERY_PENDING, state.phase)
         assertEquals(terminal, state.terminalObservation)
 
         state = accepted(
             state,
-            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("d-start")),
+            RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id),
         )
         assertEquals(PipelinePhase.TERMINAL_DELIVERY_PENDING, state.phase)
         state = accepted(
             state,
-            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("d-terminal")),
+            RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id),
         )
         assertEquals(PipelinePhase.READY, state.phase)
         assertEquals(terminal, state.terminalObservation)
@@ -63,23 +63,23 @@ class RuntimePipelineReducerTest {
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Started(generation), DeliveryId("d-start"),
+                epoch, GenerationEvent.Started(generation),
             ),
         )
         val terminal = GenerationEvent.Completed(generation, "STOP")
         state = accepted(
             state,
-            RuntimeIngress.SdkEventObserved(epoch, terminal, DeliveryId("d-terminal")),
+            RuntimeIngress.SdkEventObserved(epoch, terminal),
         )
         state = accepted(
             state,
-            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("d-start")),
+            RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id),
         )
         state = accepted(
             state,
             RuntimeIngress.DeliveryFailed(
                 epoch,
-                DeliveryId("d-terminal"),
+                state.pendingDeliveries.first().id,
                 RuntimeFailure(RuntimeErrorCode.GENERATION_FAILED),
             ),
         )
@@ -90,7 +90,7 @@ class RuntimePipelineReducerTest {
         assertIs<PipelineAdmission.Rejected>(
             RuntimePipelineReducer.reduce(
                 state,
-                RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("d-terminal")),
+                RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId(AdmissionOrdinal(5))),
             )
         )
     }
@@ -101,7 +101,7 @@ class RuntimePipelineReducerTest {
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Started(generation), DeliveryId("d-start"),
+                epoch, GenerationEvent.Started(generation),
             ),
         )
         state = accepted(
@@ -111,16 +111,16 @@ class RuntimePipelineReducerTest {
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Cancelled(generation), DeliveryId("d-cancelled"),
+                epoch, GenerationEvent.Cancelled(generation),
             ),
         )
         state = accepted(
             state,
-            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("d-start")),
+            RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id),
         )
         state = accepted(
             state,
-            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("d-cancelled")),
+            RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id),
         )
         assertEquals(PipelinePhase.RESET_REQUIRED, state.phase)
 
@@ -151,7 +151,7 @@ class RuntimePipelineReducerTest {
         val result = RuntimePipelineReducer.reduce(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.TokenDelta(generation, "early"), DeliveryId("d-early"),
+                epoch, GenerationEvent.TokenDelta(generation, "early"),
             ),
         )
         assertIs<PipelineAdmission.ProtocolViolation>(result)
@@ -164,23 +164,23 @@ class RuntimePipelineReducerTest {
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Started(generation), DeliveryId("d-start"),
+                epoch, GenerationEvent.Started(generation),
             ),
         )
         state = accepted(state, RuntimeIngress.CancelRequested(epoch, generation))
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Completed(generation, "STOP"), DeliveryId("d-done"),
+                epoch, GenerationEvent.Completed(generation, "STOP"),
             ),
         )
         state = accepted(
             state,
-            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("d-start")),
+            RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id),
         )
         state = accepted(
             state,
-            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("d-done")),
+            RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id),
         )
         assertEquals(PipelinePhase.READY, state.phase)
     }
@@ -217,18 +217,18 @@ class RuntimePipelineReducerTest {
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Started(generation), DeliveryId("d-start"),
+                epoch, GenerationEvent.Started(generation),
             ),
         )
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Completed(generation, "STOP"), DeliveryId("d-done"),
+                epoch, GenerationEvent.Completed(generation, "STOP"),
             ),
         )
         val result = RuntimePipelineReducer.reduce(
             state,
-            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("wrong-id")),
+            RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId(AdmissionOrdinal(999))),
         )
         assertIs<PipelineAdmission.Rejected>(result)
         assertEquals(PipelinePhase.TERMINAL_DELIVERY_PENDING, result.state.phase)
@@ -240,13 +240,13 @@ class RuntimePipelineReducerTest {
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Started(generation), DeliveryId("d-start"),
+                epoch, GenerationEvent.Started(generation),
             ),
         )
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.TokenDelta(generation, "token"), DeliveryId("d-token"),
+                epoch, GenerationEvent.TokenDelta(generation, "token"),
             ),
         )
 
@@ -254,7 +254,7 @@ class RuntimePipelineReducerTest {
             state,
             RuntimeIngress.DeliveryFailed(
                 epoch,
-                DeliveryId("d-token"),
+                state.pendingDeliveries[1].id,
                 RuntimeFailure(RuntimeErrorCode.GENERATION_FAILED),
             ),
         )
@@ -263,7 +263,7 @@ class RuntimePipelineReducerTest {
         assertEquals(AdmissionRejection.DELIVERY_OUT_OF_ORDER, result.reason)
         assertEquals(state, result.state)
         assertEquals(PipelinePhase.GENERATING, result.state.phase)
-        assertEquals(listOf(DeliveryId("d-start"), DeliveryId("d-token")), result.state.pendingDeliveries.map { it.id })
+        assertEquals(2, result.state.pendingDeliveries.map { it.id }.toSet().size)
     }
 
     @Test
@@ -272,19 +272,19 @@ class RuntimePipelineReducerTest {
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Started(generation), DeliveryId("d-start"),
+                epoch, GenerationEvent.Started(generation),
             ),
         )
         state = accepted(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Completed(generation, "STOP"), DeliveryId("d-done"),
+                epoch, GenerationEvent.Completed(generation, "STOP"),
             ),
         )
         val result = RuntimePipelineReducer.reduce(
             state,
             RuntimeIngress.SdkEventObserved(
-                epoch, GenerationEvent.Cancelled(generation), DeliveryId("d-cancel"),
+                epoch, GenerationEvent.Cancelled(generation),
             ),
         )
         assertIs<PipelineAdmission.ProtocolViolation>(result)
@@ -326,18 +326,18 @@ class RuntimePipelineReducerTest {
     }
 
     @Test
-    fun generation_and_delivery_ids_cannot_be_reused_within_runtime_lifecycle() {
+    fun generation_ids_cannot_be_reused_and_delivery_ids_are_minted_fresh() {
         var state = generating()
         state = accepted(
             state,
-            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Started(generation), DeliveryId("unique-start")),
+            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Started(generation)),
         )
         state = accepted(
             state,
-            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Completed(generation, "STOP"), DeliveryId("unique-terminal")),
+            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Completed(generation, "STOP")),
         )
-        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("unique-start")))
-        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("unique-terminal")))
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id))
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id))
 
         val generationReuse = RuntimePipelineReducer.reduce(
             state,
@@ -350,16 +350,22 @@ class RuntimePipelineReducerTest {
             state,
             RuntimeIngress.GenerationRequested(epoch, GenerationId("generation-2")),
         )
-        val deliveryReuse = RuntimePipelineReducer.reduce(
-            nextGeneration,
-            RuntimeIngress.SdkEventObserved(
-                epoch,
-                GenerationEvent.Started(GenerationId("generation-2")),
-                DeliveryId("unique-start"),
-            ),
+        // DeliveryIds are minted by the reducer from the AdmissionOrdinal, so a
+        // later generation structurally receives a fresh ID; callers cannot
+        // resubmit an old one because SdkEventObserved carries no DeliveryId.
+        val nextStarted = assertIs<PipelineAdmission.Accepted>(
+            RuntimePipelineReducer.reduce(
+                nextGeneration,
+                RuntimeIngress.SdkEventObserved(
+                    epoch,
+                    GenerationEvent.Started(GenerationId("generation-2")),
+                ),
+            )
         )
-        assertIs<PipelineAdmission.ProtocolViolation>(deliveryReuse)
-        assertEquals(PipelinePhase.FAULTED, deliveryReuse.state.phase)
+        assertEquals(
+            nextStarted.admissionOrdinal,
+            nextStarted.delivery?.id?.ordinal,
+        )
     }
 
     @Test
@@ -403,15 +409,15 @@ class RuntimePipelineReducerTest {
         var state = generating()
         state = accepted(
             state,
-            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Started(generation), DeliveryId("reset-1-start")),
+            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Started(generation)),
         )
         state = accepted(state, RuntimeIngress.CancelRequested(epoch, generation))
         state = accepted(
             state,
-            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Cancelled(generation), DeliveryId("reset-1-terminal")),
+            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Cancelled(generation)),
         )
-        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("reset-1-start")))
-        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("reset-1-terminal")))
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id))
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id))
 
         val epoch2 = RuntimeEpochId("epoch-2")
         state = accepted(
@@ -422,15 +428,15 @@ class RuntimePipelineReducerTest {
         state = accepted(state, RuntimeIngress.GenerationRequested(epoch2, generation2))
         state = accepted(
             state,
-            RuntimeIngress.SdkEventObserved(epoch2, GenerationEvent.Started(generation2), DeliveryId("reset-2-start")),
+            RuntimeIngress.SdkEventObserved(epoch2, GenerationEvent.Started(generation2)),
         )
         state = accepted(state, RuntimeIngress.CancelRequested(epoch2, generation2))
         state = accepted(
             state,
-            RuntimeIngress.SdkEventObserved(epoch2, GenerationEvent.Cancelled(generation2), DeliveryId("reset-2-terminal")),
+            RuntimeIngress.SdkEventObserved(epoch2, GenerationEvent.Cancelled(generation2)),
         )
-        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch2, DeliveryId("reset-2-start")))
-        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch2, DeliveryId("reset-2-terminal")))
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch2, state.pendingDeliveries.first().id))
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch2, state.pendingDeliveries.first().id))
 
         val reusedOldEpoch = RuntimePipelineReducer.reduce(
             state,
