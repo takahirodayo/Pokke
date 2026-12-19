@@ -397,4 +397,47 @@ class RuntimePipelineReducerTest {
         assertEquals(epoch, closed.invalidatedEpoch)
     }
 
+
+    @Test
+    fun conversation_reset_cannot_reuse_any_epoch_from_earlier_in_lifecycle() {
+        var state = generating()
+        state = accepted(
+            state,
+            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Started(generation), DeliveryId("reset-1-start")),
+        )
+        state = accepted(state, RuntimeIngress.CancelRequested(epoch, generation))
+        state = accepted(
+            state,
+            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Cancelled(generation), DeliveryId("reset-1-terminal")),
+        )
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("reset-1-start")))
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("reset-1-terminal")))
+
+        val epoch2 = RuntimeEpochId("epoch-2")
+        state = accepted(
+            state,
+            RuntimeIngress.ConversationResetSucceeded(epoch, generation, epoch2),
+        )
+        val generation2 = GenerationId("generation-2")
+        state = accepted(state, RuntimeIngress.GenerationRequested(epoch2, generation2))
+        state = accepted(
+            state,
+            RuntimeIngress.SdkEventObserved(epoch2, GenerationEvent.Started(generation2), DeliveryId("reset-2-start")),
+        )
+        state = accepted(state, RuntimeIngress.CancelRequested(epoch2, generation2))
+        state = accepted(
+            state,
+            RuntimeIngress.SdkEventObserved(epoch2, GenerationEvent.Cancelled(generation2), DeliveryId("reset-2-terminal")),
+        )
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch2, DeliveryId("reset-2-start")))
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch2, DeliveryId("reset-2-terminal")))
+
+        val reusedOldEpoch = RuntimePipelineReducer.reduce(
+            state,
+            RuntimeIngress.ConversationResetSucceeded(epoch2, generation2, epoch),
+        )
+        assertIs<PipelineAdmission.ProtocolViolation>(reusedOldEpoch)
+        assertEquals(PipelinePhase.FAULTED, reusedOldEpoch.state.phase)
+    }
+
 }

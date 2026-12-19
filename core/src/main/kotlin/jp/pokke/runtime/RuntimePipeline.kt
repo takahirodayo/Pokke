@@ -245,8 +245,7 @@ object RuntimePipelineReducer {
             is RuntimeIngress.ConversationResetSucceeded -> withEpoch(state, ingress.epoch) {
                 if (state.phase != PipelinePhase.RESET_REQUIRED ||
                     state.invalidatedGenerationId != ingress.generationId ||
-                    ingress.newEpoch == ingress.epoch ||
-                    ingress.newEpoch == state.invalidatedEpoch
+                    ingress.newEpoch in state.seenEpochIds
                 ) return@withEpoch protocolFault(state)
                 PipelineAdmission.Accepted(
                     state.copy(
