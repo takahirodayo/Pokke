@@ -156,9 +156,10 @@ class RuntimeAdmission(
             val context = RiskAcceptanceVerificationContext(
                 targetEpoch = ingress.epoch,
                 closeOperationId = ingress.operationId,
-                unresolvedEffectSequences = snapshot().dispatchLedger
-                    .filter { it.status == DispatchRecordStatus.UNKNOWN_UNRESOLVED }
-                    .map { it.effectSequence }.toSet(),
+                // P0-3: verifier context binds the same complete
+                // unresolved-for-close set the Reducer checks
+                // (PENDING_REPORT + UNKNOWN_UNRESOLVED).
+                unresolvedEffectSequences = snapshot().unresolvedForCloseEffectSequences,
                 nowMillis = now,
             )
             val verified = try {

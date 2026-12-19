@@ -27,6 +27,26 @@ class RuntimePipelineReducerTest {
             RuntimePipelineReducer.reduce(state, ingress)
         ).state
 
+    /**
+     * Reports every PENDING_REPORT dispatch as DISPATCHED, as the Executor
+     * composition does before a normal Close: PENDING_REPORT is part of
+     * the unresolved-for-close set and bars Close (P0-2).
+     */
+    private fun reportPendingDispatches(state: PipelineState): PipelineState {
+        var current = state
+        for (record in state.dispatchLedger.filter {
+            it.status == DispatchRecordStatus.PENDING_REPORT
+        }) {
+            current = accepted(
+                current,
+                RuntimeIngress.EffectDispatchReported(
+                    record.target!!, DispatchOutcome.DISPATCHED,
+                ),
+            )
+        }
+        return current
+    }
+
     @Test
     fun completed_terminal_is_observed_before_delivery_ack_commits_ready() {
         var state = generating()
@@ -187,7 +207,7 @@ class RuntimePipelineReducerTest {
 
     @Test
     fun close_invalidates_epoch_before_close_result_arrives() {
-        val state = opened()
+        val state = reportPendingDispatches(opened())
         val closing = accepted(
             state,
             RuntimeIngress.CloseRequested(epoch, OperationId("close-1")),
@@ -293,7 +313,7 @@ class RuntimePipelineReducerTest {
 
     @Test
     fun operation_generation_and_epoch_ids_cannot_be_reused_after_close_and_reopen() {
-        var state = opened()
+        var state = reportPendingDispatches(opened())
         state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-unique")))
         state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId("close-unique")))
 
@@ -313,7 +333,7 @@ class RuntimePipelineReducerTest {
             RuntimeIngress.OpenSucceeded(RuntimeEpochId("epoch-2"), OperationId("open-2")),
         )
         val closing = accepted(
-            ready,
+            reportPendingDispatches(ready),
             RuntimeIngress.CloseRequested(RuntimeEpochId("epoch-2"), OperationId("close-2")),
         )
         val closed = accepted(closing, RuntimeIngress.CloseSucceeded(OperationId("close-2")))
@@ -370,7 +390,7 @@ class RuntimePipelineReducerTest {
 
     @Test
     fun failed_close_can_be_retried_without_reviving_invalidated_epoch() {
-        var state = opened()
+        var state = reportPendingDispatches(opened())
         state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-first")))
         state = accepted(
             state,
@@ -383,8 +403,10 @@ class RuntimePipelineReducerTest {
         assertEquals(null, state.epoch)
         assertEquals(epoch, state.invalidatedEpoch)
 
+        // The failed Close Effect's own report must land before retry:
+        // its PENDING_REPORT record is unresolved-for-close.
         val retry = accepted(
-            state,
+            reportPendingDispatches(state),
             RuntimeIngress.CloseRequested(epoch, OperationId("close-retry")),
         )
         assertEquals(PipelinePhase.CLOSING, retry.phase)

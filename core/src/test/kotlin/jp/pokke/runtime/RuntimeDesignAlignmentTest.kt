@@ -199,7 +199,7 @@ class RuntimeDesignAlignmentTest {
         }
         assertEquals(
             DurableDispatchResult.CommitUnknown,
-            DurableDispatchGate(throwing, host)
+            DurableDispatchGate(throwing, host, RuntimeRunId("run-1"))
                 .dispatch(
                     DispatchStartedRecord(
                         DispatchTarget(RuntimeRunId("run-1"), epoch, 1, 0, 1), "Close",
@@ -258,6 +258,13 @@ class RuntimeDesignAlignmentTest {
         assertEquals(OperationState.SUCCEEDED, waitedState)
         assertEquals(1, notifications.size)
         unsubscribe()
+        // Report the Open dispatch first: PENDING_REPORT bars normal Close.
+        admission.admit(
+            RuntimeIngress.EffectDispatchReported(
+                admission.snapshot().dispatchLedger.single().target!!,
+                DispatchOutcome.DISPATCHED,
+            )
+        )
         admission.admit(RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
         admission.admit(RuntimeIngress.CloseSucceeded(OperationId("close-1")))
         assertEquals(1, notifications.size, "unsubscribed listener must not be notified")

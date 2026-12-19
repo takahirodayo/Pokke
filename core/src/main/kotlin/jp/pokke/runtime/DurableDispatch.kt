@@ -102,6 +102,16 @@ data class ReplayedDispatchLedger(
     val dispatchWatermark: Long,
     val nextEffectSequence: Long,
     val dispatchResolutions: List<DispatchResolutionRecord> = emptyList(),
+    /**
+     * Approval ids of every RiskAcceptance in the history. Admission
+     * transitions are not in this history, so replay cannot prove an
+     * approval was not already consumed before a crash; restored state
+     * therefore treats every recorded approval as consumed/reserved
+     * (fail-closed one-shot, never reusable after restart).
+     */
+    val consumedRiskApprovalIds: Set<String> = emptySet(),
+    /** Every Run identity appearing in the history (for restart Run renewal). */
+    val historyRunIds: Set<RuntimeRunId> = emptySet(),
 )
 
 /**
@@ -116,6 +126,19 @@ data class ReplayedDispatchLedger(
  * DISPATCHED vs FAILED and Resolution classification are preserved in the
  * projection. Started-without-Outcome restores as UNKNOWN_UNRESOLVED and is
  * never automatically redispatched.
+ *
+ * EffectSequence scope (P1-5): the sequence is global and monotonic over
+ * the whole authoritative Trace history -- across Epochs and across Runs
+ * (process restarts). It is never per-Run and never resets to 1 while
+ * history exists; a fresh PipelineState starting at 1 is valid only for an
+ * empty history. Restart must go through the recovery factory
+ * ([RuntimeEffectExecutor.restore]), which injects this projection
+ * (ledger, watermark, nextEffectSequence, resolutions, consumed approvals)
+ * into the new Admission. Started records of one Run must form a single
+ * contiguous segment: once a newer Run's Started appears, a Started from
+ * an earlier Run fails closed (split-brain old executor). Outcome /
+ * Resolution entries for an earlier Run may still follow (reconciliation
+ * of old-Run unresolved records) when their exact target matches.
  */
 object DispatchLedgerReplay {
     fun replay(history: DispatchHistory): ReplayedDispatchLedger {
@@ -124,6 +147,9 @@ object DispatchLedgerReplay {
         val seenEffectIdentities = mutableSetOf<DispatchTarget>()
         val resolutions = mutableListOf<DispatchResolutionRecord>()
         val riskApprovals = mutableMapOf<String, RiskAcceptanceRecord>()
+        val historyRunIds = mutableSetOf<RuntimeRunId>()
+        val startedRunSegments = mutableSetOf<RuntimeRunId>()
+        var currentStartedRunId: RuntimeRunId? = null
         var nextSequence = 1L
 
         for (entry in history.entries) {
@@ -137,6 +163,14 @@ object DispatchLedgerReplay {
                     require(seenEffectIdentities.add(record.target)) {
                         "Duplicate Effect identity ${record.target}."
                     }
+                    if (record.target.runId != currentStartedRunId) {
+                        require(startedRunSegments.add(record.target.runId)) {
+                            "DispatchStarted from earlier Run ${record.target.runId} " +
+                                "after a newer Run started; split-brain history."
+                        }
+                        currentStartedRunId = record.target.runId
+                    }
+                    historyRunIds += record.target.runId
                     bySequence[record.effectSequence] = ledger.size
                     ledger += DispatchRecord(
                         record.effectSequence, record.kind,
@@ -189,6 +223,7 @@ object DispatchLedgerReplay {
                     require(current.status == DispatchRecordStatus.UNKNOWN_UNRESOLVED) {
                         "Resolution without UNKNOWN Outcome for ${record.target.effectSequence}."
                     }
+                    historyRunIds += record.target.runId
                     resolutions += record
                     ledger[index] = current.copy(
                         status = when (record.classification) {
@@ -210,6 +245,8 @@ object DispatchLedgerReplay {
                         "Conflicting RiskAcceptance ApprovalId reuse ${record.approvalId}."
                     }
                     riskApprovals[record.approvalId] = record
+                    record.targetEpoch.runId?.let { historyRunIds += it }
+                    record.closeOperationId.runId?.let { historyRunIds += it }
                 }
             }
         }
@@ -235,6 +272,8 @@ object DispatchLedgerReplay {
             dispatchWatermark = watermark,
             nextEffectSequence = nextSequence,
             dispatchResolutions = resolutions,
+            consumedRiskApprovalIds = riskApprovals.keys.toSet(),
+            historyRunIds = historyRunIds,
         )
     }
 }
@@ -252,6 +291,13 @@ sealed interface DurableDispatchResult {
      * dispatch outcome is UNKNOWN (it may have dispatched), never FAILED.
      */
     data class HostFailedUnknown(val failureType: String) : DurableDispatchResult
+    /**
+     * The Executor refused to (re-)dispatch this Effect because an earlier
+     * uncertain dispatch boundary for the same target is still unresolved
+     * (see RuntimeEffectExecutor reconciliation state). Host NOT called,
+     * nothing appended; no automatic re-dispatch ever.
+     */
+    data class BlockedUnresolved(val target: DispatchTarget) : DurableDispatchResult
 }
 
 /**
@@ -260,11 +306,20 @@ sealed interface DurableDispatchResult {
  * the exact identity of the Effect (Run/Epoch/EffectId/EffectSequence/kind).
  * Ordinary port exceptions are CommitUnknown (fail closed); JVM Error
  * propagates. Outcome recording is explicit via [recordOutcome]; the gate
- * never fabricates one.
+ * never fabricates one. The mandatory [expectedRunId] binds every record
+ * to one Run even on the direct Gate path (P1-4).
  */
 class DurableDispatchGate(
     private val trace: RuntimeTracePort,
     private val host: RuntimeHostBoundary,
+    /**
+     * Mandatory expected Run identity (P1-4). Every DispatchStarted record
+     * must belong to this Run, so even a direct Gate caller cannot pair an
+     * Effect whose Epoch carries no Run identity (legacy/local ID) with a
+     * record from another Run. RuntimeEffectExecutor additionally requires
+     * this to equal its Admission's Run.
+     */
+    val expectedRunId: RuntimeRunId,
 ) {
     fun dispatch(
         record: DispatchStartedRecord,
@@ -306,7 +361,8 @@ class DurableDispatchGate(
         return record.kind == kind &&
             record.target.effectId == effectId &&
             record.target.epoch == epoch &&
-            (epoch.runId == null || epoch.runId == record.target.runId)
+            record.target.runId == expectedRunId &&
+            (epoch.runId == null || epoch.runId == expectedRunId)
     }
 
     fun recordOutcome(record: DispatchOutcomeRecord): TraceAppendResult =
@@ -371,6 +427,44 @@ class DurableDispatchGate(
         }
 }
 
+/** Why an Effect is held in the Executor's unresolved reconciliation state. */
+enum class UnresolvedDispatchKind {
+    /** DispatchStarted commit outcome unknown; Host was NOT called. */
+    STARTED_COMMIT_UNKNOWN,
+    /** Record/Effect identity mismatch; nothing appended, Host NOT called. */
+    BINDING_MISMATCH,
+    /**
+     * Host already executed (or threw) and the Outcome append was proven
+     * NOT_COMMITTED. The Outcome is known locally, so only the Outcome
+     * append may be retried ([RuntimeEffectExecutor.retryOutcomeAppend]);
+     * the Effect itself must never be re-dispatched.
+     */
+    OUTCOME_APPEND_NOT_COMMITTED,
+    /**
+     * Host already executed (or threw) and the Outcome append outcome is
+     * UNKNOWN: it may already be in the authoritative history, so neither
+     * re-dispatch nor a blind Outcome re-append is allowed. Restart replay
+     * (Started without Outcome) or Resolution reconciles it.
+     */
+    OUTCOME_APPEND_UNKNOWN,
+    /** Host threw; Outcome UNKNOWN was durably recorded and reported. */
+    HOST_OUTCOME_UNKNOWN,
+}
+
+/**
+ * One Effect held unresolved after an uncertain dispatch boundary. Retained
+ * by the Executor so the same Effect is never re-dispatched and Close stays
+ * barred (the Admission ledger record remains PENDING_REPORT /
+ * UNKNOWN_UNRESOLVED) until Resolution, RiskAcceptance, or a proven-safe
+ * Outcome-append retry reconciles it.
+ */
+data class UnresolvedDispatch(
+    val target: DispatchTarget,
+    val kind: UnresolvedDispatchKind,
+    /** Locally known Outcome, when the Host already ran. */
+    val outcome: DispatchOutcome? = null,
+)
+
 data class RuntimeExecutionResult(
     val admissionResult: RuntimeAdmissionResult,
     val dispatchResults: List<DurableDispatchResult> = emptyList(),
@@ -378,6 +472,21 @@ data class RuntimeExecutionResult(
     val outcomeAppendResults: List<TraceAppendResult> = emptyList(),
     /** Results of recursively admitting host observations. */
     val observationResults: List<RuntimeExecutionResult> = emptyList(),
+    /**
+     * True when execution stopped at an uncertain dispatch boundary
+     * (P0-1): no later Effect in this batch was dispatched and no Host
+     * observation was re-admitted past the boundary.
+     */
+    val halted: Boolean = false,
+    /** Unresolved reconciliation entries created by this call. */
+    val unresolvedDispatches: List<UnresolvedDispatch> = emptyList(),
+    /**
+     * Host observation that was NOT re-admitted because its Outcome append
+     * was not COMMITTED. The caller may re-admit it only after the Outcome
+     * is reconciled (e.g. [RuntimeEffectExecutor.retryOutcomeAppend]);
+     * it is never silently dropped or admitted past the boundary.
+     */
+    val pendingObservation: RuntimeIngress? = null,
 )
 
 /**
@@ -390,11 +499,76 @@ data class RuntimeExecutionResult(
  * admitted Effect without the gate. Admission-transition durability,
  * bounded ingress/Outcome reservation, Artifact descriptor storage, and
  * Provider durability remain separately gated and are not claimed here.
+ *
+ * Fail-closed halt (P0-1): Gate NotCommitted / CommitUnknown /
+ * BindingMismatch, an Outcome append that is not COMMITTED, and a Host
+ * exception (Outcome UNKNOWN) all stop the batch -- no later Effect is
+ * dispatched and no Host observation is re-admitted past the uncertain
+ * boundary. Except for proven NotCommitted (DispatchStarted proven absent,
+ * Host provably not called, so an explicit retry of the same Effect is
+ * safe), the Effect is retained in [unresolvedDispatches] and any later
+ * attempt to execute it through this Executor is refused as
+ * [DurableDispatchResult.BlockedUnresolved] without calling the Host or
+ * appending anything: no automatic or manual re-dispatch, no expiry, no
+ * FAULTED recovery. If the Host already executed and only the Outcome
+ * append was proven NOT_COMMITTED, [retryOutcomeAppend] retries that
+ * append alone.
+ *
+ * Recovery barrier (P1-5): constructing an Executor over a Trace history
+ * that contains records the Admission ledger does not already contain
+ * (with nextEffectSequence covering them) fails closed -- a fresh
+ * Admission starting EffectSequence at 1 must never be paired with
+ * existing history. Restart uses [restore], which replays the history and
+ * injects the projection into a new Admission under a renewed RunId.
  */
 class RuntimeEffectExecutor(
-    private val admission: RuntimeAdmission,
-    private val gate: DurableDispatchGate,
+    val admission: RuntimeAdmission,
+    val gate: DurableDispatchGate,
 ) {
+    private val unresolved = linkedMapOf<DispatchTarget, UnresolvedDispatch>()
+
+    /** Current unresolved reconciliation state, in the order it arose. */
+    val unresolvedDispatches: List<UnresolvedDispatch>
+        get() = synchronized(unresolved) { unresolved.values.toList() }
+
+    init {
+        require(gate.expectedRunId == admission.runId) {
+            "DurableDispatchGate expectedRunId ${gate.expectedRunId} does not " +
+                "match Admission Run ${admission.runId}."
+        }
+        val replayed = try {
+            gate.restoreLedger()
+        } catch (failure: Exception) {
+            throw IllegalStateException(
+                "Cannot verify Trace history for Executor recovery barrier; " +
+                    "refusing to execute Effects.", failure,
+            )
+        }
+        if (replayed.dispatchLedger.isNotEmpty() ||
+            replayed.consumedRiskApprovalIds.isNotEmpty()
+        ) {
+            val state = admission.snapshot()
+            val knownTargets = state.dispatchLedger.mapNotNull { it.target }.toSet()
+            val missing = replayed.dispatchLedger.mapNotNull { it.target }
+                .filter { it !in knownTargets }
+            require(
+                missing.isEmpty() &&
+                    state.nextEffectSequence >= replayed.nextEffectSequence &&
+                    state.consumedRiskApprovalIds.containsAll(
+                        replayed.consumedRiskApprovalIds,
+                    ),
+            ) {
+                "Trace history contains dispatch records the Admission ledger " +
+                    "does not contain (missing=$missing, admission " +
+                    "nextEffectSequence=${state.nextEffectSequence}, history " +
+                    "nextEffectSequence=${replayed.nextEffectSequence}). " +
+                    "Restart must use RuntimeEffectExecutor.restore so the " +
+                    "Replay projection is injected; a fresh Admission must " +
+                    "not restart EffectSequence at 1 over existing history."
+            }
+        }
+    }
+
     fun admitAndExecute(ingress: RuntimeIngress): RuntimeExecutionResult {
         val result = admission.admit(ingress)
         return executeAdmitted(result)
@@ -404,39 +578,162 @@ class RuntimeEffectExecutor(
         val dispatchResults = mutableListOf<DurableDispatchResult>()
         val outcomeAppends = mutableListOf<TraceAppendResult>()
         val observations = mutableListOf<RuntimeExecutionResult>()
+        val newUnresolved = mutableListOf<UnresolvedDispatch>()
+        var halted = false
+        var pendingObservation: RuntimeIngress? = null
+
         for (effect in result.effects) {
+            // Ledger lookup is bound to this Run and to a still-pending
+            // record: an old-Run record with the same AdmissionOrdinal, or
+            // an already-reported record, can never be (re-)dispatched.
+            val effectId = effectIdOf(effect)
             val ledgerRecord = admission.snapshot().dispatchLedger.firstOrNull {
-                it.admissionOrdinal == effectIdOf(effect).ordinal.value &&
-                    it.effectIndex == effectIdOf(effect).index
+                it.runId == admission.runId &&
+                    it.admissionOrdinal == effectId.ordinal.value &&
+                    it.effectIndex == effectId.index &&
+                    it.status == DispatchRecordStatus.PENDING_REPORT
             }
             val target = ledgerRecord?.target
             if (ledgerRecord == null || target == null) {
                 dispatchResults += DurableDispatchResult.BindingMismatch
-                continue
+                halted = true
+                break
+            }
+            val held = synchronized(unresolved) { unresolved[target] }
+            if (held != null) {
+                dispatchResults += DurableDispatchResult.BlockedUnresolved(target)
+                newUnresolved += held
+                halted = true
+                break
             }
             val dispatchResult = gate.dispatch(
                 DispatchStartedRecord(target, ledgerRecord.kind), effect,
             )
             dispatchResults += dispatchResult
-            val outcome = when (dispatchResult) {
-                is DurableDispatchResult.Executed -> DispatchOutcome.DISPATCHED
-                is DurableDispatchResult.HostFailedUnknown -> DispatchOutcome.UNKNOWN
-                else -> null
-            }
-            if (outcome != null) {
-                val append = gate.recordOutcome(DispatchOutcomeRecord(target, outcome))
-                outcomeAppends += append
-                if (append == TraceAppendResult.COMMITTED) {
-                    admission.admit(RuntimeIngress.EffectDispatchReported(target, outcome))
+            when (dispatchResult) {
+                is DurableDispatchResult.NotCommitted -> {
+                    // Proven: DispatchStarted absent, Host not called. Halt
+                    // this batch; an explicit later retry of this same
+                    // Effect remains safe and is not held unresolved.
+                    halted = true
+                    break
                 }
-                // NOT_COMMITTED/UNKNOWN outcome append: surfaced above; the
-                // ledger stays pending and restart restores DispatchUnknown.
-            }
-            if (dispatchResult is DurableDispatchResult.Executed) {
-                dispatchResult.observation?.let { observations += admitAndExecute(it) }
+                is DurableDispatchResult.CommitUnknown,
+                is DurableDispatchResult.BindingMismatch,
+                is DurableDispatchResult.BlockedUnresolved -> {
+                    val entry = UnresolvedDispatch(
+                        target,
+                        if (dispatchResult is DurableDispatchResult.CommitUnknown) {
+                            UnresolvedDispatchKind.STARTED_COMMIT_UNKNOWN
+                        } else {
+                            UnresolvedDispatchKind.BINDING_MISMATCH
+                        },
+                    )
+                    hold(entry)
+                    newUnresolved += entry
+                    halted = true
+                    break
+                }
+                is DurableDispatchResult.Executed,
+                is DurableDispatchResult.HostFailedUnknown -> {
+                    val outcome = if (dispatchResult is DurableDispatchResult.Executed) {
+                        DispatchOutcome.DISPATCHED
+                    } else {
+                        DispatchOutcome.UNKNOWN
+                    }
+                    val append = gate.recordOutcome(
+                        DispatchOutcomeRecord(target, outcome),
+                    )
+                    outcomeAppends += append
+                    if (append != TraceAppendResult.COMMITTED) {
+                        // Host already ran; never re-dispatch, never admit
+                        // the observation or later Effects past this point.
+                        val entry = UnresolvedDispatch(
+                            target,
+                            if (append == TraceAppendResult.NOT_COMMITTED) {
+                                UnresolvedDispatchKind.OUTCOME_APPEND_NOT_COMMITTED
+                            } else {
+                                UnresolvedDispatchKind.OUTCOME_APPEND_UNKNOWN
+                            },
+                            outcome,
+                        )
+                        hold(entry)
+                        newUnresolved += entry
+                        if (dispatchResult is DurableDispatchResult.Executed) {
+                            pendingObservation = dispatchResult.observation
+                        }
+                        halted = true
+                        break
+                    }
+                    admission.admit(
+                        RuntimeIngress.EffectDispatchReported(target, outcome),
+                    )
+                    if (dispatchResult is DurableDispatchResult.HostFailedUnknown) {
+                        val entry = UnresolvedDispatch(
+                            target, UnresolvedDispatchKind.HOST_OUTCOME_UNKNOWN, outcome,
+                        )
+                        hold(entry)
+                        newUnresolved += entry
+                        halted = true
+                        break
+                    }
+                    val observation = (dispatchResult as DurableDispatchResult.Executed)
+                        .observation
+                    if (observation != null) {
+                        val observationResult = admitAndExecute(observation)
+                        observations += observationResult
+                        if (observationResult.halted) {
+                            // Uncertainty inside the observation's own
+                            // Effects also stops this batch.
+                            newUnresolved += observationResult.unresolvedDispatches
+                            halted = true
+                            break
+                        }
+                    }
+                }
             }
         }
-        return RuntimeExecutionResult(result, dispatchResults, outcomeAppends, observations)
+        return RuntimeExecutionResult(
+            result, dispatchResults, outcomeAppends, observations,
+            halted, newUnresolved, pendingObservation,
+        )
+    }
+
+    /**
+     * Retries only the Outcome append for an Effect whose Host execution is
+     * already done and whose Outcome append was proven NOT_COMMITTED.
+     * Returns null when [target] is not held in that state (in particular
+     * an UNKNOWN append is never blindly re-appended, because the first
+     * append may already be in the authoritative history). On COMMITTED
+     * the Outcome is reported to Admission and the hold is cleared; the
+     * caller may then re-admit the retained pendingObservation. The Effect
+     * itself is never re-dispatched here.
+     */
+    fun retryOutcomeAppend(target: DispatchTarget): TraceAppendResult? {
+        val held = synchronized(unresolved) { unresolved[target] } ?: return null
+        if (held.kind != UnresolvedDispatchKind.OUTCOME_APPEND_NOT_COMMITTED ||
+            held.outcome == null
+        ) {
+            return null
+        }
+        val append = gate.recordOutcome(DispatchOutcomeRecord(target, held.outcome))
+        when (append) {
+            TraceAppendResult.COMMITTED -> {
+                synchronized(unresolved) { unresolved.remove(target) }
+                admission.admit(
+                    RuntimeIngress.EffectDispatchReported(target, held.outcome),
+                )
+            }
+            TraceAppendResult.UNKNOWN -> hold(
+                held.copy(kind = UnresolvedDispatchKind.OUTCOME_APPEND_UNKNOWN),
+            )
+            TraceAppendResult.NOT_COMMITTED -> Unit // Still proven absent; may retry again.
+        }
+        return append
+    }
+
+    private fun hold(entry: UnresolvedDispatch) {
+        synchronized(unresolved) { unresolved[entry.target] = entry }
     }
 
     private fun effectIdOf(effect: RuntimeEffect): EffectId = when (effect) {
@@ -445,5 +742,48 @@ class RuntimeEffectExecutor(
         is RuntimeEffect.Cancel -> effect.effectId
         is RuntimeEffect.RecreateConversation -> effect.effectId
         is RuntimeEffect.Close -> effect.effectId
+    }
+
+    companion object {
+        /**
+         * Restart recovery factory (P1-5): replays the authoritative Trace
+         * history and injects the projection -- ledger (old-Run unresolved
+         * records included, Started-without-Outcome as UNKNOWN_UNRESOLVED),
+         * watermark, global nextEffectSequence, Resolutions, and recorded
+         * RiskAcceptance approvals as consumed -- into a new Admission
+         * under [newRunId], which must differ from every Run in the
+         * history. The restored Admission starts CLOSED with no epoch; old
+         * unresolved records bar normal Close and must be reconciled by
+         * exact-target Resolution or a RiskAcceptance bound to the complete
+         * unresolved-for-close set. Nothing is re-dispatched. An empty
+         * history restores a fresh Admission whose EffectSequence starts
+         * at 1, which is the only case where 1 is valid.
+         */
+        fun restore(
+            trace: RuntimeTracePort,
+            host: RuntimeHostBoundary,
+            newRunId: RuntimeRunId = RuntimeRunId.generate(),
+            nowMillis: () -> Long = { System.currentTimeMillis() },
+        ): RuntimeEffectExecutor {
+            val gate = DurableDispatchGate(trace, host, newRunId)
+            val replayed = gate.restoreLedger()
+            require(newRunId !in replayed.historyRunIds) {
+                "Restart RunId $newRunId already appears in Trace history; " +
+                    "a renewed Run identity is required."
+            }
+            val admission = RuntimeAdmission(
+                PipelineState(
+                    runId = newRunId,
+                    dispatchLedger = replayed.dispatchLedger,
+                    nextEffectSequence = replayed.nextEffectSequence,
+                    dispatchWatermark = replayed.dispatchWatermark,
+                    dispatchResolutions = replayed.dispatchResolutions,
+                    consumedRiskApprovalIds = replayed.consumedRiskApprovalIds,
+                ),
+                riskAcceptanceVerifier = gate.riskAcceptanceVerifier(),
+                nowMillis = nowMillis,
+            )
+            return RuntimeEffectExecutor(admission, gate)
+        }
     }
 }

@@ -27,11 +27,17 @@ SDK, model, device, and real Provider durability remain separately gated.
 - PrimaryFault is first-fault-wins. FAULTED-state late same-generation events
   are absorbed with a saturating diagnostic counter (best effort; unpersisted
   diagnostics are not treated as persisted and may be lost on restart).
-- DispatchUnknown stays in the Dispatch ledger until Resolution; normal Close
-  is barred while unresolved, emergency Close requires a bound and
-  independently verified `RiskAcceptanceRecord` (below), and Resolution never
-  auto re-dispatches. Watermark is the largest EffectSequence with all Dispatch
-  reports accepted up to it; it does not imply execution success or resolution.
+- The unresolved-for-close set is the single shared definition
+  (`PipelineState.unresolvedForCloseEffectSequences`): `PENDING_REPORT`
+  (Effect emitted, Outcome not yet reported) plus `UNKNOWN_UNRESOLVED`
+  (DispatchUnknown reported, not yet Resolved), including records restored
+  from a previous Run. Normal Close is barred while this set is non-empty
+  (checked after epoch/phase/ID classification, so stale or malformed Close
+  keeps its own decision); emergency Close requires a bound and
+  independently verified `RiskAcceptanceRecord` covering exactly this set
+  (below); Resolution never auto re-dispatches. Watermark is the largest
+  EffectSequence with all Dispatch reports accepted up to it; it does not
+  imply execution success or resolution.
 - Structural IDs embed a Runtime Run ID generated at startup and renewed on
   restart; previous-run callbacks are rejected as StaleRun.
 - Automatic Runtime tool calling is prohibited at the contract boundary.
@@ -65,8 +71,27 @@ only.
   only by the Reducer, in instruction order), requiring a COMMITTED append
   before calling the host; NOT_COMMITTED, UNKNOWN, BindingMismatch, and
   ordinary port exceptions prohibit execution (no blind retry; JVM Error
-  propagates). The Executor then appends the Outcome and reports it back to
-  Admission; host exceptions record UNKNOWN, never FAILED. Executing an
+  propagates). The Gate's `expectedRunId` is mandatory: every
+  DispatchStarted record must belong to that Run, so a direct Gate caller
+  cannot pair a null-Run (legacy/local) Epoch Effect with another Run's
+  record, and the Executor requires the Gate Run to equal the Admission
+  Run. The Executor then appends the Outcome and reports it back to
+  Admission; host exceptions record UNKNOWN, never FAILED.
+- Executor halt / reconciliation (P0-1): Gate NotCommitted / CommitUnknown /
+  BindingMismatch, an Outcome append that is not COMMITTED, and a Host
+  exception (Outcome UNKNOWN) all halt the batch -- no later Effect is
+  dispatched and no Host observation is re-admitted past the uncertain
+  boundary (`RuntimeExecutionResult.halted`, held observation surfaced as
+  `pendingObservation`, never silently dropped). Except for proven
+  NotCommitted (DispatchStarted proven absent, Host provably not called;
+  explicit retry of the same Effect is safe), the Effect is retained in the
+  Executor's unresolved reconciliation state and re-execution through that
+  Executor is refused as `BlockedUnresolved` with no Host call and no
+  append: no re-dispatch, expiry, or FAULTED recovery. If the Host already
+  executed and only the Outcome append was proven NOT_COMMITTED,
+  `retryOutcomeAppend` retries that append alone (then the held observation
+  may be admitted); an UNKNOWN Outcome append is never blindly re-appended.
+  Executing an
   Effect description by hand outside this composition is unsupported and
   makes no durability claim. Admission-transition durability, bounded
   ingress/Outcome reservation, Artifact descriptor storage, and Provider
@@ -82,15 +107,40 @@ only.
   id+hash re-delivery is idempotent, conflicting id reuse is rejected,
   STILL_UNKNOWN stays unresolved with no release, and no classification
   auto re-dispatches.
-- Restart replay: history is a single append-ordered entry list.
-  `DispatchLedgerReplay` validates that order itself (never sorts):
-  Started sequences must arrive 1,2,3,...; Outcome/Resolution must follow
-  their Started entry and match its exact target; duplicate/gap, Run/Epoch
-  mismatch, duplicate Outcome, second confirmed Resolution, conflicting
-  ResolutionId, and Resolution without prior UNKNOWN all fail closed.
-  DISPATCHED vs FAILED and Resolution classification are preserved.
-  Started-without-Outcome restores as `UNKNOWN_UNRESOLVED`
-  (DispatchUnknown) and is never auto-redispatched.
+- Restart replay and sequence scope (P1-5): EffectSequence is global and
+  monotonic over the whole authoritative Trace history, across Epochs and
+  Runs; it never resets to 1 while history exists (a fresh state starting
+  at 1 is valid only for an empty history). History is a single
+  append-ordered entry list. `DispatchLedgerReplay` validates that order
+  itself (never sorts): Started sequences must arrive 1,2,3,...;
+  Outcome/Resolution must follow their Started entry and match its exact
+  target; duplicate/gap, Run/Epoch mismatch, duplicate Outcome, second
+  confirmed Resolution, conflicting ResolutionId, and Resolution without
+  prior UNKNOWN all fail closed. Started records of one Run must form a
+  single contiguous segment -- a Started from an earlier Run after a newer
+  Run fails closed (split-brain), while Outcome/Resolution reconciliation
+  entries for an earlier Run may still follow. DISPATCHED vs FAILED and
+  Resolution classification are preserved. Started-without-Outcome
+  restores as `UNKNOWN_UNRESOLVED` (DispatchUnknown) and is never
+  auto-redispatched.
+- Restart factory / recovery barrier: `RuntimeEffectExecutor.restore(trace,
+  host, newRunId)` replays the history and injects the projection (ledger
+  including old-Run unresolved records, watermark, global
+  nextEffectSequence, Resolutions, and every recorded RiskAcceptance
+  approval as consumed/reserved -- replay cannot prove an approval was not
+  consumed before a crash) into a new Admission under a renewed RunId
+  (reuse of any Run in the history is refused). The restored Admission
+  starts CLOSED; old-Run unresolved records bar normal Close in the new
+  Run and are reconciled only by exact-target Resolution (an exact
+  restored-ledger target is not StaleRun) or RiskAcceptance bound to the
+  complete unresolved-for-close set. Constructing an Executor over a Trace
+  history whose records the Admission ledger does not already contain
+  (with covering nextEffectSequence/consumed approvals) fails closed, so a
+  fresh Admission cannot restart EffectSequence at 1 over existing
+  history. AdmissionOrdinal resets per Run; Effect identity across Runs is
+  the exact DispatchTarget (Run/Epoch/EffectId/EffectSequence), and the
+  Executor ledger lookup is bound to its own Run and a still-pending
+  record, so an old-Run record can never be re-dispatched.
 - Not proven here: real Provider durability, crash/power-loss behaviour,
   Admission-transition durability, bounded ingress/Outcome reservation, and
   concrete capacities/timeouts. Fake/in-memory ports prove JVM contract only.
@@ -104,10 +154,14 @@ issuedAt/expiresAt TTL window, reauthenticationRef, construction-verified
 canonicalHash) — not a free-form string.
 
 - Reducer binding check: targetEpoch and closeOperationId must match the
-  ingress, `unresolvedEffectSequences` must exactly equal the current
-  unresolved set, and the one-shot approvalId must be unconsumed (consumed
-  ids are recorded in state); otherwise `RISK_ACCEPTANCE_INVALID` with
-  state unchanged.
+  ingress, `unresolvedEffectSequences` must exactly equal the complete
+  unresolved-for-close set (`PENDING_REPORT` + `UNKNOWN_UNRESOLVED`,
+  including restored old-Run records -- an UNKNOWN-only or empty approval
+  never authorises EmergencyClose over a pending report; an empty set
+  cannot even be constructed), and the one-shot approvalId must be
+  unconsumed (consumed ids are recorded in state); otherwise
+  `RISK_ACCEPTANCE_INVALID` with state unchanged. The Admission verifier
+  context binds the same complete set.
 - Independent verification: `RuntimeAdmission` checks the TTL window and
   requires a `RiskAcceptanceVerifier` whose result binds approvalId,
   canonicalHash, and actorId exactly. The Trace-backed adapter
@@ -175,7 +229,13 @@ RuntimeBlockerFixTest (B1-B7: stale Run/Epoch callbacks, Resolution
 classification/idempotency, RiskAcceptance TTL/Trace-verify/one-shot, Gate
 identity mismatch, Replay append-order/target validation and outcome
 preservation, Executor Admission->Gate path and append-result matrix,
-explicit Delivery discard + Error propagation).
+explicit Delivery discard + Error propagation) and RuntimeP0P1FixTest
+(P0/P1 follow-up: Executor halt on Gate/Outcome uncertainty with Host-call,
+Outcome-append and Observation re-admission assertions, PENDING_REPORT
+Close barrier and complete-set EmergencyClose binding, mandatory Gate
+expected RunId, restart factory/global sequence/old-Run unresolved
+recovery). Composition coverage is RuntimeEffectExecutor +
+RuntimeAdmission + FakeTracePort throughout that file.
 
 ## Not included / separately gated
 

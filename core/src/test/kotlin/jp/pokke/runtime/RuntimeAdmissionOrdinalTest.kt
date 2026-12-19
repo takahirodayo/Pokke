@@ -23,6 +23,26 @@ class RuntimeAdmissionOrdinalTest {
             RuntimePipelineReducer.reduce(state, ingress)
         ).state
 
+    /**
+     * Reports every PENDING_REPORT dispatch as DISPATCHED, as the Executor
+     * composition does before a normal Close: PENDING_REPORT is part of
+     * the unresolved-for-close set and bars Close (P0-2).
+     */
+    private fun reportPendingDispatches(state: PipelineState): PipelineState {
+        var current = state
+        for (record in state.dispatchLedger.filter {
+            it.status == DispatchRecordStatus.PENDING_REPORT
+        }) {
+            current = accepted(
+                current,
+                RuntimeIngress.EffectDispatchReported(
+                    record.target!!, DispatchOutcome.DISPATCHED,
+                ),
+            )
+        }
+        return current
+    }
+
     private fun opened(): PipelineState {
         var state = PipelineState()
         state = accepted(state, RuntimeIngress.OpenRequested(epoch, openId, model))
@@ -83,12 +103,13 @@ class RuntimeAdmissionOrdinalTest {
 
     @Test
     fun ordinal_is_not_reset_by_close_and_reopen() {
-        var state = opened()
+        var state = reportPendingDispatches(opened())
         state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
         state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId("close-1")))
         assertEquals(PipelinePhase.CLOSED, state.phase)
-        // OpenRequested, OpenSucceeded, CloseRequested, CloseSucceeded consumed 1..4.
-        assertEquals(AdmissionOrdinal(5), state.nextAdmissionOrdinal)
+        // OpenRequested, OpenSucceeded, EffectDispatchReported,
+        // CloseRequested, CloseSucceeded consumed 1..5.
+        assertEquals(AdmissionOrdinal(6), state.nextAdmissionOrdinal)
 
         val epoch2 = RuntimeEpochId("epoch-2")
         val reopened = assertIs<PipelineAdmission.Accepted>(
@@ -97,8 +118,8 @@ class RuntimeAdmissionOrdinalTest {
                 RuntimeIngress.OpenRequested(epoch2, OperationId("open-2"), model),
             )
         )
-        assertEquals(AdmissionOrdinal(5), reopened.admissionOrdinal)
-        assertEquals(AdmissionOrdinal(6), reopened.state.nextAdmissionOrdinal)
+        assertEquals(AdmissionOrdinal(6), reopened.admissionOrdinal)
+        assertEquals(AdmissionOrdinal(7), reopened.state.nextAdmissionOrdinal)
     }
 
     @Test

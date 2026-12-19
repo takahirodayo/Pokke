@@ -108,6 +108,12 @@ data class DispatchTarget(
         require(effectOrdinal > 0)
         require(effectIndex >= 0)
         require(effectSequence > 0)
+        // An Epoch that carries a Run identity must carry this target's Run;
+        // a null-Run (legacy/local) Epoch is bound by the Gate's mandatory
+        // expected RunId instead (see DurableDispatchGate).
+        require(epoch.runId == null || epoch.runId == runId) {
+            "DispatchTarget epoch Run does not match target Run."
+        }
     }
     val effectId: EffectId get() = EffectId(AdmissionOrdinal(effectOrdinal), effectIndex)
 }
@@ -393,6 +399,29 @@ data class PipelineState(
         }
     val hasUnresolvedDispatchUnknown: Boolean
         get() = dispatchLedger.any { it.status == DispatchRecordStatus.UNKNOWN_UNRESOLVED }
+
+    /**
+     * The single shared unresolved-for-close set (P0-2/P0-3): every Effect
+     * whose dispatch result is not yet durably reported and accepted --
+     * PENDING_REPORT (emitted, Outcome not reported; the Host may or may
+     * not have executed it) and UNKNOWN_UNRESOLVED (reported UNKNOWN, not
+     * yet Resolved). Normal Close is barred while this set is non-empty,
+     * and EmergencyClose RiskAcceptance must bind exactly this set; no
+     * path may look at UNKNOWN_UNRESOLVED alone. Records restored from a
+     * previous Run's history are included: an old-Run unresolved record
+     * blocks Close in the new Run until Resolution or RiskAcceptance.
+     */
+    val unresolvedForCloseEffectSequences: Set<Long>
+        get() = dispatchLedger
+            .filter {
+                it.status == DispatchRecordStatus.PENDING_REPORT ||
+                    it.status == DispatchRecordStatus.UNKNOWN_UNRESOLVED
+            }
+            .map { it.effectSequence }
+            .toSet()
+
+    val hasUnresolvedForClose: Boolean
+        get() = unresolvedForCloseEffectSequences.isNotEmpty()
 }
 
 sealed interface RuntimeIngress {
@@ -682,7 +711,22 @@ object RuntimePipelineReducer {
         ordinal: AdmissionOrdinal,
     ): PipelineAdmission {
         if (ingressRunIds(ingress).any { it != null && it != state.runId }) {
-            return PipelineAdmission.StaleRun(state)
+            // Restart recovery exception (P1-5): an Outcome/Resolution
+            // callback whose exact target is a record restored from a
+            // previous Run's authoritative history is not stale -- it is
+            // the reconciliation path for that old-Run unresolved record.
+            // Anything else from a previous Run remains StaleRun, and the
+            // exact-target/status checks below still apply.
+            val restoredTarget = when (ingress) {
+                is RuntimeIngress.EffectDispatchReported -> ingress.target
+                is RuntimeIngress.DispatchResolved -> ingress.resolution.target
+                else -> null
+            }
+            val isRestoredRecord = restoredTarget != null &&
+                state.dispatchLedger.any { it.target == restoredTarget }
+            if (!isRestoredRecord) {
+                return PipelineAdmission.StaleRun(state)
+            }
         }
         return when (ingress) {
             is RuntimeIngress.OpenRequested -> openRequested(state, ingress)
@@ -982,9 +1026,11 @@ object RuntimePipelineReducer {
         ingress: RuntimeIngress.EmergencyCloseRequested,
     ): PipelineAdmission {
         val acceptance = ingress.riskAcceptance
-        val unresolved = state.dispatchLedger
-            .filter { it.status == DispatchRecordStatus.UNKNOWN_UNRESOLVED }
-            .map { it.effectSequence }.toSet()
+        // P0-3: bind the complete unresolved-for-close set, including
+        // PENDING_REPORT. An acceptance covering only UNKNOWN records (or
+        // an empty set, which RiskAcceptanceRecord cannot even construct)
+        // never authorises EmergencyClose over a pending report.
+        val unresolved = state.unresolvedForCloseEffectSequences
         if (acceptance.targetEpoch != ingress.epoch ||
             acceptance.closeOperationId != ingress.operationId ||
             acceptance.unresolvedEffectSequences != unresolved ||
@@ -1225,9 +1271,6 @@ object RuntimePipelineReducer {
         ingress: RuntimeIngress.CloseRequested,
         emergency: Boolean = false,
     ): PipelineAdmission {
-        if (!emergency && state.hasUnresolvedDispatchUnknown) {
-            return PipelineAdmission.Rejected(state, AdmissionRejection.DISPATCH_UNKNOWN_PENDING)
-        }
         val retryingFailedClose =
             state.phase == PipelinePhase.FAULTED &&
                 state.epoch == null &&
@@ -1243,6 +1286,16 @@ object RuntimePipelineReducer {
         ) return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
         if (ingress.operationId in state.seenOperationIds) {
             return PipelineAdmission.Rejected(state, AdmissionRejection.IDENTIFIER_REUSED)
+        }
+        // P0-2: normal Close barrier over the complete unresolved-for-close
+        // set (PENDING_REPORT + UNKNOWN_UNRESOLVED, including records
+        // restored from a previous Run). Checked after epoch/phase/ID
+        // classification so a stale or malformed Close keeps its own
+        // decision instead of being masked by the barrier. EmergencyClose
+        // reaches here only with a RiskAcceptance bound to exactly this
+        // set (see emergencyCloseRequested).
+        if (!emergency && state.hasUnresolvedForClose) {
+            return PipelineAdmission.Rejected(state, AdmissionRejection.DISPATCH_UNKNOWN_PENDING)
         }
         return PipelineAdmission.Accepted(
             state.copy(

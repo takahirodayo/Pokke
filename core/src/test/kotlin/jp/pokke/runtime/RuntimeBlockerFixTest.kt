@@ -161,7 +161,7 @@ class RuntimeBlockerFixTest {
     @Test
     fun risk_acceptance_ttl_binding_trace_verify_and_one_shot() {
         val trace = FakeTracePort()
-        val gate = DurableDispatchGate(trace, RuntimeHostBoundary { null })
+        val gate = DurableDispatchGate(trace, RuntimeHostBoundary { null }, RuntimeRunId("run-local"))
 
         // Unrecorded record does not verify; after append it does.
         val admission = openedAdmission(verifier = gate.riskAcceptanceVerifier())
@@ -227,7 +227,7 @@ class RuntimeBlockerFixTest {
         var executed = false
         val host = RuntimeHostBoundary { executed = true; null }
         val trace = FakeTracePort()
-        val gate = DurableDispatchGate(trace, host)
+        val gate = DurableDispatchGate(trace, host, RuntimeRunId("run-1"))
         val effect = RuntimeEffect.Close(
             EffectId(AdmissionOrdinal(1), 0), epoch, OperationId("close-1"),
         )
@@ -347,7 +347,7 @@ class RuntimeBlockerFixTest {
             }
         }
         val admission = RuntimeAdmission(PipelineState())
-        val executor = RuntimeEffectExecutor(admission, DurableDispatchGate(trace, host))
+        val executor = RuntimeEffectExecutor(admission, DurableDispatchGate(trace, host, admission.runId))
         val result = executor.admitAndExecute(
             RuntimeIngress.OpenRequested(epoch, openId, model)
         )
@@ -388,12 +388,14 @@ class RuntimeBlockerFixTest {
         val throwingGate = DurableDispatchGate(
             FakeTracePort(),
             RuntimeHostBoundary { throw IllegalStateException("host boom") },
+            RuntimeRunId("run-1"),
         )
         assertIs<DurableDispatchResult.HostFailedUnknown>(throwingGate.dispatch(started, effect))
         // Outcome append results pass through individually.
         for (append in TraceAppendResult.entries) {
             val gate = DurableDispatchGate(
                 FakeTracePort(appendResult = append), RuntimeHostBoundary { null },
+                RuntimeRunId("run-1"),
             )
             assertEquals(
                 append,

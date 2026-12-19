@@ -17,6 +17,26 @@ class RuntimeMigrationTest {
     private fun accepted(state: PipelineState, ingress: RuntimeIngress): PipelineState =
         assertIs<PipelineAdmission.Accepted>(RuntimePipelineReducer.reduce(state, ingress)).state
 
+    /**
+     * Reports every PENDING_REPORT dispatch as DISPATCHED, as the Executor
+     * composition does before a normal Close: PENDING_REPORT is part of
+     * the unresolved-for-close set and bars Close (P0-2).
+     */
+    private fun reportPendingDispatches(state: PipelineState): PipelineState {
+        var current = state
+        for (record in state.dispatchLedger.filter {
+            it.status == DispatchRecordStatus.PENDING_REPORT
+        }) {
+            current = accepted(
+                current,
+                RuntimeIngress.EffectDispatchReported(
+                    record.target!!, DispatchOutcome.DISPATCHED,
+                ),
+            )
+        }
+        return current
+    }
+
     private fun opened(): PipelineState {
         var state = PipelineState()
         state = accepted(state, RuntimeIngress.OpenRequested(epoch, openId, model))
@@ -122,7 +142,10 @@ class RuntimeMigrationTest {
                 RuntimeIngress.OpenRequested(RuntimeEpochId("epoch-2"), OperationId("open-2"), model),
             )
         )
-        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
+        state = accepted(
+            reportPendingDispatches(state),
+            RuntimeIngress.CloseRequested(epoch, OperationId("close-1")),
+        )
         state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId("close-1")))
         state = accepted(
             state,
@@ -168,7 +191,7 @@ class RuntimeMigrationTest {
 
     @Test
     fun mismatched_close_success_is_rejected() {
-        var state = opened()
+        var state = reportPendingDispatches(opened())
         state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
         assertIs<PipelineAdmission.Rejected>(
             RuntimePipelineReducer.reduce(state, RuntimeIngress.CloseSucceeded(OperationId("close-x")))
@@ -180,7 +203,7 @@ class RuntimeMigrationTest {
 
     @Test
     fun close_failed_rejects_reopen_and_foreign_epoch_retry() {
-        var state = opened()
+        var state = reportPendingDispatches(opened())
         state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
         state = accepted(
             state,
@@ -201,8 +224,13 @@ class RuntimeMigrationTest {
                 RuntimeIngress.CloseRequested(RuntimeEpochId("epoch-9"), OperationId("close-2")),
             )
         )
-        // Retry against the invalidated epoch is allowed.
-        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-2")))
+        // Retry against the invalidated epoch is allowed once the failed
+        // Close Effect's dispatch report has landed (PENDING_REPORT bars
+        // normal Close).
+        state = accepted(
+            reportPendingDispatches(state),
+            RuntimeIngress.CloseRequested(epoch, OperationId("close-2")),
+        )
         assertEquals(PipelinePhase.CLOSING, state.phase)
     }
 
@@ -490,19 +518,19 @@ class RuntimeMigrationTest {
             DispatchTarget(RuntimeRunId("run-1"), epoch, 1, 0, 1), "Close",
         )
         val failingTrace = FakeTracePort(appendResult = TraceAppendResult.NOT_COMMITTED)
-        val result = DurableDispatchGate(failingTrace, host).dispatch(started, effect)
+        val result = DurableDispatchGate(failingTrace, host, RuntimeRunId("run-1")).dispatch(started, effect)
         assertEquals(DurableDispatchResult.NotCommitted, result)
         assertEquals(false, executed)
 
         val unknownTrace = FakeTracePort(appendResult = TraceAppendResult.UNKNOWN)
         assertEquals(
             DurableDispatchResult.CommitUnknown,
-            DurableDispatchGate(unknownTrace, host).dispatch(started, effect),
+            DurableDispatchGate(unknownTrace, host, RuntimeRunId("run-1")).dispatch(started, effect),
         )
         assertEquals(false, executed)
 
         val okTrace = FakeTracePort()
-        val gate = DurableDispatchGate(okTrace, host)
+        val gate = DurableDispatchGate(okTrace, host, RuntimeRunId("run-1"))
         assertIs<DurableDispatchResult.Executed>(gate.dispatch(started, effect))
         assertEquals(true, executed)
         // Restart restore: Started without Outcome restores as DispatchUnknown.
@@ -523,19 +551,42 @@ class FakeTracePort(
 
     val entries = mutableListOf<DispatchHistoryEntry>()
 
+    /**
+     * Per-kind append results consumed in order before falling back to
+     * [appendResult], plus attempt counters that count every call --
+     * including NOT_COMMITTED/UNKNOWN attempts that record nothing -- so
+     * composition tests can assert exactly what was (not) attempted.
+     */
+    val startedResultQueue = mutableListOf<TraceAppendResult>()
+    val outcomeResultQueue = mutableListOf<TraceAppendResult>()
+    var startedAttempts = 0
+    var outcomeAttempts = 0
+
     override fun appendDispatchStarted(record: DispatchStartedRecord): TraceAppendResult {
-        if (appendResult == TraceAppendResult.COMMITTED) {
+        startedAttempts++
+        val result = if (startedResultQueue.isEmpty()) {
+            appendResult
+        } else {
+            startedResultQueue.removeAt(0)
+        }
+        if (result == TraceAppendResult.COMMITTED) {
             started += record
             entries += DispatchHistoryEntry.Started(record)
         }
-        return appendResult
+        return result
     }
     override fun appendDispatchOutcome(record: DispatchOutcomeRecord): TraceAppendResult {
-        if (appendResult == TraceAppendResult.COMMITTED) {
+        outcomeAttempts++
+        val result = if (outcomeResultQueue.isEmpty()) {
+            appendResult
+        } else {
+            outcomeResultQueue.removeAt(0)
+        }
+        if (result == TraceAppendResult.COMMITTED) {
             outcomes += record
             entries += DispatchHistoryEntry.Outcome(record)
         }
-        return appendResult
+        return result
     }
     override fun appendDispatchResolution(record: DispatchResolutionRecord): TraceAppendResult {
         if (appendResult == TraceAppendResult.COMMITTED) {
