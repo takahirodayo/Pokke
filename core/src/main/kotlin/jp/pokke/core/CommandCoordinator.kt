@@ -85,6 +85,8 @@ class CommandCoordinator(
 
     /**
      * Read-only reconciliation. It never dispatches or retries the command.
+     * A provider ReceiptCandidate is not success: this method verifies its
+     * request binding and the persisted Event range/hash before confirming.
      * expectedEventCount should be supplied when the original batch is available.
      */
     fun reconcile(
@@ -102,7 +104,7 @@ class CommandCoordinator(
         }
 
         return when (result) {
-            is CommandReconciliation.ConfirmedCommitted ->
+            is CommandReconciliation.ReceiptCandidate ->
                 if (!receiptMatches(request, result.receipt, expectedEventCount, expectedEventBatchHash)) {
                     CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_RECEIPT_MISMATCH")
                 } else when (verifyEventRange(result.receipt, expectedEventBatchHash)) {
