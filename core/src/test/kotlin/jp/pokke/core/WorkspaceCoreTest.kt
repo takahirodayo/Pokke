@@ -660,7 +660,7 @@ class WorkspaceCoreTest {
         assertFailsWith<DomainViolation> {
             append(c,4, RoundClosed(EventId("e4"), roundId = RoundId("r1"), closure = RoundClosure.COMPLETE))
         }
-        assertNull(c.viewFor(aiPrincipal).rounds.single().closure)
+        assertNull(c.viewFor(humanPrincipal).rounds.single().closure)
     }
 
     @Test fun independent_review_incomplete_is_recorded_and_cannot_accept() {
