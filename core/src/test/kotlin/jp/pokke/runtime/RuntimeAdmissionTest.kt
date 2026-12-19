@@ -52,7 +52,7 @@ class RuntimeAdmissionTest {
         assertEquals(emptyList(), rejected.effects)
         assertEquals(emptyList(), rejected.deliveries)
         assertEquals(emptyList(), rejected.notifications)
-        assertEquals(PipelineState(), admission.snapshot())
+        assertEquals(PipelineState(runId = admission.runId), admission.snapshot())
 
         accepted(admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model)))
         val stateAfterOpenRequest = admission.snapshot()
