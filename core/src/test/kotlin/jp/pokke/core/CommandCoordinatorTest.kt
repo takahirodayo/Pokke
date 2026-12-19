@@ -244,7 +244,7 @@ class CommandCoordinatorTest {
     fun reconciliationAcceptsOnlyMatchingReceipt() {
         val req = request()
         val store = StubEventStore(
-            reconciliation = CommandReconciliation.ConfirmedCommitted(receipt(req)),
+            reconciliation = CommandReconciliation.ReceiptCandidate(receipt(req)),
             readPage = eventPage()
         )
         val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
@@ -254,6 +254,23 @@ class CommandCoordinatorTest {
         assertIs<CoordinatedReconciliationResult.ConfirmedCommitted>(result)
         assertEquals(1, store.reconcileCalls)
     }
+    @Test
+    fun receiptCandidateAloneIsNotConfirmedWithoutMatchingPersistedEventRange() {
+        val req = request()
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ReceiptCandidate(receipt(req)),
+            readPage = EventPage(emptyList(), 0L)
+        )
+
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req)
+
+        assertEquals(
+            CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_EVENT_RANGE_MISMATCH"),
+            result
+        )
+        assertEquals(1, store.reconcileCalls)
+    }
+
     @Test
     fun reconciliationSurfacesCommandIdHashConflictExplicitly() {
         val req = request()
@@ -271,7 +288,7 @@ class CommandCoordinatorTest {
     fun reconciliationAcceptsHistoricalReceiptFromDifferentWriterEpoch() {
         val req = request(epoch = 1L)
         val store = StubEventStore(
-            reconciliation = CommandReconciliation.ConfirmedCommitted(
+            reconciliation = CommandReconciliation.ReceiptCandidate(
                 receipt(req, epoch = 2L)
             ),
             readPage = eventPage()
@@ -331,7 +348,7 @@ class CommandCoordinatorTest {
     fun reconciliationHonorsCallerExpectedBatchHash() {
         val req = request()
         val store = StubEventStore(
-            reconciliation = CommandReconciliation.ConfirmedCommitted(receipt(req)),
+            reconciliation = CommandReconciliation.ReceiptCandidate(receipt(req)),
             readPage = eventPage()
         )
         val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(
@@ -347,7 +364,7 @@ class CommandCoordinatorTest {
         val req = request()
         val tampered = WorkCreated(EventId("event-1"), workId = WorkId("tampered-work"))
         val store = StubEventStore(
-            reconciliation = CommandReconciliation.ConfirmedCommitted(receipt(req)),
+            reconciliation = CommandReconciliation.ReceiptCandidate(receipt(req)),
             readPage = eventPage(event = tampered)
         )
         val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req, expectedEventCount = 1)
@@ -363,7 +380,7 @@ class CommandCoordinatorTest {
         )
         val batchHash = EventBatchHasher.hashRecorded(recorded)
         val store = StubEventStore(
-            reconciliation = CommandReconciliation.ConfirmedCommitted(
+            reconciliation = CommandReconciliation.ReceiptCandidate(
                 receipt(req, first = 1L, last = 3L, batchHash = batchHash)
             ),
             readPage = EventPage(recorded, 3L)
@@ -388,7 +405,7 @@ class CommandCoordinatorTest {
         )
         val batchHash = EventBatchHasher.hashRecorded(recorded)
         val store = StubEventStore(
-            reconciliation = CommandReconciliation.ConfirmedCommitted(
+            reconciliation = CommandReconciliation.ReceiptCandidate(
                 receipt(req, first = 1L, last = 3L, batchHash = batchHash)
             ),
             readPage = EventPage(recorded, 3L)
@@ -405,7 +422,7 @@ class CommandCoordinatorTest {
     fun reconciliationRejectsReceiptWithDifferentCommandId() {
         val req = request()
         val store = StubEventStore(
-            reconciliation = CommandReconciliation.ConfirmedCommitted(
+            reconciliation = CommandReconciliation.ReceiptCandidate(
                 receipt(req, commandId = CommandId("other"))
             )
         )
@@ -502,7 +519,7 @@ class CommandCoordinatorTest {
             batchHash = EventBatchHasher.hashRecorded(duplicatePage)
         )
         val store = StubEventStore(
-            reconciliation = CommandReconciliation.ConfirmedCommitted(matchingReceipt),
+            reconciliation = CommandReconciliation.ReceiptCandidate(matchingReceipt),
             readPage = EventPage(duplicatePage, 2L)
         )
         val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
