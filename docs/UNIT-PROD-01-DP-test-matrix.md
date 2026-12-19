@@ -3,8 +3,8 @@
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
 - Product branch: `unit-prod-01-domain-contract`
-- Product code HEAD verified before this documentation refresh: `769e0bb1a2ba1d06fe2549bb0a403efede5efcc7` (the refresh itself is documentation-only).
-- Latest PR CI test sources: `WorkspaceApplicationServiceTest.kt` (16) + `WorkspaceCoreTest.kt` (62) = 78 JUnit tests.
+- Product code HEAD: `769e0bb1a2ba1d06fe2549bb0a403efede5efcc7`; current product branch HEAD after the documentation-only refresh: `07b28e789235299623585243f931d0443a68acc2`.
+- Latest PR CI test sources: `WorkspaceApplicationServiceTest.kt` (15) + `WorkspaceCoreTest.kt` (62) = 77 JUnit tests.
 - F-1 regression tests cover: pre-completed Round rejection + later Round success, ADDITIONAL Round reuse rejection, and Replay rejection of invalid persisted history.
 - Latest PR CI Run #125: `49567518671` completed/success for HEAD `8c849d0b99f3d8517792c51c3974fd15e085c9e8`; `gradle --no-daemon clean test` BUILD SUCCESSFUL, 58/58 PASS, 0 failed, 0 skipped. Run: https://github.com/takahirodayo/Pokke/actions/runs/49567518671.
 - Isolated MutKt Run #8: `49567594697` completed/success against the same product HEAD via experiment branch `e136584ec1837a90596b86fc7e33cd13edddf3a3`; 208 mutants, 205 killed, 3 survived, score 98.6%, TIMEOUT/NO_COVERAGE/ERROR 0. Clean-test 58/58 PASS. Full report Artifact `16895081114`; JUnit Artifact `16895555078`.
@@ -29,7 +29,7 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | DP-12 | Context access applies the same member authorization policy | `dp12_context_access_uses_same_member_policy` | Unit-01 | Direct test present |
 | DP-13 | Acceptance recheck / withdrawal history is append-only; effective decision is derived without overwriting history | `dp13_withdrawal_is_an_append_only_replacement`, `dp13_recheck_replaces_effective_decision_and_additional_does_not`, `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round`, `acceptance_kind_matrix_enforces_prior_decision_and_additional_semantics`, `acceptance_initial_cannot_be_recorded_twice_in_same_review_round`, `recheck_requires_a_review_round_completed_after_the_prior_decision`, `recheck_cannot_reuse_a_round_that_already_has_an_additional_record`, `replay_rejects_recheck_using_a_round_completed_before_the_prior_decision` (non-null reasonRef projection assertion) | Unit-01 | Covers withdrawal, distinct-round replacement, strict Event-sequence completion ordering, ADDITIONAL Round reuse rejection, Replay enforcement, same-round duplicate rejection, and ADDITIONAL non-replacement |
 | DP-14 | Incomplete Round cannot produce normal Acceptance | `dp14_incomplete_round_cannot_accept` | Unit-01 | Direct test present |
-| DP-15 | Acceptance contentHash matches the exact immutable Version | `dp15_acceptance_bound_to_content_hash`, `acceptance_must_match_round_bound_target`, `deliverable_review_round_requires_existing_exact_target`, `deliverable_submitter_provenance_is_internal_and_does_not_block_self_review` | Unit-01 | Target/hash checks and internal submitter provenance covered; self-review remains permitted |
+| DP-15 | Acceptance contentHash matches the exact immutable Version | `dp15_acceptance_bound_to_content_hash`, `acceptance_must_match_round_bound_target`, `deliverable_review_round_requires_existing_exact_target`, `independent_review_ai_self_review_only_cannot_complete`, `independent_review_human_submitter_with_ai_reviewer_can_complete`, `independent_review_ai_submitter_with_other_ai_reviewer_can_complete`, `independent_review_human_only_reviewer_cannot_complete`, `independent_review_incomplete_is_recorded_and_cannot_accept`, `independent_review_replay_rejects_self_review_complete` | Unit-01 | Target/hash checks and internal submitter provenance covered; DELIVERABLE_REVIEW COMPLETE requires an Opinion from an AI member different from the submitter (user decision 2026-12-19); self-review and Human-only review do not count; INCOMPLETE history is retained and cannot accept; append and Replay apply the same rule |
 | DP-16 | IntegrityFault stops normal reads/writes and exposes only limited authenticated diagnostic metadata | `restricted_diagnostic_is_unavailable_while_healthy`, `restricted_diagnostic_requires_authenticated_system_principal`, `integrity_fault_exposes_only_restricted_metadata`, `member_principals_cannot_raise_system_integrity_fault`, `system_principal_cannot_append_member_command_events` | Unit-01 | Metadata-only diagnostics and Command/Replay fault separation covered. No auto-clear is intentional under the current Fix |
 | DP-17 | Unknown schema / downgrade / migration does not write or auto-repair older storage | No Unit-01 test | Unit-02 | Correctly out of Unit-01 scope; storage migration/downgrade gate remains open |
 
@@ -48,7 +48,12 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | `command_duplicate_event_is_idempotent_only_for_identical_retry` | Idempotent resend and conflicting EventId rejection | Unit-01 |
 | `round_target_metadata_is_hidden_when_deliverable_read_is_denied` | Round target IDs are hidden when Deliverable read is denied | Unit-01 |
 | `ai_can_open_and_close_discussion_but_not_deliverable_review_rounds` | AI/Human Round operation authorization | Unit-01 |
-| `deliverable_submitter_provenance_is_internal_and_does_not_block_self_review` | Submitter provenance is internal; no self-review ban | Unit-01 |
+| `independent_review_ai_self_review_only_cannot_complete` | AI submitter self-review alone cannot COMPLETE; provenance stays internal | Unit-01 |
+| `independent_review_human_submitter_with_ai_reviewer_can_complete` | Human submitter + independent AI reviewer can COMPLETE | Unit-01 |
+| `independent_review_ai_submitter_with_other_ai_reviewer_can_complete` | AI submitter + different AI reviewer can COMPLETE; self-review does not count toward the requirement | Unit-01 |
+| `independent_review_human_only_reviewer_cannot_complete` | Human-only review cannot COMPLETE | Unit-01 |
+| `independent_review_incomplete_is_recorded_and_cannot_accept` | INCOMPLETE history is retained and cannot proceed to Acceptance | Unit-01 |
+| `independent_review_replay_rejects_self_review_complete` | Replay rejects self-review COMPLETE with the same rule as append | Unit-01 |
 | `acceptance_withdrawn_can_be_replaced_only_in_a_new_review_round` | WITHDRAWN to later ACCEPTED requires a distinct review Round | Unit-01 |
 | `acceptance_kind_matrix_enforces_prior_decision_and_additional_semantics` | INITIAL / RECHECK / ADDITIONAL preconditions and append-only behavior | Unit-01 |
 | `authenticated_actor_cannot_submit_opinion_for_another_member` | Authenticated actor/reviewer identity binding | Unit-01 |
@@ -66,7 +71,7 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 
 ## Known gaps / follow-up
 
-1. Mutation evidence for the F-1 snapshot is now available via isolated Run #8 (98.6%; 205/208 killed; 3 survivors classified above; full report Artifact 16895081114). This is experiment-branch evidence against the exact product HEAD, not a product-toolchain change. The three survivors are accepted as equivalent/unreachable only under the documented public API and Event sequence invariants; independent Kuro review remains pending.
+1. Mutation evidence for the F-1 snapshot is now available via isolated Run #8 (98.6%; 205/208 killed; 3 survivors classified above; full report Artifact 16895081114). This is experiment-branch evidence against the exact product HEAD, not a product-toolchain change. The three survivors are accepted as equivalent/unreachable only under the documented public API and Event sequence invariants; at the time of this historical F-1 snapshot note, independent Kuro review was pending; the subsequent PR #1 re-review is recorded below.
 2. Unit-02 remains responsible for persistent Replay integration, migration/upcast, durable Receipt/CAS, SYSTEM identity semantics and operational recovery.
 
 ## Evidence limitations
@@ -74,7 +79,42 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 - This document maps source test names to DP requirements; source-level test count is not a claim that tests passed.
 - F-1 test source at HEAD `8c849d0` contains 58 JUnit tests. Product PR Run #125 logs confirm 58 PASS, 0 FAILED, 0 SKIPPED. Isolated MutKt Run #8 clean-test JUnit artifact `16895555078` also confirms 58 tests. Mutation artifact `16895081114` contains HTML/JSON/SARIF/TXT; full report was inspected to classify all three survivors. The instrumented-class baseline failure caused whole-suite fallback; `NO_COVERAGE=0` is not a claim of complete line coverage.
 - Unit-02 DP-11/DP-17 and Unit-04 Fake Adapter controls are intentionally not claimed as Unit-01 coverage.
-- PR #1 branch HEAD `769e0bb1a2ba1d06fe2549bb0a403efede5efcc7` completed PR CI Run #135 successfully. Synthetic merge checkout `ba97c585b01cb65462c60d84d7f8e5e73f680121`; `WorkspaceApplicationServiceTest` 16 PASS + `WorkspaceCoreTest` 62 PASS = 78 PASS, 0 failures. Run #135 is PR merge-ref CI, not a standalone branch-head checkout. Run #134 (77/77 at merge checkout `40874732...`) and Run #133 (77/77 at merge checkout `649d242...`) are prior successful checkpoints.
+- PR #1 branch HEAD `769e0bb1a2ba1d06fe2549bb0a403efede5efcc7` completed PR CI Run #135 successfully. Synthetic merge checkout `ba97c585b01cb65462c60d84d7f8e5e73f680121`; `WorkspaceApplicationServiceTest` 15 PASS + `WorkspaceCoreTest` 62 PASS = 77 PASS, 0 failures. Run #135 is PR merge-ref CI, not a standalone branch-head checkout. Run #134 (77/77 at merge checkout `40874732...`) and Run #133 (77/77 at merge checkout `649d242...`) are prior successful checkpoints.
 - The three A-6 candidate-ownership tests are cross-cutting Service-boundary tests and are not mapped to a DP requirement. This matrix records their source names and intent; CI evidence is recorded separately.
 - Mew independently reviewed the `16c52ede` test `a6_already_applied_candidate_from_another_service_is_rejected_before_store_commit`: no issue. Review was static only; no local test execution. It explicitly checked `alreadyApplied=true`, Service B `ForeignCandidate`, Store commit 0, Active unchanged, and origin Service A `AlreadyApplied(1)` positive control. CI is separately evidenced by Run #135 above.
-- Kuro independent follow-up review remains NotPerformed / NotVerified. Mew's targeted static review is valid for the named test only; it is not Kuro review or a full Unit-01 review. Final evidence-gate adjudication and explicit user Ready/merge authorization remain separate. F-1 mutation evidence above applies to historical product snapshot `8c849d0`, not the current A-6 HEAD.
+- Kuro's independent re-review was received on 2026-12-19. Result: conditional OK; prior Blocker resolved; one Major M1 was identified (no Service restore/adopt path from `ReplayResult.Healthy`, and no reconciliation recovery API). User selected option (b): explicitly defer restoration/reconciliation recovery to Unit-02, as recorded in the user-decision section above. Kuro did not verify CI or Mutation. Mew's targeted static review remains limited to the named A-6 test. Final evidence-gate adjudication and explicit user Ready/merge authorization remain separate. F-1 mutation evidence above applies to historical product snapshot `8c849d0`, not the current A-6 HEAD.
+
+
+## User decision — M1 restoration scope (2026-12-19)
+
+- User selected Kuro's option (b): WorkspaceApplicationService.restore/adopt and RequiresReconciliation recovery are deferred to UNIT-02. This supersedes the earlier user-decision-pending wording.
+- UNIT-PROD-01 intentionally remains without a Service restore/adopt factory or reconciliation-clear API. This is an explicit scope boundary, not an implemented capability.
+- UNIT-02 acceptance criteria:
+  1. Restore a Service from authoritative persisted history and a healthy Replay result; the next command uses the correct next sequence.
+  2. After restoration, retrying the same already-applied command is an idempotent no-op and does not duplicate Store commit/publication.
+  3. After commit-unknown or readback mismatch, the Service remains fail-closed in RequiresReconciliation; it recovers only after authoritative readback plus replay/semantic reconciliation proves the exact committed state. Unknown outcomes are never blindly retried.
+- README, this matrix, and the remediation/acceptance contract carry the same boundary. No restore code or PR state change is included in this documentation decision.
+
+## 2026-12-19 latest evidence correction and Kuro re-review
+
+- Corrected the test count after recounting the primary Run #135 and Run #136 job logs: `WorkspaceApplicationServiceTest` 15 + `WorkspaceCoreTest` 62 = 77 PASS / 0 FAIL. Earlier references to 16 + 62 = 78 were a counting error and are superseded.
+- Run #136 (ID `50445618944`) completed/success for branch HEAD `07b28e789235299623585243f931d0443a68acc2`; synthetic merge checkout `75037f126a5ad36428d96e502b41a3cdf895cf4a2`; 77 PASS / 0 FAIL. The CI success remains valid; only the reported test total was wrong.
+- Kuro independently re-reviewed PR #1 after the redesign. Scope: code review applies to both `769e0bb` and `07b28e7` because the intervening diff is documentation-only (9 lines). Result is conditional OK, not Ready approval. Previous Blocker resolved. Major M1 remains: no Service restoration path from `ReplayResult.Healthy`, and no API to recover from `RequiresReconciliation`. Options: (a) add restore/adopt factory plus tests for next sequence, idempotent retry, and reconciliation recovery; or (b) explicitly defer restoration/reconciliation recovery to Unit-02 and record it in README, DP matrix, and acceptance criteria. User decision pending.
+- Kuro Minor observations: expose nextSequence; decide submitter provenance/self-review and minimum required-reviewer policy; decide whether AI may complete Work; define replay membership source; record O(N²) replay-copy scaling as an MVP limit; clarify sealed Core read-only immutability/threading comment. User decisions remain open for reviewer minimum/self-review, AI Work completion, and human oversight visibility.
+- Kuro did not execute code/tests or verify CI/Mutation. Do not attribute CI or Mutation verification to Kuro.
+- Experiment PR #3 Run #9 (ID `50445795002`) completed/success on experiment HEAD `e7e94ad5a66c485241c4c99db9c388b6f8c52e73`, based on product branch HEAD `07b28e789235299623585243f931d0443a68acc2`. Clean test succeeded: 77 PASS / 0 FAIL.
+- MutKt report: 278 mutants; 101 KILLED, 25 SURVIVED, 0 TIMEOUT, 14 NO_COVERAGE, 138 ERROR; tool-reported score 72.1%. The Replay metadata reflection test failed on the instrumentation-added `$mutktProbes` field, causing its test class to be excluded from mutant execution. Because of the 138 ERROR and 14 NO_COVERAGE results, 72.1% is not accepted as a valid Unit-01 mutation score. Mutation evidence remains incomplete. Product source/toolchain unchanged; experiment tooling is isolated in PR #3.
+- PR #1 remains Open / Draft / unmerged. No Ready, merge, Unit completion, or design Fix was performed.
+
+
+## PR CI Run #137 — 2026-12-19
+- Run #137 (ID `50446856530`) completed/success for PR #1 branch HEAD `997a6b9bbd0327394cbc6578997626c59f58e2af`.
+- Synthetic PR merge checkout is not needed for product-source identity; the run checked the PR merge ref. The job log confirms `gradle --no-daemon clean test` BUILD SUCCESSFUL, WorkspaceApplicationServiceTest 15 PASS + WorkspaceCoreTest 62 PASS = 77 PASS / 0 FAIL.
+- This verifies the corrected documentation snapshot and unchanged product code. PR #1 remains Open / Draft / unmerged.
+
+## Independent-review requirement — user decision 2026-12-19
+
+- DELIVERABLE_REVIEW Round COMPLETE requires at least one Opinion from an AI member different from the Deliverable Version submitter. The submitter's own review does not count; Human-only review cannot COMPLETE; without an independent AI reviewer, COMPLETE is rejected.
+- INCOMPLETE closure remains recordable (including when every required reviewer submitted but no independent AI review exists) and cannot proceed to Acceptance.
+- DISCUSSION Rounds are unaffected. Acceptance remains Human-only. Append and Replay apply the identical rule through the same Reducer. No Event schema change.
+- Existing fixtures that completed DELIVERABLE_REVIEW with a Human-only reviewer were updated to an independent AI reviewer; the former `deliverable_submitter_provenance_is_internal_and_does_not_block_self_review` test was replaced by the six `independent_review_*` tests above. WorkspaceCoreTest now has 67 tests (62 - 1 + 6).

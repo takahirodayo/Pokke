@@ -29,7 +29,7 @@ Reviewed baseline: product branch `unit-prod-01-domain-contract`, HEAD `be000dcc
 - Only a Human member may open or close a DELIVERABLE_REVIEW Round.
 - Existing reviewer submission authorization remains: only the authenticated required reviewer may submit their own opinion.
 - AI may submit Deliverable Versions; submitter provenance is captured from the authenticated event source.
-- No self-review prohibition is introduced in this change. Capturing submitter identity is for audit and a future separately approved policy; do not silently reject a submitter who is also a reviewer.
+- Superseded 2026-12-19 by the user-confirmed independent-review requirement in §10: a DELIVERABLE_REVIEW Round may close COMPLETE only with an Opinion from an AI member different from the submitter. Self-review and Human-only review do not count.
 
 ## 3. RoundView Deliverable metadata privacy
 - A Round may remain visible under its existing Round access and reviewer/closure policy.
@@ -53,7 +53,7 @@ Preserve append-only Acceptance history and existing meaning that ADDITIONAL doe
 ## 5. Deliverable submitter provenance
 - Capture the authenticated HUMAN/AI member ID that submitted each immutable Deliverable Version in the internal DeliverableVersion projection.
 - Do not expose submitter identity to members unless an existing approved read policy explicitly permits it; current MemberView need not expose submitter identity.
-- No self-review prohibition is part of this Fix.
+- Superseded 2026-12-19 by §10 (independent-review requirement). Submitter provenance is now also used for the COMPLETE判定, while remaining internal and unexposed to members.
 
 ## 6. Concurrency
 - UNIT-PROD-01 WorkspaceCore is single-thread confined. Document this assumption in README and class/API docs.
@@ -67,7 +67,7 @@ Preserve append-only Acceptance history and existing meaning that ADDITIONAL doe
 5. Replay source-role mismatch, unknown schema, sequence gap/reorder, duplicate EventId and invalid domain transition produce restricted diagnostics, never raw exception-only outcomes.
 6. RoundView hides Deliverable IDs when Deliverable read is denied, while preserving internal target binding for Acceptance.
 7. AI may open/close Discussion Round; AI is rejected from opening/closing DELIVERABLE_REVIEW; Human may do both.
-8. Deliverable submitter provenance records the authenticated source identity; no self-review rejection is added.
+8. Deliverable submitter provenance records the authenticated source identity; independent-review COMPLETE判定 follows §10.
 9. Acceptance matrix as defined above, including RECHECK Round completion sequence strictly after the preceding decision-bearing AcceptanceRecorded sequence, rejection of pre-completed Rounds, rejection of a Round already used for ADDITIONAL, and identical behavior during Replay.
 10. Rejected command is proven state-atomic, including no event ID or sequence consumption.
 11. Existing 39 tests remain passing, adjusted only where the previous tests encoded command corruption as an integrity fault.
@@ -78,3 +78,32 @@ Preserve append-only Acceptance history and existing meaning that ADDITIONAL doe
 - Unit-04: Fake Adapter forbidden-command tests.
 - Mutation evidence is still a separate acceptance gate. The isolated MutKt branch must upload complete reports and classify survivors; it is not automatically product-branch evidence.
 - No PR Ready, merge, or Unit completion until implementation CI, all regression tests, mutation evidence, and independent review follow-up are satisfied.
+
+## 9. Explicit UNIT-02 deferral — Service restoration (user decision 2026-12-19)
+
+The user selected option (b) from Kuro's M1 review. The following capabilities are outside UNIT-PROD-01 and are owned by UNIT-02:
+
+- Construct/adopt a WorkspaceApplicationService from authoritative persisted history after ReplayResult.Healthy.
+- Restore the next expected sequence and idempotency state across process restart.
+- Recover a Service in RequiresReconciliation after commit-unknown or readback mismatch.
+
+UNIT-02 acceptance criteria:
+
+1. Restart restoration: replay authoritative persisted history, restore the Service, and prove the next command uses the exact next sequence without gaps or reuse.
+2. Idempotent retry after restore: retry the same already-applied command after restart; it must resolve as an idempotent no-op with no duplicate Store commit, event append, or publication.
+3. Reconciliation recovery: after commit-unknown/readback mismatch, the Service remains fail-closed. It may leave RequiresReconciliation only after authoritative Store readback and replay/semantic comparison establish the exact committed state. No blind retry, inferred commit result, or guessed state adoption is allowed.
+4. Negative controls: missing/corrupt history, mismatched readback, conflicting command identity, or unresolved commit outcome must keep the Service unavailable for new writes.
+5. Evidence: tests cover restart boundaries and recovery transitions; same-HEAD CI and independent review are required under UNIT-02's acceptance process.
+
+This is an explicit scope deferral, not a claim that UNIT-01 already supports restoration. It does not add a restore API, alter UNIT-01 product code, authorize PR #1 Ready/merge, or declare UNIT-PROD-01 complete.
+
+## 10. Independent-review requirement — user decision 2026-12-19
+
+Within the existing UNIT-PROD-01 implementation GO scope, the confirmed reviewer policy is implemented as follows. No Event schema change; PR #1 remains Draft/Open/unmerged; no Ready/merge/Unit completion.
+
+- A DELIVERABLE_REVIEW Round may close COMPLETE only when at least one submitted Opinion comes from an AI member different from the Deliverable Version submitter (submitter identity from internal provenance).
+- The AI submitter's own review does not count as independent review. Human-only review cannot COMPLETE. Without an independent AI reviewer, COMPLETE is rejected as a normal command rejection (state unchanged) on append, and as an invalid domain transition on Replay — the same Reducer判定 applies to both.
+- INCOMPLETE closure remains recordable, including when every required reviewer has submitted but no independent AI review exists; an INCOMPLETE Round cannot proceed to Acceptance.
+- DISCUSSION Rounds are unaffected. Acceptance remains Human-only.
+- Required tests: (1) AI self-review only cannot COMPLETE, (2) Human submitter + independent AI reviewer can COMPLETE, (3) AI submitter + different AI reviewer can COMPLETE and self-review does not count, (4) Human-only reviewer cannot COMPLETE, (5) INCOMPLETE is recorded and cannot accept, (6) Replay rejects self-review COMPLETE identically.
+- WorkCompleted↔DeliverableVersion association is a separate design issue and is not changed here.
