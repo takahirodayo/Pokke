@@ -60,6 +60,9 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 | `jvm_value_class_getters_preserve_identifier_values` | Public JVM getters preserve inline identifier values for Java interop | Unit-01 |
 | `work_state_active_is_allowed_before_terminal_and_rejected_after_terminal` | ACTIVE is allowed only before terminal state | Unit-01 |
 | `integrity_fault_cleared_remains_unavailable_and_does_not_consume_sequence` | Reserved recovery event remains unavailable in Unit-01 | Unit-01 |
+| `a6_candidate_from_another_service_is_rejected_before_store_commit` | Candidate ownership is bound to its creating Application Service; foreign candidate rejected before Store commit | Unit-01 |
+| `a6_already_applied_candidate_from_another_service_is_rejected_before_store_commit` | Already-applied/idempotent candidate from another Service is also rejected; origin Service retains no-op retry behavior | Unit-01 |
+| `a6_standalone_core_candidate_is_rejected_before_store_commit` | Standalone WorkspaceCore candidate has no Service owner token and cannot be published through Application Service | Unit-01 |
 
 ## Known gaps / follow-up
 
@@ -71,4 +74,6 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 - This document maps source test names to DP requirements; source-level test count is not a claim that tests passed.
 - F-1 test source at HEAD `8c849d0` contains 58 JUnit tests. Product PR Run #125 logs confirm 58 PASS, 0 FAILED, 0 SKIPPED. Isolated MutKt Run #8 clean-test JUnit artifact `16895555078` also confirms 58 tests. Mutation artifact `16895081114` contains HTML/JSON/SARIF/TXT; full report was inspected to classify all three survivors. The instrumented-class baseline failure caused whole-suite fallback; `NO_COVERAGE=0` is not a claim of complete line coverage.
 - Unit-02 DP-11/DP-17 and Unit-04 Fake Adapter controls are intentionally not claimed as Unit-01 coverage.
-- Unit-01 remains incomplete and PR #1 remains Draft pending the independent Kuro review / adjudication, explicit user Ready/merge authorization, and final evidence-gate review. F-1 is implemented and its CI/Mutation evidence is recorded above; do not retain the superseded generic “Blocker and acceptance gaps” wording as the current blocker.
+- Latest PR #1 branch HEAD `16c52ede83e1df3368016742bd927a571850257c` adds the alreadyApplied foreign-candidate regression test. PR Run #133 completed/success for synthetic merge checkout `649d2420732f0ed78ef9dc93e1bbeefec582b96a`; `WorkspaceApplicationServiceTest` 15 PASS + `WorkspaceCoreTest` 62 PASS = 77 PASS, 0 failures. This is PR merge-ref CI, not a standalone branch-head run.
+- The three A-6 candidate-ownership tests are cross-cutting Service-boundary tests and are not mapped to a DP requirement. This matrix records their source names and intent; CI evidence is recorded separately.
+- Unit-01 remains incomplete and PR #1 remains Draft. Kuro independent follow-up review is NotPerformed / NotVerified; Mew's prior targeted review and Chappy's static review are not substitutes. Final evidence-gate adjudication and explicit user Ready/merge authorization remain separate. F-1 mutation evidence above applies to historical product snapshot `8c849d0`, not the current A-6 HEAD.
