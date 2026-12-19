@@ -76,14 +76,23 @@ data class RuntimeAdmissionResult(
  * Sole mutable owner of PipelineState. Admission only serializes calls, lets
  * the Reducer decide transitions and EffectInstructions, mints EffectIds from
  * the consumed AdmissionOrdinal, and returns results. No SDK, observer,
- * dispatcher, or user callback is invoked here.
+ * dispatcher, or user callback is invoked under the admission lock;
+ * notification listeners are invoked after the lock is released.
+ *
+ * EmergencyClose additionally requires [riskAcceptanceVerifier] to confirm
+ * the RiskAcceptanceRecord exists in the authoritative Trace/EventStore
+ * (e.g. DurableDispatchGate.verifyRiskAcceptance). With no verifier, or a
+ * false/throwing verifier, EmergencyClose is rejected fail-closed; a
+ * self-asserted record alone is never sufficient at this boundary.
  */
 class RuntimeAdmission(
     initialState: PipelineState = PipelineState(runId = RuntimeRunId.generate()),
+    private val riskAcceptanceVerifier: ((RiskAcceptanceRecord) -> Boolean)? = null,
 ) {
     private var currentState: PipelineState = initialState
+    private val listeners = mutableSetOf<(RuntimeOperationNotification) -> Unit>()
 
-    val runId: RuntimeRunId get() = currentState.runId
+    val runId: RuntimeRunId get() = synchronized(this) { currentState.runId }
 
     @Synchronized
     fun snapshot(): PipelineState = currentState
@@ -93,8 +102,48 @@ class RuntimeAdmission(
     fun operationState(operationId: OperationId): OperationState? =
         currentState.operationStates[operationId]
 
-    @Synchronized
+    /**
+     * Subscribe to wake-up notifications. Returns an unsubscribe function.
+     * Notifications are hints only; subscribers must re-query authoritative
+     * state. Listener exceptions are isolated and never affect Admission.
+     */
+    fun subscribe(listener: (RuntimeOperationNotification) -> Unit): () -> Unit {
+        synchronized(this) { listeners += listener }
+        return { synchronized(this) { listeners -= listener } }
+    }
+
     fun admit(ingress: RuntimeIngress): RuntimeAdmissionResult {
+        if (ingress is RuntimeIngress.EmergencyCloseRequested) {
+            val verified = try {
+                riskAcceptanceVerifier?.invoke(ingress.riskAcceptance) == true
+            } catch (failure: Exception) {
+                false
+            }
+            if (!verified) {
+                return RuntimeAdmissionResult(
+                    PipelineAdmission.Rejected(
+                        snapshot(), AdmissionRejection.RISK_ACCEPTANCE_INVALID,
+                    )
+                )
+            }
+        }
+        val result = synchronized(this) { admitLocked(ingress) }
+        if (result.notifications.isNotEmpty()) {
+            val targets = synchronized(this) { listeners.toList() }
+            for (notification in result.notifications) {
+                for (listener in targets) {
+                    try {
+                        listener(notification)
+                    } catch (failure: Exception) {
+                        // Wake-up delivery is best-effort; state is authoritative.
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun admitLocked(ingress: RuntimeIngress): RuntimeAdmissionResult {
         val decision = RuntimePipelineReducer.reduce(currentState, ingress)
         when (decision) {
             is PipelineAdmission.Accepted -> {
@@ -140,16 +189,20 @@ class RuntimeAdmission(
 }
 
 /**
- * Waiter contract: query before subscribing, re-query after subscribing, on
- * notification, at a finite interval, and finally at timeout. Terminal
- * determination is by re-query only. Ending a wait while Pending never
- * changes the Operation to Failed. Interval/timeout values are injected.
+ * Waiter contract (subscribe + recheck, polling fallback): query before
+ * subscribing, subscribe, re-query after subscribing, re-query on every
+ * notification and at a finite poll interval, and finally at timeout.
+ * Terminal determination is by re-query of authoritative Operation state
+ * only; notifications are wake-up hints and may be lost/duplicated without
+ * affecting correctness because polling remains as fallback. Ending a wait
+ * while Pending never changes the Operation to Failed. Interval/timeout
+ * values are injected; no concrete values are fixed here.
  */
 class OperationWaiter(
     private val admission: RuntimeAdmission,
     private val pollIntervalMillis: Long,
     private val maxWaitMillis: Long,
-    private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+    private val sleep: ((Long) -> Unit)? = null,
     private val nowMillis: () -> Long = { System.currentTimeMillis() },
 ) {
     init {
@@ -159,15 +212,64 @@ class OperationWaiter(
 
     /** Returns the terminal state, or Pending/null if the wait timed out. */
     fun await(operationId: OperationId): OperationState? {
-        val deadline = nowMillis() + maxWaitMillis
-        while (true) {
-            val state = admission.operationState(operationId)
-            if (state != null && state != OperationState.PENDING) return state
-            if (nowMillis() >= deadline) {
-                // Final query at timeout; Pending stays Pending.
-                return admission.operationState(operationId)
+        // Query before subscribing.
+        admission.operationState(operationId)?.let {
+            if (it != OperationState.PENDING) return it
+        }
+        val wake = WakeSignal()
+        val unsubscribe = admission.subscribe { notification ->
+            val notifiedId = when (notification) {
+                is RuntimeOperationNotification.Opened -> notification.operationId
+                is RuntimeOperationNotification.OpenFailed -> notification.operationId
+                is RuntimeOperationNotification.Closed -> notification.operationId
+                is RuntimeOperationNotification.CloseFailed -> notification.operationId
             }
-            sleep(minOf(pollIntervalMillis, maxOf(1L, deadline - nowMillis())))
+            if (notifiedId == operationId) wake.signal()
+        }
+        try {
+            val deadline = nowMillis() + maxWaitMillis
+            while (true) {
+                // Re-query after subscribing, on notification, and each poll.
+                val state = admission.operationState(operationId)
+                if (state != null && state != OperationState.PENDING) return state
+                if (nowMillis() >= deadline) {
+                    // Final query at timeout; Pending stays Pending.
+                    return admission.operationState(operationId)
+                }
+                val waitMillis = minOf(pollIntervalMillis, maxOf(1L, deadline - nowMillis()))
+                if (sleep != null) wake.awaitClearing(waitMillis, sleep) else wake.await(waitMillis)
+            }
+        } finally {
+            unsubscribe()
+        }
+    }
+
+    /**
+     * Notification wake-up: with no injected sleep, [await] blocks on a
+     * monitor and a notification wakes it immediately for re-query; the poll
+     * interval bounds the wait if a notification is lost. An injected sleep
+     * (tests/fake clock) is used instead and notifications are re-checked on
+     * the next loop iteration. Either way the signal never substitutes for
+     * re-querying authoritative state.
+     */
+    private class WakeSignal {
+        private var signalled = false
+        fun signal() {
+            synchronized(this) {
+                signalled = true
+                (this as Object).notifyAll()
+            }
+        }
+        fun await(millis: Long) {
+            synchronized(this) {
+                if (!signalled) (this as Object).wait(millis)
+                signalled = false
+            }
+        }
+        fun awaitClearing(millis: Long, sleep: (Long) -> Unit) {
+            val already = synchronized(this) { signalled.also { signalled = false } }
+            if (!already) sleep(millis)
+            synchronized(this) { signalled = false }
         }
     }
 }

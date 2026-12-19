@@ -402,7 +402,7 @@ class RuntimeMigrationTest {
 
     @Test
     fun dispatch_unknown_blocks_normal_close_until_resolution() {
-        val admission = RuntimeAdmission(PipelineState())
+        val admission = RuntimeAdmission(PipelineState(), riskAcceptanceVerifier = { true })
         admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
         admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId))
         val seq = admission.snapshot().dispatchLedger.single().effectSequence
@@ -415,9 +415,18 @@ class RuntimeMigrationTest {
             assertIs<PipelineAdmission.Rejected>(blocked.admission).reason,
         )
         assertTrue(blocked.effects.isEmpty())
-        // Emergency close requires explicit human approval reference.
+        // Emergency close requires a bound, independently verified RiskAcceptanceRecord.
         val emergency = admission.admit(
-            RuntimeIngress.EmergencyCloseRequested(epoch, OperationId("close-1"), "human-approval-1")
+            RuntimeIngress.EmergencyCloseRequested(
+                epoch, OperationId("close-1"),
+                RiskAcceptanceRecord(
+                    approvalId = "approval-1", actorId = "human-1",
+                    targetEpoch = epoch, closeOperationId = OperationId("close-1"),
+                    unresolvedEffectSequences = setOf(seq),
+                    reason = "accept unknown dispatch risk",
+                    evidenceRefs = listOf("evidence-1"),
+                ),
+            )
         )
         assertIs<PipelineAdmission.Accepted>(emergency.admission)
         assertIs<RuntimeEffect.Close>(emergency.effects.single())
@@ -460,27 +469,57 @@ class RuntimeMigrationTest {
         var executed = false
         val host = RuntimeHostBoundary { executed = true; null }
         val effect = RuntimeEffect.Close(EffectId(AdmissionOrdinal(1), 0), epoch, OperationId("close-1"))
-        val failingTrace = object : RuntimeTracePort {
-            override fun appendDispatchStarted(record: DispatchStartedRecord) = false
-            override fun unresolvedDispatchStarted() = emptyList<DispatchStartedRecord>()
-        }
-        val result = DurableDispatchGate(failingTrace, host)
-            .dispatch(1, "Close", RuntimeRunId("run-1"), effect)
+        val started = DispatchStartedRecord(1, "Close", RuntimeRunId("run-1"))
+        val failingTrace = FakeTracePort(appendResult = TraceAppendResult.NOT_COMMITTED)
+        val result = DurableDispatchGate(failingTrace, host).dispatch(started, effect)
         assertEquals(DurableDispatchResult.NotCommitted, result)
         assertEquals(false, executed)
 
-        val records = mutableListOf<DispatchStartedRecord>()
-        val okTrace = object : RuntimeTracePort {
-            override fun appendDispatchStarted(record: DispatchStartedRecord): Boolean {
-                records += record; return true
-            }
-            override fun unresolvedDispatchStarted() = records.toList()
-        }
+        val unknownTrace = FakeTracePort(appendResult = TraceAppendResult.UNKNOWN)
+        assertEquals(
+            DurableDispatchResult.CommitUnknown,
+            DurableDispatchGate(unknownTrace, host).dispatch(started, effect),
+        )
+        assertEquals(false, executed)
+
+        val okTrace = FakeTracePort()
         val gate = DurableDispatchGate(okTrace, host)
-        assertIs<DurableDispatchResult.Executed>(gate.dispatch(2, "Close", RuntimeRunId("run-1"), effect))
+        assertIs<DurableDispatchResult.Executed>(gate.dispatch(started, effect))
         assertEquals(true, executed)
         // Restart restore: Started without Outcome restores as DispatchUnknown.
         val restored = gate.restoreUnresolved()
         assertEquals(DispatchRecordStatus.UNKNOWN_UNRESOLVED, restored.single().status)
+        assertEquals(2L, gate.restoreLedger().nextEffectSequence)
     }
+}
+
+/** In-memory Fake Trace/EventStore port; proves JVM contract only, not durability. */
+class FakeTracePort(
+    var appendResult: TraceAppendResult = TraceAppendResult.COMMITTED,
+) : RuntimeTracePort {
+    val started = mutableListOf<DispatchStartedRecord>()
+    val outcomes = mutableListOf<DispatchOutcomeRecord>()
+    val resolutions = mutableListOf<DispatchResolutionRecord>()
+    val riskAcceptances = mutableListOf<RiskAcceptanceRecord>()
+
+    override fun appendDispatchStarted(record: DispatchStartedRecord): TraceAppendResult {
+        if (appendResult == TraceAppendResult.COMMITTED) started += record
+        return appendResult
+    }
+    override fun appendDispatchOutcome(record: DispatchOutcomeRecord): TraceAppendResult {
+        if (appendResult == TraceAppendResult.COMMITTED) outcomes += record
+        return appendResult
+    }
+    override fun appendDispatchResolution(record: DispatchResolutionRecord): TraceAppendResult {
+        if (appendResult == TraceAppendResult.COMMITTED) resolutions += record
+        return appendResult
+    }
+    override fun appendRiskAcceptance(record: RiskAcceptanceRecord): TraceAppendResult {
+        if (appendResult == TraceAppendResult.COMMITTED) riskAcceptances += record
+        return appendResult
+    }
+    override fun verifyRiskAcceptance(record: RiskAcceptanceRecord): Boolean =
+        record in riskAcceptances
+    override fun loadDispatchHistory(): DispatchHistory =
+        DispatchHistory(started.toList(), outcomes.toList(), resolutions.toList(), riskAcceptances.toList())
 }

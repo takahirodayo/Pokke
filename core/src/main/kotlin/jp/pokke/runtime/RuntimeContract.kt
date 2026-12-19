@@ -66,6 +66,19 @@ data class GenerationRequest(
     }
 }
 
+enum class RuntimeErrorCode {
+    INITIALIZATION_FAILED,
+    GENERATION_FAILED,
+    CANCELLATION_FAILED,
+    TERMINAL_EVENT_MISSING,
+    CONVERSATION_RESET_FAILED,
+    CLOSE_FAILED,
+    BACKEND_UNAVAILABLE,
+    PROTOCOL_VIOLATION,
+}
+
+data class RuntimeFailure(val code: RuntimeErrorCode)
+
 sealed interface GenerationEvent {
     val generationId: GenerationId
 

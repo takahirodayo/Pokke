@@ -83,7 +83,39 @@ data class DispatchRecord(
     val effectSequence: Long,
     val kind: String,
     val status: DispatchRecordStatus = DispatchRecordStatus.PENDING_REPORT,
+    /** AdmissionOrdinal of the emitting transition; null only for replayed legacy records. */
+    val admissionOrdinal: Long? = null,
+    val effectIndex: Int? = null,
 )
+
+/**
+ * Independent human RiskAcceptance fact for EmergencyClose. This is not a
+ * free-form approval string: it binds the authenticated actor, the exact
+ * target epoch/close operation, and the exact set of unresolved
+ * EffectSequences being accepted, with reason and evidence references.
+ * [RuntimeAdmission] additionally requires an independent verifier to confirm
+ * this record exists in the authoritative Trace/EventStore before the
+ * Reducer binding check is allowed to accept the close. The Reducer alone
+ * validates binding only; it cannot prove the record was ever recorded.
+ */
+data class RiskAcceptanceRecord(
+    val approvalId: String,
+    val actorId: String,
+    val targetEpoch: RuntimeEpochId,
+    val closeOperationId: OperationId,
+    val unresolvedEffectSequences: Set<Long>,
+    val reason: String,
+    val evidenceRefs: List<String>,
+) {
+    init {
+        require(approvalId.isNotBlank())
+        require(actorId.isNotBlank())
+        require(unresolvedEffectSequences.isNotEmpty())
+        require(unresolvedEffectSequences.all { it > 0 })
+        require(reason.isNotBlank())
+        require(evidenceRefs.isNotEmpty() && evidenceRefs.all { it.isNotBlank() })
+    }
+}
 
 enum class OperationState { PENDING, SUCCEEDED, FAILED }
 
@@ -127,7 +159,15 @@ data class PipelineState(
     /** Best-effort diagnostic absorption count, saturating. Not guaranteed to
      * survive restart; unpersisted diagnostics are never treated as persisted. */
     val diagnosticAbsorbedCount: Int = 0,
-    /** Effect/Dispatch ledger, separate from Observer pendingDeliveries. */
+    /**
+     * Effect/Dispatch ledger, separate from Observer pendingDeliveries.
+     * This is an in-memory projection only, NOT the authoritative history:
+     * Trace/EventStore (via RuntimeTracePort) is the sole source of truth.
+     * RuntimeAdmission.admit() does not durably append transitions; an Effect
+     * must not be executed until its DispatchStarted record is durably
+     * committed through DurableDispatchGate. Without that gate, no durability
+     * or restart-recovery claim is made for this ledger.
+     */
     val dispatchLedger: List<DispatchRecord> = emptyList(),
     val nextEffectSequence: Long = 1,
     /**
@@ -233,11 +273,11 @@ sealed interface RuntimeIngress {
     /** Human-accepted Resolution of a DispatchUnknown. Never auto re-dispatches. */
     data class DispatchResolved(val effectSequence: Long) : RuntimeIngress
 
-    /** Emergency close: only with explicit human risk-acceptance reference. */
+    /** Emergency close: only with a bound, independently verified RiskAcceptanceRecord. */
     data class EmergencyCloseRequested(
         val epoch: RuntimeEpochId,
         val operationId: OperationId,
-        val humanApprovalRef: String,
+        val riskAcceptance: RiskAcceptanceRecord,
     ) : RuntimeIngress
 
     /** Terminal observation missing; detected without fabricating an SDK event. */
@@ -262,6 +302,7 @@ enum class AdmissionRejection {
     IDENTIFIER_REUSED,
     ORDINAL_EXHAUSTED,
     DISPATCH_UNKNOWN_PENDING,
+    RISK_ACCEPTANCE_INVALID,
 }
 
 /**
@@ -348,7 +389,7 @@ object RuntimePipelineReducer {
                     PipelineAdmission.Rejected(state, AdmissionRejection.ORDINAL_EXHAUSTED)
                 } else {
                     decision.copy(
-                        state = appendDispatchLedger(decision).copy(
+                        state = appendDispatchLedger(decision, ordinal).copy(
                             nextAdmissionOrdinal = nextOrdinal(ordinal),
                             admissionOrdinalExhausted = ordinal.value == Long.MAX_VALUE,
                         ),
@@ -360,8 +401,10 @@ object RuntimePipelineReducer {
                 if (state.admissionOrdinalExhausted) {
                     PipelineAdmission.Rejected(state, AdmissionRejection.ORDINAL_EXHAUSTED)
                 } else {
+                    // ProtocolViolation emits no EffectInstructions, so no
+                    // dispatch-ledger records are appended for it.
                     decision.copy(
-                        state = appendDispatchLedger(decision).copy(
+                        state = decision.state.copy(
                             nextAdmissionOrdinal = nextOrdinal(ordinal),
                             admissionOrdinalExhausted = ordinal.value == Long.MAX_VALUE,
                         ),
@@ -380,11 +423,17 @@ object RuntimePipelineReducer {
         if (ordinal.value == Long.MAX_VALUE) ordinal
         else AdmissionOrdinal(ordinal.value + 1)
 
-    private fun appendDispatchLedger(decision: PipelineAdmission.Accepted): PipelineState {
+    private fun appendDispatchLedger(
+        decision: PipelineAdmission.Accepted,
+        ordinal: AdmissionOrdinal,
+    ): PipelineState {
         if (decision.effectInstructions.isEmpty()) return decision.state
         var seq = decision.state.nextEffectSequence
-        val records = decision.effectInstructions.map { instruction ->
-            DispatchRecord(seq++, instruction::class.simpleName ?: "Effect")
+        val records = decision.effectInstructions.mapIndexed { index, instruction ->
+            DispatchRecord(
+                seq++, instruction::class.simpleName ?: "Effect",
+                admissionOrdinal = ordinal.value, effectIndex = index,
+            )
         }
         return decision.state.copy(
             dispatchLedger = decision.state.dispatchLedger + records,
@@ -668,8 +717,15 @@ object RuntimePipelineReducer {
         state: PipelineState,
         ingress: RuntimeIngress.EmergencyCloseRequested,
     ): PipelineAdmission {
-        if (ingress.humanApprovalRef.isBlank()) {
-            return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        val acceptance = ingress.riskAcceptance
+        val unresolved = state.dispatchLedger
+            .filter { it.status == DispatchRecordStatus.UNKNOWN_UNRESOLVED }
+            .map { it.effectSequence }.toSet()
+        if (acceptance.targetEpoch != ingress.epoch ||
+            acceptance.closeOperationId != ingress.operationId ||
+            acceptance.unresolvedEffectSequences != unresolved
+        ) {
+            return PipelineAdmission.Rejected(state, AdmissionRejection.RISK_ACCEPTANCE_INVALID)
         }
         return closeRequested(
             state,
