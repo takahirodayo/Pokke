@@ -3,6 +3,7 @@ package jp.pokke.core
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -289,5 +290,67 @@ class WorkspaceApplicationServiceTest {
         assertEquals(0, store.commitCount)
         assertEquals(0L, service.activeGeneration)
         assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
+    }
+
+    @Test fun a6_commit_exception_after_recording_is_unknown_and_blocks_same_and_other_commands() {
+        val service = service()
+        var commitCount = 0
+        val recorded = mutableListOf<RecordedEvent>()
+        val throwingStore = WorkspaceCommandStore { record ->
+            commitCount++
+            // Store 内部に記録した後で throw する。commit 済みの可能性を排除できない。
+            recorded += record
+            throw RuntimeException("secret store detail")
+        }
+        val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), throwingStore)
+        assertEquals(
+            WorkspaceCommandResult.CommitUnknown("store commit threw an exception"),
+            result
+        )
+        assertFalse((result as WorkspaceCommandResult.CommitUnknown).reason.contains("secret"))
+        assertEquals(1, recorded.size)
+        assertEquals(0L, service.activeGeneration)
+        assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
+        assertTrue(service.requiresReconciliation)
+
+        val retryStore = RecordingStore()
+        val sameRetry = service.execute(1, humanPrincipal, workCreated("e1", "w1"), retryStore)
+        assertTrue(sameRetry is WorkspaceCommandResult.RequiresReconciliation)
+        val other = service.execute(1, humanPrincipal, workCreated("e2", "w2"), retryStore)
+        assertTrue(other is WorkspaceCommandResult.RequiresReconciliation)
+        assertEquals(0, retryStore.commitCount)
+        assertEquals(1, commitCount)
+        assertEquals(0L, service.activeGeneration)
+    }
+
+    @Test fun a6_commit_error_propagates_without_unknown_conversion() {
+        val service = service()
+        val errorStore = WorkspaceCommandStore { throw AssertionError("fatal store error") }
+        assertFailsWith<AssertionError> {
+            service.execute(1, humanPrincipal, workCreated("e1", "w1"), errorStore)
+        }
+        assertEquals(0L, service.activeGeneration)
+        assertFalse(service.requiresReconciliation)
+        // Error は Unknown へ変換されていないため、照合待ちにはならない。
+        val ok = RecordingStore()
+        assertEquals(
+            WorkspaceCommandResult.Published(1L),
+            service.execute(1, humanPrincipal, workCreated("e1", "w1"), ok)
+        )
+    }
+
+    @Test fun a6_exception_outside_commit_is_not_converted_to_unknown() {
+        val service = service()
+        val store = RecordingStore()
+        // candidate 構築時の DomainViolation は commit 外の例外であり、Unknown 化しない。
+        assertFailsWith<DomainViolation> {
+            service.execute(1, humanPrincipal, WorkCompleted(EventId("e1"), workId = WorkId("missing")), store)
+        }
+        assertEquals(0, store.commitCount)
+        assertFalse(service.requiresReconciliation)
+        assertEquals(
+            WorkspaceCommandResult.Published(1L),
+            service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        )
     }
 }
