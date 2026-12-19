@@ -499,7 +499,27 @@ class WorkspaceCore private constructor(
         if (e.closure == RoundClosure.COMPLETE && round.opinions.keys != round.required) {
             throw DomainViolation("complete round requires every reviewer")
         }
-        if (e.closure == RoundClosure.INCOMPLETE && round.opinions.keys == round.required) {
+        // 独立レビュー要件（ユーザー確定 2026-12-19）：DELIVERABLE_REVIEW の正常 COMPLETE には、
+        // 提出者とは異なる AI member の Opinion が最低1件必要。自己レビューと Human-only は数えない。
+        // append と Replay は同じ Reducer を通るため、この判定は両経路で同一に適用される。
+        // DISCUSSION Round には適用しない。Acceptance の Human-only 判定は recordAcceptance 側で維持する。
+        val hasIndependentAiReview = if (round.purpose == RoundPurpose.DELIVERABLE_REVIEW) {
+            val deliverableId = round.deliverableId
+                ?: throw DomainViolation("deliverable review round requires one target version")
+            val versionId = round.versionId
+                ?: throw DomainViolation("deliverable review round requires one target version")
+            val submitter = state.deliverableSubmitters[deliverableId to versionId]
+                ?: throw DomainViolation("deliverable review round target submitter is unknown")
+            round.opinions.keys.any { reviewer -> reviewer != submitter && members[reviewer] == MemberKind.AI }
+        } else {
+            true
+        }
+        if (e.closure == RoundClosure.COMPLETE && !hasIndependentAiReview) {
+            throw DomainViolation("complete deliverable review requires an independent AI reviewer")
+        }
+        // 全員提出済みでも独立 AI レビューが無い場合は COMPLETE にできないため、
+        // INCOMPLETE として履歴を保持できるようにする（Acceptance には進めない）。
+        if (e.closure == RoundClosure.INCOMPLETE && round.opinions.keys == round.required && hasIndependentAiReview) {
             throw DomainViolation("fully submitted round must close complete")
         }
         val next = round.copy(
