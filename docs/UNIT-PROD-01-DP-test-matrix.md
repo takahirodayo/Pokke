@@ -3,8 +3,8 @@
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
 - Product branch: `unit-prod-01-domain-contract`
-- Product code HEAD: `769e0bb1a2ba1d06fe2549bb0a403efede5efcc7`; current product branch HEAD after the documentation-only refresh: `07b28e789235299623585243f931d0443a68acc2`.
-- Latest PR CI test sources: `WorkspaceApplicationServiceTest.kt` (15) + `WorkspaceCoreTest.kt` (62) = 77 JUnit tests.
+- Product branch HEAD: `79d7ae68b4e9bee08eefc21a2855d07e9b43aab3` (A-6 Store.commit exception handling).
+- Latest PR CI: Run #149 (ID `50478906078`) completed/success for HEAD `79d7ae68b4e9bee08eefc21a2855d07e9b43aab3`; 85 PASS / 0 FAIL.
 - F-1 regression tests cover: pre-completed Round rejection + later Round success, ADDITIONAL Round reuse rejection, and Replay rejection of invalid persisted history.
 - Latest PR CI Run #125: `49567518671` completed/success for HEAD `8c849d0b99f3d8517792c51c3974fd15e085c9e8`; `gradle --no-daemon clean test` BUILD SUCCESSFUL, 58/58 PASS, 0 failed, 0 skipped. Run: https://github.com/takahirodayo/Pokke/actions/runs/49567518671.
 - Isolated MutKt Run #8: `49567594697` completed/success against the same product HEAD via experiment branch `e136584ec1837a90596b86fc7e33cd13edddf3a3`; 208 mutants, 205 killed, 3 survived, score 98.6%, TIMEOUT/NO_COVERAGE/ERROR 0. Clean-test 58/58 PASS. Full report Artifact `16895081114`; JUnit Artifact `16895555078`.
@@ -118,3 +118,9 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 - INCOMPLETE closure remains recordable (including when every required reviewer submitted but no independent AI review exists) and cannot proceed to Acceptance.
 - DISCUSSION Rounds are unaffected. Acceptance remains Human-only. Append and Replay apply the identical rule through the same Reducer. No Event schema change.
 - Existing fixtures that completed DELIVERABLE_REVIEW with a Human-only reviewer were updated to an independent AI reviewer; the former `deliverable_submitter_provenance_is_internal_and_does_not_block_self_review` test was replaced by the six `independent_review_*` tests above. WorkspaceCoreTest now has 67 tests (62 - 1 + 6).
+
+## A-6 Store.commit exception handling — 2026-12-19
+
+- HEAD `79d7ae68b4e9bee08eefc21a2855d07e9b43aab3`; PR CI Run #149 (ID `50478906078`) completed/success; 85 PASS / 0 FAIL.
+- New tests: `a6_commit_exception_after_recording_is_unknown_and_blocks_same_and_other_commands`, `a6_commit_error_propagates_without_unknown_conversion`, `a6_exception_outside_commit_is_not_converted_to_unknown`.
+- Only a normal Exception from `store.commit(candidate.record)` is converted to CommitUnknown / RequiresReconciliation with Active unchanged; JVM Error and exceptions outside commit propagate unconverted; explicit Failed remains retryable.

@@ -22,6 +22,10 @@ sealed interface WorkspaceStoreCommitResult {
 /**
  * 永続化境界。実装は candidate の記録を原子的に commit し、保持内容を readback として返す。
  * 物理 Store（SQLite 等）は後続 Unit の責務であり、ここでは契約だけを固定する。
+ *
+ * commit が通常の [Exception] を throw した場合、Service は commit 済みの可能性を
+ * 排除できないため [WorkspaceStoreCommitResult.Unknown] 相当として扱う。確定失敗は
+ * 例外ではなく [WorkspaceStoreCommitResult.Failed] で返すこと。JVM [Error] は変換せず伝播する。
  */
 fun interface WorkspaceCommandStore {
     fun commit(record: RecordedEvent): WorkspaceStoreCommitResult
@@ -181,7 +185,15 @@ class WorkspaceApplicationService(
         if (candidate.alreadyApplied) {
             return WorkspaceCommandResult.AlreadyApplied(snapshot.generation)
         }
-        return when (val result = store.commit(candidate.record)) {
+        // catch 範囲は commit 呼び出しだけに限定する。commit 後に throw された場合も
+        // 記録が残っている可能性を排除できないため、Unknown 相当として fail-closed に止める。
+        // 生の例外文は理由に入れず、固定文だけを使う。Error はここでは捕捉しない。
+        val result = try {
+            store.commit(candidate.record)
+        } catch (e: Exception) {
+            WorkspaceStoreCommitResult.Unknown("store commit threw an exception")
+        }
+        return when (result) {
             is WorkspaceStoreCommitResult.Failed ->
                 WorkspaceCommandResult.CommitFailed(result.reason)
             is WorkspaceStoreCommitResult.Unknown -> {
