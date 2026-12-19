@@ -235,6 +235,38 @@ class RuntimePipelineReducerTest {
     }
 
     @Test
+    fun out_of_order_delivery_failure_cannot_skip_the_fifo_head() {
+        var state = generating()
+        state = accepted(
+            state,
+            RuntimeIngress.SdkEventObserved(
+                epoch, GenerationEvent.Started(generation), DeliveryId("d-start"),
+            ),
+        )
+        state = accepted(
+            state,
+            RuntimeIngress.SdkEventObserved(
+                epoch, GenerationEvent.TokenDelta(generation, "token"), DeliveryId("d-token"),
+            ),
+        )
+
+        val result = RuntimePipelineReducer.reduce(
+            state,
+            RuntimeIngress.DeliveryFailed(
+                epoch,
+                DeliveryId("d-token"),
+                RuntimeFailure(RuntimeErrorCode.GENERATION_FAILED),
+            ),
+        )
+
+        assertIs<PipelineAdmission.Rejected>(result)
+        assertEquals(AdmissionRejection.DELIVERY_OUT_OF_ORDER, result.reason)
+        assertEquals(state, result.state)
+        assertEquals(PipelinePhase.GENERATING, result.state.phase)
+        assertEquals(listOf(DeliveryId("d-start"), DeliveryId("d-token")), result.state.pendingDeliveries.map { it.id })
+    }
+
+    @Test
     fun duplicate_terminal_in_current_epoch_is_a_protocol_violation() {
         var state = generating()
         state = accepted(

@@ -447,11 +447,19 @@ object RuntimePipelineReducer {
         state: PipelineState,
         ingress: RuntimeIngress.DeliveryFailed,
     ): PipelineAdmission = withEpoch(state, ingress.epoch) {
-        val pending = state.pendingDeliveries.firstOrNull { it.id == ingress.deliveryId }
+        val first = state.pendingDeliveries.firstOrNull()
             ?: return@withEpoch PipelineAdmission.Rejected(
                 state,
                 AdmissionRejection.DELIVERY_NOT_PENDING,
             )
+        if (first.id != ingress.deliveryId) {
+            val reason = if (state.pendingDeliveries.any { it.id == ingress.deliveryId }) {
+                AdmissionRejection.DELIVERY_OUT_OF_ORDER
+            } else {
+                AdmissionRejection.DELIVERY_NOT_PENDING
+            }
+            return@withEpoch PipelineAdmission.Rejected(state, reason)
+        }
         PipelineAdmission.Accepted(
             state.copy(
                 phase = PipelinePhase.FAULTED,
