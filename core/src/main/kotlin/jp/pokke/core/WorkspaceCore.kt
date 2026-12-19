@@ -98,12 +98,16 @@ class WorkspaceCore private constructor(
      * [nextCore] は外部へ公開せず、Service が commit 成功後に Active として一度だけ公開する。
      * [alreadyApplied] は同一 EventId・同一 sequence・同一 event の冪等リトライを表し、
      * Store commit も世代更新も行わない。
+     * [ownerToken] は生成元 Application Service 固有の同一性トークンである。同じ世代でも
+     * 別 Service や standalone WorkspaceCore 由来の candidate を公開できないよう、
+     * Service は execute 時に参照同一性で検証する。standalone 経路では null になる。
      */
     class Candidate internal constructor(
         val baseGeneration: Long,
         val record: RecordedEvent,
         internal val nextCore: WorkspaceCore,
-        val alreadyApplied: Boolean
+        val alreadyApplied: Boolean,
+        internal val ownerToken: Any? = null
     )
 
     /**
@@ -118,6 +122,18 @@ class WorkspaceCore private constructor(
         sequence: Long,
         principal: PrincipalToken,
         event: DomainEvent
+    ): Candidate = prepareAppendOwned(baseGeneration, sequence, principal, event, ownerToken = null)
+
+    /**
+     * Application Service 専用の candidate 構築入口。生成元 Service の owner token を
+     * candidate へ束縛し、別 Service が同じ世代の candidate を流用できないようにする。
+     */
+    internal fun prepareAppendOwned(
+        baseGeneration: Long,
+        sequence: Long,
+        principal: PrincipalToken,
+        event: DomainEvent,
+        ownerToken: Any?
     ): Candidate {
         val actor = principalVerifier.resolve(principal) ?: throw DomainViolation("unauthenticated principal")
         val state = activeState
@@ -133,7 +149,7 @@ class WorkspaceCore private constructor(
         val prior = state.acceptedEvents[event.eventId]
         if (prior != null) {
             if (prior.first == sequence && prior.second == snapshot) {
-                return Candidate(baseGeneration, record, this, alreadyApplied = true)
+                return Candidate(baseGeneration, record, this, alreadyApplied = true, ownerToken = ownerToken)
             }
             throw DomainViolation("event id conflicts with an accepted command")
         }
@@ -142,7 +158,7 @@ class WorkspaceCore private constructor(
         val nextCore = WorkspaceCore(members, principalVerifier, accessPolicy, nextState)
         // candidate の次状態を互換経路で書き換えられないよう封印する。
         nextCore.appendSealed = true
-        return Candidate(baseGeneration, record, nextCore, alreadyApplied = false)
+        return Candidate(baseGeneration, record, nextCore, alreadyApplied = false, ownerToken = ownerToken)
     }
 
     /**

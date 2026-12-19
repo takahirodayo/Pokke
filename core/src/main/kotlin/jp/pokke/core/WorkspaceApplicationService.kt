@@ -50,6 +50,12 @@ sealed interface WorkspaceCommandResult {
     /** 基点世代が現在の Active 世代と異なる古い candidate。Store commit は行っていない。 */
     data class StaleCandidate(val baseGeneration: Long, val activeGeneration: Long) : WorkspaceCommandResult
 
+    /**
+     * 別 Service または standalone WorkspaceCore 由来の candidate。同じ世代でも生成元が
+     * 異なれば公開せず、Store commit 前に拒否する。Active は不変である。
+     */
+    data object ForeignCandidate : WorkspaceCommandResult
+
     /** 照合待ち状態のため Command を受け付けない。Active 不変。 */
     data class RequiresReconciliation(val reason: String) : WorkspaceCommandResult
 }
@@ -76,6 +82,12 @@ class WorkspaceApplicationService(
     private data class ActiveSnapshot(val core: WorkspaceCore, val generation: Long)
 
     private val commandLock = Any()
+
+    /**
+     * この Service インスタンス固有の candidate 生成元トークン。値そのものに意味はなく、
+     * 参照同一性だけが生成元を表すため、別 Service が偶然一致させることはできない。
+     */
+    private val candidateOwnerToken = Any()
 
     @Volatile
     private var active: ActiveSnapshot
@@ -123,7 +135,7 @@ class WorkspaceApplicationService(
         event: DomainEvent
     ): WorkspaceCore.Candidate = synchronized(commandLock) {
         val snapshot = active
-        snapshot.core.prepareAppend(snapshot.generation, sequence, principal, event)
+        snapshot.core.prepareAppendOwned(snapshot.generation, sequence, principal, event, candidateOwnerToken)
     }
 
     /**
@@ -137,7 +149,7 @@ class WorkspaceApplicationService(
         store: WorkspaceCommandStore
     ): WorkspaceCommandResult = synchronized(commandLock) {
         val snapshot = active
-        val candidate = snapshot.core.prepareAppend(snapshot.generation, sequence, principal, event)
+        val candidate = snapshot.core.prepareAppendOwned(snapshot.generation, sequence, principal, event, candidateOwnerToken)
         executeLocked(candidate, store)
     }
 
@@ -156,6 +168,11 @@ class WorkspaceApplicationService(
         candidate: WorkspaceCore.Candidate,
         store: WorkspaceCommandStore
     ): WorkspaceCommandResult {
+        // 生成元検証は世代検証・冪等判定・Store commit より前に行う。同じ世代でも
+        // 別 Service / standalone 由来 candidate はこの Service の Active を置換できない。
+        if (candidate.ownerToken !== candidateOwnerToken) {
+            return WorkspaceCommandResult.ForeignCandidate
+        }
         reconciliationReason?.let { return WorkspaceCommandResult.RequiresReconciliation(it) }
         val snapshot = active
         if (candidate.baseGeneration != snapshot.generation) {

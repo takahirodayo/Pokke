@@ -233,4 +233,34 @@ class WorkspaceApplicationServiceTest {
         assertEquals(0L, service.activeGeneration)
         assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
     }
+
+    @Test fun a6_candidate_from_another_service_is_rejected_before_store_commit() {
+        // 同じ世代 0 でも、Service A 由来 candidate を Service B では公開できない。
+        val serviceA = service()
+        val serviceB = service()
+        val candidate = serviceA.prepare(1, humanPrincipal, workCreated("e1", "w1"))
+        val store = RecordingStore()
+        val result = serviceB.execute(candidate, store)
+        assertEquals(WorkspaceCommandResult.ForeignCandidate, result)
+        assertEquals(0, store.commitCount)
+        assertEquals(0L, serviceB.activeGeneration)
+        assertTrue(serviceB.viewFor(humanPrincipal).works.isEmpty())
+        // 生成元 Service 自身では従来どおり公開できる（negative control）。
+        assertEquals(WorkspaceCommandResult.Published(1L), serviceA.execute(candidate, store))
+        assertEquals(1, store.commitCount)
+    }
+
+    @Test fun a6_standalone_core_candidate_is_rejected_before_store_commit() {
+        // standalone WorkspaceCore.prepareAppend 由来 candidate は owner token を持たず、
+        // Service 経由では公開できない。
+        val standalone = WorkspaceCore(members, verifier, allowAllPolicy)
+        val candidate = standalone.prepareAppend(0, 1, humanPrincipal, workCreated("e1", "w1"))
+        val service = service()
+        val store = RecordingStore()
+        val result = service.execute(candidate, store)
+        assertEquals(WorkspaceCommandResult.ForeignCandidate, result)
+        assertEquals(0, store.commitCount)
+        assertEquals(0L, service.activeGeneration)
+        assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
+    }
 }
