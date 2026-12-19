@@ -66,7 +66,7 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 
 ## Known gaps / follow-up
 
-1. Mutation evidence for the F-1 snapshot is now available via isolated Run #8 (98.6%; 205/208 killed; 3 survivors classified above; full report Artifact 16895081114). This is experiment-branch evidence against the exact product HEAD, not a product-toolchain change. The three survivors are accepted as equivalent/unreachable only under the documented public API and Event sequence invariants; independent Kuro review remains pending.
+1. Mutation evidence for the F-1 snapshot is now available via isolated Run #8 (98.6%; 205/208 killed; 3 survivors classified above; full report Artifact 16895081114). This is experiment-branch evidence against the exact product HEAD, not a product-toolchain change. The three survivors are accepted as equivalent/unreachable only under the documented public API and Event sequence invariants; at the time of this historical F-1 snapshot note, independent Kuro review was pending; the subsequent PR #1 re-review is recorded below.
 2. Unit-02 remains responsible for persistent Replay integration, migration/upcast, durable Receipt/CAS, SYSTEM identity semantics and operational recovery.
 
 ## Evidence limitations
@@ -90,3 +90,9 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 - Experiment PR #3 Run #9 (ID `50445795002`) completed/success on experiment HEAD `e7e94ad5a66c485241c4c99db9c388b6f8c52e73`, based on product branch HEAD `07b28e789235299623585243f931d0443a68acc2`. Clean test succeeded: 77 PASS / 0 FAIL.
 - MutKt report: 278 mutants; 101 KILLED, 25 SURVIVED, 0 TIMEOUT, 14 NO_COVERAGE, 138 ERROR; tool-reported score 72.1%. The Replay metadata reflection test failed on the instrumentation-added `$mutktProbes` field, causing its test class to be excluded from mutant execution. Because of the 138 ERROR and 14 NO_COVERAGE results, 72.1% is not accepted as a valid Unit-01 mutation score. Mutation evidence remains incomplete. Product source/toolchain unchanged; experiment tooling is isolated in PR #3.
 - PR #1 remains Open / Draft / unmerged. No Ready, merge, Unit completion, or design Fix was performed.
+
+
+## PR CI Run #137 — 2026-12-19
+- Run #137 (ID `50446856530`) completed/success for PR #1 branch HEAD `997a6b9bbd0327394cbc6578997626c59f58e2af`.
+- Synthetic PR merge checkout is not needed for product-source identity; the run checked the PR merge ref. The job log confirms `gradle --no-daemon clean test` BUILD SUCCESSFUL, WorkspaceApplicationServiceTest 15 PASS + WorkspaceCoreTest 62 PASS = 77 PASS / 0 FAIL.
+- This verifies the corrected documentation snapshot and unchanged product code. PR #1 remains Open / Draft / unmerged.
