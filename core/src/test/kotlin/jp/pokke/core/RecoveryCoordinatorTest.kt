@@ -182,7 +182,7 @@ class RecoveryCoordinatorTest {
             var returned = record
             if (tamperReconcileReason) returned = returned.copy(reason = "tampered-reconcile-reason")
             if (tamperReconcileWorkspace) returned = returned.copy(workspaceId = WorkspaceId("workspace-other"))
-            return RecoveryAppendReconciliation.ConfirmedApplied(returned)
+            return RecoveryAppendReconciliation.AppliedCandidate(returned)
         }
 
         fun snapshot() = incident
@@ -512,8 +512,8 @@ class RecoveryCoordinatorTest {
         val (coordinator, store) = coordinator()
         store.loseNextAcknowledgement = true
         assertIs<RecoveryResolutionResult.CommitUnknown>(coordinator.resolve(command()))
-        assertIs<RecoveryResolutionReconciliation.ConfirmedApplied>(
-            coordinator.reconcile(CommandId("recovery-command-1"), command().requestHash)
+        assertIs<RecoveryResolutionLookup.AppliedCandidate>(
+            coordinator.lookupByIdempotencyKey(CommandId("recovery-command-1"), command().requestHash)
         )
         assertEquals(1, store.records().size)
         assertEquals(RecoveryIncidentStatus.RESOLVED_NOT_EXECUTED, store.snapshot().status)
@@ -599,21 +599,21 @@ class RecoveryCoordinatorTest {
 
         // Nor may a different terminal resolution be accepted as this record.
         store.tamperIncidentStatus = RecoveryIncidentStatus.ABANDONED_WITH_RISK_ACCEPTED
-        assertIs<RecoveryResolutionReconciliation.RecoveryRequired>(
-            coordinator.reconcile(cmd.commandId, cmd.requestHash)
+        assertIs<RecoveryResolutionLookup.RecoveryRequired>(
+            coordinator.lookupByIdempotencyKey(cmd.commandId, cmd.requestHash)
         )
     }
 
-    @Test fun legacyReconcileByKeyValidatesIncidentBinding() {
+    @Test fun lookupByIdempotencyKeyReturnsCandidateAndValidatesIncidentBinding() {
         val (coordinator, store, _) = coordinator()
         val cmd = command()
         assertIs<RecoveryResolutionResult.Appended>(coordinator.resolve(cmd))
-        assertIs<RecoveryResolutionReconciliation.ConfirmedApplied>(
-            coordinator.reconcile(cmd.commandId, cmd.requestHash)
+        assertIs<RecoveryResolutionLookup.AppliedCandidate>(
+            coordinator.lookupByIdempotencyKey(cmd.commandId, cmd.requestHash)
         )
         store.tamperReconcileWorkspace = true
-        val result = coordinator.reconcile(cmd.commandId, cmd.requestHash)
-        assertIs<RecoveryResolutionReconciliation.RecoveryRequired>(result)
+        val result = coordinator.lookupByIdempotencyKey(cmd.commandId, cmd.requestHash)
+        assertIs<RecoveryResolutionLookup.RecoveryRequired>(result)
         assertEquals("RECONCILED_RECOVERY_RECORD_MISMATCH", result.reasonCode)
     }
 
