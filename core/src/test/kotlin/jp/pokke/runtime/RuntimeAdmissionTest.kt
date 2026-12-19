@@ -48,7 +48,7 @@ class RuntimeAdmissionTest {
             RuntimeIngress.GenerationRequested(epoch, generation)
         )
 
-        assertIs<PipelineAdmission.Rejected>(rejected.admission)
+        assertIs<PipelineAdmission.StaleEpoch>(rejected.admission)
         assertEquals(emptyList(), rejected.effects)
         assertEquals(emptyList(), rejected.deliveries)
         assertEquals(emptyList(), rejected.notifications)
