@@ -152,8 +152,12 @@ class WorkspaceApplicationServiceTest {
         val store = RecordingStore()
         val result = service.execute(stale, store)
         assertEquals(WorkspaceCommandResult.StaleCandidate(1L, 2L), result)
-        assertEquals(1L, (result as WorkspaceCommandResult.StaleCandidate).baseGeneration)
-        assertEquals(2L, result.activeGeneration)
+        val staleResult = result as WorkspaceCommandResult.StaleCandidate
+        // Kotlin same-module property access can read the backing field directly; invoke the JVM
+        // getter so MutKt's getter mutation is actually exercised.
+        val baseGenerationGetter = staleResult.javaClass.getDeclaredMethod("getBaseGeneration")
+        assertEquals(1L, baseGenerationGetter.invoke(staleResult))
+        assertEquals(2L, staleResult.activeGeneration)
         assertEquals(0, store.commitCount)
         assertEquals(listOf(WorkId("w0"), WorkId("w2")), service.viewFor(humanPrincipal).works.map { it.workId })
     }
