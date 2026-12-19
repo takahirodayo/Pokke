@@ -156,9 +156,13 @@ separately authorized implementation/Spike.
 
 
 Recovery retry semantics: `resolve` first performs read-only reconciliation by
-CommandId + RequestHash. A previously applied identical decision returns the
-existing record even though the incident is now terminal; a hash mismatch is
-Conflict; unresolved evidence remains CommitUnknown and is never re-applied.
+CommandId + RequestHash. The provider returns an `AppliedCandidate`, not a
+semantic confirmation; `resolve` compares the complete record with the immutable
+command before returning AlreadyApplied. The public key-only
+`lookupByIdempotencyKey` API also returns only an AppliedCandidate. Only
+`reconcile(command)` may return ConfirmedApplied after exact semantic comparison.
+Hash mismatch is Conflict; unresolved evidence remains CommitUnknown and is never
+re-applied.
 For ConfirmedNotExecuted, the verifier's verification reference is retained in
 the immutable decision record as provenance.
 
@@ -166,8 +170,9 @@ the immutable decision record as provenance.
 The coordinator snapshots the caller-owned evidence collection before any
 validation or verifier call and stores an unmodifiable evidence list in the
 decision record. Before resolving, it reconciles CommandId + RequestHash:
-confirmed-applied returns the existing record, hash conflict returns Conflict,
-and unresolved reconciliation blocks append. This prevents both duplicate
+the provider's AppliedCandidate is compared with the full immutable command
+before the existing record is returned; hash conflict returns Conflict, and
+unresolved reconciliation blocks append. This prevents both duplicate
 terminal decisions and a second append after acknowledgement loss.
 
 
