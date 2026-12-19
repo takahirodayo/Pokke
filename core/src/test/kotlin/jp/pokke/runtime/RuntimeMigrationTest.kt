@@ -83,10 +83,9 @@ class RuntimeMigrationTest {
         var state = started()
         state = accepted(state, RuntimeIngress.CancelRequested(epoch, generation))
         state = accepted(state, RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Cancelled(generation)))
-        val ticket = state.pendingDeliveries.single()
         // Ack Started first, then Cancelled.
         state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id))
-        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, ticket.id))
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id))
         assertEquals(PipelinePhase.RESET_REQUIRED, state.phase)
         assertIs<PipelineAdmission.Rejected>(
             RuntimePipelineReducer.reduce(
@@ -454,5 +453,34 @@ class RuntimeMigrationTest {
         assertEquals(OperationState.PENDING, admission.operationState(openId))
         admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId))
         assertEquals(OperationState.SUCCEEDED, waiter.await(openId))
+    }
+
+    @Test
+    fun dispatch_started_must_commit_before_effect_execution() {
+        var executed = false
+        val host = RuntimeHostBoundary { executed = true; null }
+        val effect = RuntimeEffect.Close(EffectId(AdmissionOrdinal(1), 0), epoch, OperationId("close-1"))
+        val failingTrace = object : RuntimeTracePort {
+            override fun appendDispatchStarted(record: DispatchStartedRecord) = false
+            override fun unresolvedDispatchStarted() = emptyList<DispatchStartedRecord>()
+        }
+        val result = DurableDispatchGate(failingTrace, host)
+            .dispatch(1, "Close", RuntimeRunId("run-1"), effect)
+        assertEquals(DurableDispatchResult.NotCommitted, result)
+        assertEquals(false, executed)
+
+        val records = mutableListOf<DispatchStartedRecord>()
+        val okTrace = object : RuntimeTracePort {
+            override fun appendDispatchStarted(record: DispatchStartedRecord): Boolean {
+                records += record; return true
+            }
+            override fun unresolvedDispatchStarted() = records.toList()
+        }
+        val gate = DurableDispatchGate(okTrace, host)
+        assertIs<DurableDispatchResult.Executed>(gate.dispatch(2, "Close", RuntimeRunId("run-1"), effect))
+        assertEquals(true, executed)
+        // Restart restore: Started without Outcome restores as DispatchUnknown.
+        val restored = gate.restoreUnresolved()
+        assertEquals(DispatchRecordStatus.UNKNOWN_UNRESOLVED, restored.single().status)
     }
 }
