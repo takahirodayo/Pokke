@@ -250,6 +250,33 @@ class WorkspaceApplicationServiceTest {
         assertEquals(1, store.commitCount)
     }
 
+    @Test fun a6_already_applied_candidate_from_another_service_is_rejected_before_store_commit() {
+        // Service A で公開済みの Event を冪等 prepare した candidate も、Service B では公開できない。
+        val serviceA = service()
+        val serviceB = service()
+        val event = workCreated("e1", "w1")
+        val storeA = RecordingStore()
+        assertEquals(
+            WorkspaceCommandResult.Published(1L),
+            serviceA.execute(1, humanPrincipal, event, storeA)
+        )
+
+        val alreadyAppliedCandidate = serviceA.prepare(1, humanPrincipal, event)
+        assertTrue(alreadyAppliedCandidate.alreadyApplied)
+
+        val storeB = RecordingStore()
+        val result = serviceB.execute(alreadyAppliedCandidate, storeB)
+        assertEquals(WorkspaceCommandResult.ForeignCandidate, result)
+        assertEquals(0, storeB.commitCount)
+        assertEquals(0L, serviceB.activeGeneration)
+        assertTrue(serviceB.viewFor(humanPrincipal).works.isEmpty())
+
+        // 拒否された candidate は生成元 Service では冪等結果として扱われる。
+        assertEquals(WorkspaceCommandResult.AlreadyApplied(1L), serviceA.execute(alreadyAppliedCandidate, storeA))
+        assertEquals(1, storeA.commitCount)
+        assertEquals(1L, serviceA.activeGeneration)
+    }
+
     @Test fun a6_standalone_core_candidate_is_rejected_before_store_commit() {
         // standalone WorkspaceCore.prepareAppend 由来 candidate は owner token を持たず、
         // Service 経由では公開できない。
