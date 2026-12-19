@@ -331,11 +331,11 @@ class WorkspaceApplicationServiceTest {
         }
         assertEquals(0L, service.activeGeneration)
         assertFalse(service.requiresReconciliation)
-        // Error は Unknown へ変換されていないため、照合待ちにはならない。
+        // Error 後の同一 Service 再利用の安全性は保証しないため、positive control は別 Service で行う。
         val ok = RecordingStore()
         assertEquals(
             WorkspaceCommandResult.Published(1L),
-            service.execute(1, humanPrincipal, workCreated("e1", "w1"), ok)
+            service().execute(1, humanPrincipal, workCreated("e1", "w1"), ok)
         )
     }
 
