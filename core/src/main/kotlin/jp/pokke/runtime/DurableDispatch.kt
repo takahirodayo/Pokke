@@ -221,8 +221,17 @@ object DispatchLedgerReplay {
         ) {
             watermark++
         }
+        // Started-without-Outcome restores as DispatchUnknown. Convert after
+        // watermark computation so an unreported sequence never advances it.
+        val restored = ledger.map {
+            if (it.status == DispatchRecordStatus.PENDING_REPORT) {
+                it.copy(status = DispatchRecordStatus.UNKNOWN_UNRESOLVED)
+            } else {
+                it
+            }
+        }
         return ReplayedDispatchLedger(
-            dispatchLedger = ledger,
+            dispatchLedger = restored,
             dispatchWatermark = watermark,
             nextEffectSequence = nextSequence,
             dispatchResolutions = resolutions,
