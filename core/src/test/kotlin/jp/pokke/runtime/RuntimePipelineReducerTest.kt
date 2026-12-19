@@ -290,4 +290,111 @@ class RuntimePipelineReducerTest {
         assertIs<PipelineAdmission.ProtocolViolation>(result)
         assertEquals(PipelinePhase.FAULTED, result.state.phase)
     }
+
+    @Test
+    fun operation_generation_and_epoch_ids_cannot_be_reused_after_close_and_reopen() {
+        var state = opened()
+        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-unique")))
+        state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId("close-unique")))
+
+        val reusedOpen = RuntimePipelineReducer.reduce(
+            state,
+            RuntimeIngress.OpenRequested(RuntimeEpochId("epoch-2"), openId, model),
+        )
+        assertIs<PipelineAdmission.Rejected>(reusedOpen)
+        assertEquals(AdmissionRejection.IDENTIFIER_REUSED, reusedOpen.reason)
+
+        val freshOpen = accepted(
+            state,
+            RuntimeIngress.OpenRequested(RuntimeEpochId("epoch-2"), OperationId("open-2"), model),
+        )
+        val ready = accepted(
+            freshOpen,
+            RuntimeIngress.OpenSucceeded(RuntimeEpochId("epoch-2"), OperationId("open-2")),
+        )
+        val closing = accepted(
+            ready,
+            RuntimeIngress.CloseRequested(RuntimeEpochId("epoch-2"), OperationId("close-2")),
+        )
+        val closed = accepted(closing, RuntimeIngress.CloseSucceeded(OperationId("close-2")))
+        val epochReuse = RuntimePipelineReducer.reduce(
+            closed,
+            RuntimeIngress.OpenRequested(epoch, OperationId("open-3"), model),
+        )
+        assertIs<PipelineAdmission.Rejected>(epochReuse)
+        assertEquals(AdmissionRejection.IDENTIFIER_REUSED, epochReuse.reason)
+    }
+
+    @Test
+    fun generation_and_delivery_ids_cannot_be_reused_within_runtime_lifecycle() {
+        var state = generating()
+        state = accepted(
+            state,
+            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Started(generation), DeliveryId("unique-start")),
+        )
+        state = accepted(
+            state,
+            RuntimeIngress.SdkEventObserved(epoch, GenerationEvent.Completed(generation, "STOP"), DeliveryId("unique-terminal")),
+        )
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("unique-start")))
+        state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, DeliveryId("unique-terminal")))
+
+        val generationReuse = RuntimePipelineReducer.reduce(
+            state,
+            RuntimeIngress.GenerationRequested(epoch, generation),
+        )
+        assertIs<PipelineAdmission.Rejected>(generationReuse)
+        assertEquals(AdmissionRejection.IDENTIFIER_REUSED, generationReuse.reason)
+
+        val nextGeneration = accepted(
+            state,
+            RuntimeIngress.GenerationRequested(epoch, GenerationId("generation-2")),
+        )
+        val deliveryReuse = RuntimePipelineReducer.reduce(
+            nextGeneration,
+            RuntimeIngress.SdkEventObserved(
+                epoch,
+                GenerationEvent.Started(GenerationId("generation-2")),
+                DeliveryId("unique-start"),
+            ),
+        )
+        assertIs<PipelineAdmission.ProtocolViolation>(deliveryReuse)
+        assertEquals(PipelinePhase.FAULTED, deliveryReuse.state.phase)
+    }
+
+    @Test
+    fun failed_close_can_be_retried_without_reviving_invalidated_epoch() {
+        var state = opened()
+        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-first")))
+        state = accepted(
+            state,
+            RuntimeIngress.CloseFailed(
+                OperationId("close-first"),
+                RuntimeFailure(RuntimeErrorCode.CLOSE_FAILED),
+            ),
+        )
+        assertEquals(PipelinePhase.FAULTED, state.phase)
+        assertEquals(null, state.epoch)
+        assertEquals(epoch, state.invalidatedEpoch)
+
+        val retry = accepted(
+            state,
+            RuntimeIngress.CloseRequested(epoch, OperationId("close-retry")),
+        )
+        assertEquals(PipelinePhase.CLOSING, retry.phase)
+        assertEquals(null, retry.epoch)
+        assertEquals(epoch, retry.invalidatedEpoch)
+
+        val stale = RuntimePipelineReducer.reduce(
+            retry,
+            RuntimeIngress.OpenSucceeded(epoch, openId),
+        )
+        assertIs<PipelineAdmission.StaleEpoch>(stale)
+        assertEquals(retry, stale.state)
+
+        val closed = accepted(retry, RuntimeIngress.CloseSucceeded(OperationId("close-retry")))
+        assertEquals(PipelinePhase.CLOSED, closed.phase)
+        assertEquals(epoch, closed.invalidatedEpoch)
+    }
+
 }

@@ -51,6 +51,11 @@ data class PipelineState(
     val pendingDeliveries: List<DeliveryTicket> = emptyList(),
     val invalidatedGenerationId: GenerationId? = null,
     val failure: RuntimeFailure? = null,
+    /** IDs remain reserved for the full Runtime lifecycle, including after close/reopen. */
+    val seenEpochIds: Set<RuntimeEpochId> = emptySet(),
+    val seenOperationIds: Set<OperationId> = emptySet(),
+    val seenGenerationIds: Set<GenerationId> = emptySet(),
+    val seenDeliveryIds: Set<DeliveryId> = emptySet(),
 )
 
 sealed interface RuntimeIngress {
@@ -128,6 +133,7 @@ enum class AdmissionRejection {
     ALREADY_REQUESTED,
     DELIVERY_NOT_PENDING,
     DELIVERY_OUT_OF_ORDER,
+    IDENTIFIER_REUSED,
 }
 
 sealed interface PipelineAdmission {
@@ -193,6 +199,12 @@ object RuntimePipelineReducer {
                         AdmissionRejection.INVALID_STATE,
                     )
                 }
+                if (ingress.generationId in state.seenGenerationIds) {
+                    return@withEpoch PipelineAdmission.Rejected(
+                        state,
+                        AdmissionRejection.IDENTIFIER_REUSED,
+                    )
+                }
                 PipelineAdmission.Accepted(
                     state.copy(
                         phase = PipelinePhase.GENERATING,
@@ -202,6 +214,7 @@ object RuntimePipelineReducer {
                         pendingDeliveries = emptyList(),
                         invalidatedGenerationId = null,
                         failure = null,
+                        seenGenerationIds = state.seenGenerationIds + ingress.generationId,
                     )
                 )
             }
@@ -240,6 +253,7 @@ object RuntimePipelineReducer {
                         phase = PipelinePhase.READY,
                         epoch = ingress.newEpoch,
                         invalidatedEpoch = ingress.epoch,
+                        seenEpochIds = state.seenEpochIds + ingress.newEpoch,
                         activeGenerationId = null,
                         startedObserved = false,
                         terminalObservation = null,
@@ -257,27 +271,7 @@ object RuntimePipelineReducer {
                     state.copy(phase = PipelinePhase.FAULTED, failure = ingress.failure)
                 )
             }
-            is RuntimeIngress.CloseRequested -> withEpoch(state, ingress.epoch) {
-                if (state.phase !in setOf(
-                        PipelinePhase.READY,
-                        PipelinePhase.RESET_REQUIRED,
-                        PipelinePhase.FAULTED,
-                    )
-                ) return@withEpoch PipelineAdmission.Rejected(
-                    state,
-                    AdmissionRejection.INVALID_STATE,
-                )
-                PipelineAdmission.Accepted(
-                    state.copy(
-                        phase = PipelinePhase.CLOSING,
-                        epoch = null,
-                        invalidatedEpoch = ingress.epoch,
-                        closingOperationId = ingress.operationId,
-                        activeGenerationId = null,
-                        pendingDeliveries = emptyList(),
-                    )
-                )
-            }
+            is RuntimeIngress.CloseRequested -> closeRequested(state, ingress)
             is RuntimeIngress.CloseSucceeded -> {
                 if (state.phase != PipelinePhase.CLOSING ||
                     state.closingOperationId != ingress.operationId
@@ -285,9 +279,18 @@ object RuntimePipelineReducer {
                     PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
                 } else {
                     PipelineAdmission.Accepted(
-                        PipelineState(
+                        state.copy(
                             phase = PipelinePhase.CLOSED,
-                            invalidatedEpoch = state.invalidatedEpoch,
+                            epoch = null,
+                            model = null,
+                            openingOperationId = null,
+                            closingOperationId = null,
+                            activeGenerationId = null,
+                            startedObserved = false,
+                            terminalObservation = null,
+                            pendingDeliveries = emptyList(),
+                            invalidatedGenerationId = null,
+                            failure = null,
                         )
                     )
                 }
@@ -316,14 +319,24 @@ object RuntimePipelineReducer {
         if (state.phase != PipelinePhase.CLOSED || state.epoch != null) {
             return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
         }
-        if (ingress.newEpoch == state.invalidatedEpoch) return protocolFault(state)
+        if (ingress.newEpoch in state.seenEpochIds ||
+            ingress.operationId in state.seenOperationIds
+        ) return PipelineAdmission.Rejected(state, AdmissionRejection.IDENTIFIER_REUSED)
         return PipelineAdmission.Accepted(
-            PipelineState(
+            state.copy(
                 phase = PipelinePhase.INITIALIZING,
                 epoch = ingress.newEpoch,
-                invalidatedEpoch = state.invalidatedEpoch,
                 model = ingress.model,
                 openingOperationId = ingress.operationId,
+                closingOperationId = null,
+                activeGenerationId = null,
+                startedObserved = false,
+                terminalObservation = null,
+                pendingDeliveries = emptyList(),
+                invalidatedGenerationId = null,
+                failure = null,
+                seenEpochIds = state.seenEpochIds + ingress.newEpoch,
+                seenOperationIds = state.seenOperationIds + ingress.operationId,
             )
         )
     }
@@ -394,9 +407,12 @@ object RuntimePipelineReducer {
             generationId = ingress.event.generationId,
             event = ingress.event,
         )
-        if (state.pendingDeliveries.any { it.id == ticket.id }) return protocolFault(state)
+        if (ticket.id in state.seenDeliveryIds) return protocolFault(state)
         return PipelineAdmission.Accepted(
-            state.copy(pendingDeliveries = state.pendingDeliveries + ticket),
+            state.copy(
+                pendingDeliveries = state.pendingDeliveries + ticket,
+                seenDeliveryIds = state.seenDeliveryIds + ticket.id,
+            ),
             delivery = ticket,
         )
     }
@@ -467,6 +483,43 @@ object RuntimePipelineReducer {
                 failure = ingress.failure,
                 // Keep the SDK terminal observation independently from delivery outcome.
                 terminalObservation = state.terminalObservation,
+            )
+        )
+    }
+
+    /**
+     * Close retries are permitted after CloseFailed, but only against the already-invalidated
+     * epoch. The old epoch is never restored as active and callbacks from it remain stale.
+     */
+    private fun closeRequested(
+        state: PipelineState,
+        ingress: RuntimeIngress.CloseRequested,
+    ): PipelineAdmission {
+        val retryingFailedClose =
+            state.phase == PipelinePhase.FAULTED &&
+                state.epoch == null &&
+                state.invalidatedEpoch == ingress.epoch
+        if (state.epoch != ingress.epoch && !retryingFailedClose) {
+            return PipelineAdmission.StaleEpoch(state)
+        }
+        if (state.phase !in setOf(
+                PipelinePhase.READY,
+                PipelinePhase.RESET_REQUIRED,
+                PipelinePhase.FAULTED,
+            )
+        ) return PipelineAdmission.Rejected(state, AdmissionRejection.INVALID_STATE)
+        if (ingress.operationId in state.seenOperationIds) {
+            return PipelineAdmission.Rejected(state, AdmissionRejection.IDENTIFIER_REUSED)
+        }
+        return PipelineAdmission.Accepted(
+            state.copy(
+                phase = PipelinePhase.CLOSING,
+                epoch = null,
+                invalidatedEpoch = ingress.epoch,
+                closingOperationId = ingress.operationId,
+                activeGenerationId = null,
+                pendingDeliveries = emptyList(),
+                seenOperationIds = state.seenOperationIds + ingress.operationId,
             )
         )
     }
