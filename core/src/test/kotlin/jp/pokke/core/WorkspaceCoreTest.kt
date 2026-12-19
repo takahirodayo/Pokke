@@ -559,7 +559,11 @@ class WorkspaceCoreTest {
         assertEquals(IntegrityFaultCode.INVALID_DOMAIN_TRANSITION, (doubleTerminal as ReplayResult.Restricted).diagnostic.faultCode)
         assertEquals(2, doubleTerminal.diagnostic.eventCount)
         assertEquals(2L, doubleTerminal.diagnostic.lastAcceptedSequence)
-        assertEquals(setOf("status", "faultCode", "lastAcceptedSequence", "eventCount"), RestrictedDiagnostic::class.java.declaredFields.map { it.name }.toSet())
+        val diagnosticFields = RestrictedDiagnostic::class.java.declaredFields
+            .filterNot { it.name == "$mutktProbes" }
+            .map { it.name }
+            .toSet()
+        assertEquals(setOf("status", "faultCode", "lastAcceptedSequence", "eventCount"), diagnosticFields)
     }
 
     @Test fun round_target_metadata_is_hidden_when_deliverable_read_is_denied() {
