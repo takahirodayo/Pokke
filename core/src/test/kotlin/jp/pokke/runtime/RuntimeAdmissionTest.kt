@@ -54,12 +54,15 @@ class RuntimeAdmissionTest {
         assertEquals(emptyList(), rejected.notifications)
         assertEquals(PipelineState(), admission.snapshot())
 
+        accepted(admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model)))
+        val stateAfterOpenRequest = admission.snapshot()
+
         val stale = admission.admit(
             RuntimeIngress.OpenSucceeded(RuntimeEpochId("old"), openId)
         )
         assertIs<PipelineAdmission.StaleEpoch>(stale.admission)
         assertEquals(emptyList(), stale.effects)
-        assertEquals(PipelineState(), admission.snapshot())
+        assertEquals(stateAfterOpenRequest, admission.snapshot())
     }
 
     @Test
