@@ -80,6 +80,16 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 - Kuro's independent re-review was received on 2026-12-19. Result: conditional OK; prior Blocker resolved; one Major remains (M1: no Service restore/adopt path from `ReplayResult.Healthy`, and no reconciliation recovery API). Kuro offered either a restore factory with tests or explicit Unit-02 scope/acceptance criteria. The choice remains with the user. Kuro did not verify CI or Mutation. Mew's targeted static review remains limited to the named A-6 test. Final evidence-gate adjudication and explicit user Ready/merge authorization remain separate. F-1 mutation evidence above applies to historical product snapshot `8c849d0`, not the current A-6 HEAD.
 
 
+## User decision — M1 restoration scope (2026-12-19)
+
+- User selected Kuro's option (b): WorkspaceApplicationService.restore/adopt and RequiresReconciliation recovery are deferred to UNIT-02. This supersedes the earlier user-decision-pending wording.
+- UNIT-PROD-01 intentionally remains without a Service restore/adopt factory or reconciliation-clear API. This is an explicit scope boundary, not an implemented capability.
+- UNIT-02 acceptance criteria:
+  1. Restore a Service from authoritative persisted history and a healthy Replay result; the next command uses the correct next sequence.
+  2. After restoration, retrying the same already-applied command is an idempotent no-op and does not duplicate Store commit/publication.
+  3. After commit-unknown or readback mismatch, the Service remains fail-closed in RequiresReconciliation; it recovers only after authoritative readback plus replay/semantic reconciliation proves the exact committed state. Unknown outcomes are never blindly retried.
+- README, this matrix, and the remediation/acceptance contract carry the same boundary. No restore code or PR state change is included in this documentation decision.
+
 ## 2026-12-19 latest evidence correction and Kuro re-review
 
 - Corrected the test count after recounting the primary Run #135 and Run #136 job logs: `WorkspaceApplicationServiceTest` 15 + `WorkspaceCoreTest` 62 = 77 PASS / 0 FAIL. Earlier references to 16 + 62 = 78 were a counting error and are superseded.
