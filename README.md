@@ -23,3 +23,9 @@ AIを単なるチャット相手ではなく、それぞれ独立した作業者
 - Restart-time restoration of a WorkspaceApplicationService from persisted history, including adoption of a healthy replay result and recovery from RequiresReconciliation, is explicitly deferred to UNIT-02 (persistent Trace Store / EventStore integration). UNIT-PROD-01 does not provide a restore/adopt factory or reconciliation-clear API.
 - UNIT-02 acceptance must prove: (1) restoration from persisted history resumes at the correct next sequence, (2) retry of an already-applied identical command is idempotent after restoration, and (3) a service blocked by RequiresReconciliation can recover only after authoritative Store readback/replay reconciliation, without guessing or replaying an unknown dispatch.
 - This scope decision does not authorize PR #1 Ready/merge or declare UNIT-PROD-01 complete.
+
+## Human oversight and independent-review privacy (product policy)
+
+- Human workspace members have continuous read access for oversight; access is not hidden behind AI approval or AI membership state.
+- Human reads of workspace/AI work products that are subject to oversight must be recorded as Trace facts. The exact event schema, attribution fields, and persistence contract are to be specified and tested in the owning Unit; this README does not define an event name or claim implementation exists.
+- AI-to-AI independent review remains confidential from other AI participants. Human oversight access does not authorize one AI participant to inspect another AI's independent-review material.
