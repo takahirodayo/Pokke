@@ -124,3 +124,10 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 - HEAD `79d7ae68b4e9bee08eefc21a2855d07e9b43aab3`; PR CI Run #149 (ID `50478906078`) completed/success; 85 PASS / 0 FAIL.
 - New tests: `a6_commit_exception_after_recording_is_unknown_and_blocks_same_and_other_commands`, `a6_commit_error_propagates_without_unknown_conversion`, `a6_exception_outside_commit_is_not_converted_to_unknown`.
 - Only a normal Exception from `store.commit(candidate.record)` is converted to CommitUnknown / RequiresReconciliation with Active unchanged; JVM Error and exceptions outside commit propagate unconverted; explicit Failed remains retryable.
+
+## A-6 Mutation evidence (MutKt Run #16) — 2026-12-19
+
+- Isolated MutKt Run #16 (ID `50487236871`) against product HEAD `eb34069c3956bebad802e289d428d07c98d35d4d` via experiment merge commit `b8fb584f`; the A-6 Store.commit exception handling source is included in the mutation target.
+- MutKt: 284 mutants, score 98.9%; `WorkspaceApplicationService` 24/24 mutants KILLED.
+- Full report Artifact `17309631744`; clean-test Artifact `17309144625`.
+- Experiment clean test: 86 PASS / 0 FAIL. This is experiment-branch evidence and is distinct from the product PR CI evidence above (Run #149, 85 PASS / 0 FAIL); the two counts must not be conflated.
