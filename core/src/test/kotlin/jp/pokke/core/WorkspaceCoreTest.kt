@@ -560,7 +560,7 @@ class WorkspaceCoreTest {
         assertEquals(2, doubleTerminal.diagnostic.eventCount)
         assertEquals(2L, doubleTerminal.diagnostic.lastAcceptedSequence)
         val diagnosticFields = RestrictedDiagnostic::class.java.declaredFields
-            .filterNot { it.name == "$mutktProbes" }
+            .filterNot { it.name == "\\$mutktProbes" }
             .map { it.name }
             .toSet()
         assertEquals(setOf("status", "faultCode", "lastAcceptedSequence", "eventCount"), diagnosticFields)
