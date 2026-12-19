@@ -78,3 +78,21 @@ Preserve append-only Acceptance history and existing meaning that ADDITIONAL doe
 - Unit-04: Fake Adapter forbidden-command tests.
 - Mutation evidence is still a separate acceptance gate. The isolated MutKt branch must upload complete reports and classify survivors; it is not automatically product-branch evidence.
 - No PR Ready, merge, or Unit completion until implementation CI, all regression tests, mutation evidence, and independent review follow-up are satisfied.
+
+## 9. Explicit UNIT-02 deferral — Service restoration (user decision 2026-12-19)
+
+The user selected option (b) from Kuro's M1 review. The following capabilities are outside UNIT-PROD-01 and are owned by UNIT-02:
+
+- Construct/adopt a WorkspaceApplicationService from authoritative persisted history after ReplayResult.Healthy.
+- Restore the next expected sequence and idempotency state across process restart.
+- Recover a Service in RequiresReconciliation after commit-unknown or readback mismatch.
+
+UNIT-02 acceptance criteria:
+
+1. Restart restoration: replay authoritative persisted history, restore the Service, and prove the next command uses the exact next sequence without gaps or reuse.
+2. Idempotent retry after restore: retry the same already-applied command after restart; it must resolve as an idempotent no-op with no duplicate Store commit, event append, or publication.
+3. Reconciliation recovery: after commit-unknown/readback mismatch, the Service remains fail-closed. It may leave RequiresReconciliation only after authoritative Store readback and replay/semantic comparison establish the exact committed state. No blind retry, inferred commit result, or guessed state adoption is allowed.
+4. Negative controls: missing/corrupt history, mismatched readback, conflicting command identity, or unresolved commit outcome must keep the Service unavailable for new writes.
+5. Evidence: tests cover restart boundaries and recovery transitions; same-HEAD CI and independent review are required under UNIT-02's acceptance process.
+
+This is an explicit scope deferral, not a claim that UNIT-01 already supports restoration. It does not add a restore API, alter UNIT-01 product code, authorize PR #1 Ready/merge, or declare UNIT-PROD-01 complete.
