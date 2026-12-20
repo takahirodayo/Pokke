@@ -87,11 +87,11 @@ class WorkspaceApplicationServiceTest {
         val failing = RecordingStore { WorkspaceStoreCommitResult.Failed("disk full") }
         val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), failing)
         assertTrue(result is WorkspaceCommandResult.CommitFailed)
-        assertEquals("disk full", (result as WorkspaceCommandResult.CommitFailed).reason)
         // Failed は確実な未 commit なので、commit 前保留は解除され再試行できる。
         assertFalse(service.requiresReconciliation)
         assertEquals(0L, service.activeGeneration)
         assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
+        assertEquals("disk full", (result as WorkspaceCommandResult.CommitFailed).reason)
         // 確定失敗は再試行可能であり、sequence / EventId は消費されていない。
         val ok = RecordingStore()
         assertEquals(
