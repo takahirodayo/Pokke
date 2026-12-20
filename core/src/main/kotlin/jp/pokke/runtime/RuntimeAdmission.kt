@@ -60,6 +60,26 @@ sealed interface RuntimeOperationNotification {
  * Stateless Host boundary replacing the old RuntimePort interface. The host
  * executes Effects and returns observed facts as Ingress; it owns no Runtime
  * state. Returning null means the observation arrives later via admit().
+ *
+ * Callback / lock contract (mandatory for every Host implementation):
+ * [RuntimeEffectExecutor] and [DurableDispatchGate] hold their
+ * serialization locks while calling [execute] (and while calling Trace
+ * ports), because Admission -> DispatchStarted -> Host -> Outcome append ->
+ * Admission report must stay one ordered, non-interleaving unit. Therefore
+ * an implementation of [execute] -- and any SDK callback it triggers --
+ * must never synchronously wait for another thread to enter the Executor or
+ * Gate (admitAndExecute / executeAdmitted / retryOutcomeAppend / dispatch /
+ * recordOutcome) and complete: that other thread blocks on the lock the
+ * current call already holds, so waiting deadlocks. Re-entrant calls from
+ * the callback thread itself are refused fail-closed. Return the
+ * observation (or null) and admit later observations after returning.
+ *
+ * Real-SDK gate: the JVM Fake-port tests prove this contract only for
+ * fakes. Before connecting a real SDK (e.g. LiteRT-LM), its callback
+ * threading must be checked against this contract -- which threads invoke
+ * callbacks, whether a callback can block, and whether completion is
+ * delivered on a thread that would need Executor/Gate entry -- and that
+ * check is a required gate item for SDK integration, not assumed here.
  */
 fun interface RuntimeHostBoundary {
     fun execute(effect: RuntimeEffect): RuntimeIngress?

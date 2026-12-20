@@ -123,7 +123,16 @@ only.
   (`unresolvedDispatches` is read under the same lock), so no concurrent
   retry/execute/observer can see or act on a half-reconciled state; a
   non-accepted report keeps an unknown hold and halts instead of admitting
-  the observation. Re-entrant Executor/Gate calls from Host/Trace/listener
+  the observation. Exact-match already-reported case: if an out-of-band
+  report landed first so the Admission ledger already shows the exact same
+  target/status/outcome as the committed Trace Outcome, the Executor's own
+  report is still Rejected and the hold is deliberately retained for the
+  rest of that Executor's lifetime (conservative permanent hold, no
+  in-process reconcile shortcut); reconciliation is delegated to restart
+  recovery, where Replay of the Trace history rebuilds the ledger/holds.
+  Relaxing this to accept an exact target/status/outcome match as
+  already-reported would be a separate contract change; a different
+  Outcome or a still-PENDING_REPORT ledger must always keep the hold. Re-entrant Executor/Gate calls from Host/Trace/listener
   callbacks while a boundary is in progress are refused fail-closed, and
   callbacks must not block waiting for another thread to enter the
   Executor/Gate (serialization-lock deadlock) -- return the observation or

@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -151,7 +152,10 @@ class RuntimeExecutorConcurrencyTest {
     private class Async<T>(private val body: () -> T) {
         private val result = AtomicReference<T?>()
         private val failure = AtomicReference<Throwable?>()
+        /** Counted down as the worker's first action, before [body]. */
+        val started = CountDownLatch(1)
         val thread: Thread = Thread {
+            started.countDown()
             try {
                 result.set(body())
             } catch (thrown: Throwable) {
@@ -160,6 +164,18 @@ class RuntimeExecutorConcurrencyTest {
         }.apply { isDaemon = true }
 
         fun start(): Async<T> = apply { thread.start() }
+
+        /**
+         * Assert the worker thread actually started running (reached the
+         * call into the code under test); a timeout fails the test instead
+         * of letting a race window pass unexercised.
+         */
+        fun awaitStarted() {
+            assertTrue(
+                started.await(10, TimeUnit.SECONDS),
+                "worker thread did not start",
+            )
+        }
 
         fun join(): T {
             thread.join(TimeUnit.SECONDS.toMillis(10))
@@ -170,9 +186,17 @@ class RuntimeExecutorConcurrencyTest {
         }
     }
 
-    /** Poll [condition] for up to ~2s; returns whether it became true. */
-    private fun awaitCondition(condition: () -> Boolean): Boolean {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+    /**
+     * Poll [condition] for up to [timeoutMillis]; returns whether it became
+     * true. Callers must assert on the result: assertTrue when the condition
+     * must be reached, assertFalse for a bounded negative window after the
+     * racing worker is confirmed started (see [Async.awaitStarted]).
+     */
+    private fun awaitCondition(
+        timeoutMillis: Long = 2_000,
+        condition: () -> Boolean,
+    ): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
         while (System.nanoTime() < deadline) {
             if (condition()) return true
             Thread.sleep(5)
@@ -206,8 +230,13 @@ class RuntimeExecutorConcurrencyTest {
         val first = Async { executor.executeAdmitted(batch) }.start()
         assertTrue(hostEntered.await(10, TimeUnit.SECONDS), "first Host call")
         val second = Async { executor.executeAdmitted(batch) }.start()
-        // Give the second thread its chance to (incorrectly) enter Host.
-        awaitCondition { host.count("Generate") >= 2 }
+        second.awaitStarted()
+        // Bounded negative window: the confirmed-started second thread must
+        // not (incorrectly) enter Host while the first call is in flight.
+        assertFalse(
+            awaitCondition(500) { host.count("Generate") >= 2 },
+            "second thread entered Host concurrently",
+        )
         releaseHost.countDown()
         val results = listOf(first.join(), second.join())
 
@@ -256,8 +285,13 @@ class RuntimeExecutorConcurrencyTest {
         val cancel = Async {
             executor.admitAndExecute(RuntimeIngress.CancelRequested(epoch, generation))
         }.start()
-        // Give the Cancel thread its chance to (incorrectly) append seq3 first.
-        awaitCondition { 3L in trace.startedSequences() }
+        cancel.awaitStarted()
+        // Bounded negative window: the confirmed-started Cancel thread must
+        // not (incorrectly) append seq3 before seq2 lands.
+        assertFalse(
+            awaitCondition(500) { 3L in trace.startedSequences() },
+            "seq3 Started appended before seq2",
+        )
         releaseStartedAppend.countDown()
         val generateResult = generate.join()
         val cancelResult = cancel.join()
@@ -370,8 +404,15 @@ class RuntimeExecutorConcurrencyTest {
         )
         val retryB = Async { executor.retryOutcomeAppend(held.target) }.start()
         val executeAgain = Async { executor.executeAdmitted(batch) }.start()
-        // Give the racers their chance to (incorrectly) append / dispatch.
-        awaitCondition { trace.outcomeSequences().count { it == 2L } >= 1 }
+        retryB.awaitStarted()
+        executeAgain.awaitStarted()
+        // Bounded negative window: confirmed-started racers must not
+        // (incorrectly) append a second Outcome or dispatch meanwhile.
+        assertFalse(
+            awaitCondition(500) { trace.outcomeSequences().count { it == 2L } >= 2 },
+            "duplicate Outcome appended concurrently",
+        )
+        assertEquals(1, host.count("Generate"))
         releaseOutcomeAppend.countDown()
         val retryResults = listOf(retryA.join(), retryB.join())
         val executeResult = executeAgain.join()
@@ -688,7 +729,11 @@ class RuntimeExecutorConcurrencyTest {
         val first = Async { gate.dispatch(record, effect) }.start()
         assertTrue(hostEntered.await(10, TimeUnit.SECONDS))
         val second = Async { gate.dispatch(record, effect) }.start()
-        awaitCondition { host.count("Generate") >= 2 }
+        second.awaitStarted()
+        assertFalse(
+            awaitCondition(500) { host.count("Generate") >= 2 },
+            "second thread entered Host concurrently",
+        )
         releaseHost.countDown()
         val results = listOf(first.join(), second.join())
         assertEquals(1, host.count("Generate"))
@@ -819,8 +864,21 @@ class RuntimeExecutorConcurrencyTest {
         val observer = Async { executor.unresolvedDispatches }.start()
         val retryAgain = Async { executor.retryOutcomeAppend(held.target) }.start()
         val executeAgain = Async { executor.executeAdmitted(generate) }.start()
-        // None of them may complete (or dispatch/append) inside the window.
-        Thread.sleep(300)
+        observer.awaitStarted()
+        retryAgain.awaitStarted()
+        executeAgain.awaitStarted()
+        // All three confirmed-started workers must reach the blocked
+        // (parked on the execution lock) state; none may complete, dispatch,
+        // or append inside the window. No fixed sleep: poll the thread
+        // states and fail if they never block.
+        assertTrue(
+            awaitCondition {
+                listOf(observer, retryAgain, executeAgain).all {
+                    it.thread.state == Thread.State.WAITING
+                }
+            },
+            "workers did not block on the execution lock",
+        )
         assertTrue(observer.thread.isAlive, "hold observation must wait for report")
         assertTrue(retryAgain.thread.isAlive, "second retry must wait")
         assertTrue(executeAgain.thread.isAlive, "execute must wait")
