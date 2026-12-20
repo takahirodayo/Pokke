@@ -1038,9 +1038,16 @@ class RuntimeEffectExecutor(
 
     /**
      * Report a durably committed Outcome to Admission and confirm the
-     * ledger actually transitioned. Anything other than an Accepted
-     * report with the expected record status is a failed report: the
-     * caller keeps an unresolved hold and halts, never treating the
+     * ledger actually transitioned.
+     *
+     * Exact-match reconcile: if the report is Rejected only because an
+     * out-of-band report already landed and the ledger record matches the
+     * committed Trace Outcome exactly (same target, expected status, same
+     * outcome), the Outcome is already reconciled and this returns true --
+     * no permanent hold for a state that provably agrees with the
+     * authoritative history. Any other non-accepted report (different
+     * outcome, still PENDING_REPORT, missing record) is a failed report:
+     * the caller keeps an unresolved hold and halts, never treating the
      * Outcome as reconciled.
      */
     private fun reportOutcome(
@@ -1050,16 +1057,18 @@ class RuntimeEffectExecutor(
         val result = admission.admit(
             RuntimeIngress.EffectDispatchReported(target, outcome),
         )
-        if (result.admission !is PipelineAdmission.Accepted) return false
         val expectedStatus = when (outcome) {
             DispatchOutcome.DISPATCHED -> DispatchRecordStatus.DISPATCHED
             DispatchOutcome.FAILED -> DispatchRecordStatus.FAILED
             DispatchOutcome.UNKNOWN -> DispatchRecordStatus.UNKNOWN_UNRESOLVED
         }
-        return admission.snapshot().dispatchLedger.any {
+        val exactMatch = admission.snapshot().dispatchLedger.any {
             it.target == target && it.status == expectedStatus &&
                 it.outcome == outcome
         }
+        if (result.admission is PipelineAdmission.Accepted) return exactMatch
+        // Rejected: reconcile only on a proven exact match (see KDoc).
+        return exactMatch
     }
 
     private fun hold(entry: UnresolvedDispatch) {

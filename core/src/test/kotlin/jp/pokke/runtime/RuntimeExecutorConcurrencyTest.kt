@@ -904,13 +904,12 @@ class RuntimeExecutorConcurrencyTest {
         DispatchLedgerReplay.replay(trace.loadDispatchHistory())
     }
 
-    // Outcome COMMITTED but Admission report Rejected (execute path): the
-    // report is failed by an out-of-band direct report landing first, so
-    // the Executor's own report is Rejected. The hold must be retained
-    // (EXECUTION_ERROR_UNKNOWN), the batch halted with the observation
-    // held, and neither re-dispatch nor Outcome retry may follow.
+    // Outcome COMMITTED, Executor report Rejected because an out-of-band
+    // report with the exact same target/status/outcome landed first
+    // (execute path): exact-match reconcile -- no hold, observation
+    // admitted, Host still exactly once.
     @Test
-    fun outcome_committed_but_report_rejected_keeps_hold_execute_path() {
+    fun outcome_committed_exact_match_report_reconciles_execute_path() {
         val trace = ConcurrentTracePort()
         val host = CountingHost()
         val (admission, executor) = openedExecutor(trace, host)
@@ -928,33 +927,68 @@ class RuntimeExecutorConcurrencyTest {
         }
 
         val result = executor.executeAdmitted(generate)
-        assertTrue(result.halted, "rejected report must halt the batch")
+        assertFalse(result.halted, "exact-match already-reported must reconcile")
         assertEquals(listOf(TraceAppendResult.COMMITTED), result.outcomeAppendResults)
-        assertIs<RuntimeIngress.SdkEventObserved>(result.pendingObservation)
-        assertTrue(result.observationResults.isEmpty())
+        assertEquals(1, result.observationResults.size)
+        assertTrue(executor.unresolvedDispatches.isEmpty(), "no hold on exact match")
         assertEquals(1, host.count("Generate"))
         assertEquals(listOf(1L, 2L), trace.startedSequences())
         assertEquals(listOf(1L, 2L), trace.outcomeSequences())
-        val held = executor.unresolvedDispatches.single()
-        assertEquals(UnresolvedDispatchKind.EXECUTION_ERROR_UNKNOWN, held.kind)
-        assertEquals(DispatchOutcome.DISPATCHED, held.outcome)
 
         trace.afterOutcomeRecord = null
         assertTrue(executor.executeAdmitted(generate).halted)
-        assertEquals(1, host.count("Generate"), "no re-dispatch after report failure")
-        val outcomeAttempts = trace.outcomeAttempts.get()
-        assertNull(executor.retryOutcomeAppend(held.target))
-        assertEquals(outcomeAttempts, trace.outcomeAttempts.get())
+        assertEquals(1, host.count("Generate"), "no re-dispatch after reconcile")
         assertEquals(listOf(1L, 2L), trace.outcomeSequences())
         DispatchLedgerReplay.replay(trace.loadDispatchHistory())
     }
 
-    // Same contract on the retry path: retried Outcome append COMMITTED
-    // but Admission report Rejected -- the hold is NOT released, it is
-    // converted to EXECUTION_ERROR_UNKNOWN, and a second retry appends
+    // Mismatched already-reported case: out-of-band report carries a
+    // DIFFERENT outcome (FAILED) than the committed Trace Outcome
+    // (DISPATCHED). Exact-match reconcile must not apply: hold retained,
+    // batch halted, observation held, no re-dispatch / retry append.
+    @Test
+    fun outcome_committed_mismatched_report_keeps_hold_execute_path() {
+        val trace = ConcurrentTracePort()
+        val host = CountingHost()
+        val (admission, executor) = openedExecutor(trace, host)
+        val (generate, _) = generateAndCancel(admission)
+        val target = admission.snapshot().dispatchLedger[1].target!!
+        trace.afterOutcomeRecord = { record ->
+            if (record.effectSequence == 2L) {
+                admission.admit(
+                    RuntimeIngress.EffectDispatchReported(
+                        target, DispatchOutcome.FAILED,
+                    ),
+                )
+            }
+        }
+
+        val result = executor.executeAdmitted(generate)
+        assertTrue(result.halted, "mismatched report must halt the batch")
+        assertIs<RuntimeIngress.SdkEventObserved>(result.pendingObservation)
+        assertTrue(result.observationResults.isEmpty())
+        val held = executor.unresolvedDispatches.single()
+        assertEquals(UnresolvedDispatchKind.EXECUTION_ERROR_UNKNOWN, held.kind)
+        assertEquals(DispatchOutcome.DISPATCHED, held.outcome)
+        assertEquals(1, host.count("Generate"))
+        assertEquals(listOf(1L, 2L), trace.startedSequences())
+        assertEquals(listOf(1L, 2L), trace.outcomeSequences())
+
+        trace.afterOutcomeRecord = null
+        assertTrue(executor.executeAdmitted(generate).halted)
+        assertEquals(1, host.count("Generate"), "no re-dispatch after mismatch")
+        val outcomeAttempts = trace.outcomeAttempts.get()
+        assertNull(executor.retryOutcomeAppend(held.target))
+        assertEquals(outcomeAttempts, trace.outcomeAttempts.get())
+        DispatchLedgerReplay.replay(trace.loadDispatchHistory())
+    }
+
+    // Same exact-match reconcile on the retry path: retried Outcome
+    // append COMMITTED, Executor report Rejected because the exact same
+    // report already landed -- hold is released, second retry appends
     // nothing.
     @Test
-    fun outcome_committed_but_report_rejected_keeps_hold_retry_path() {
+    fun outcome_committed_exact_match_report_reconciles_retry_path() {
         val trace = ConcurrentTracePort()
         val host = CountingHost()
         val (admission, executor) = openedExecutor(trace, host)
@@ -978,10 +1012,9 @@ class RuntimeExecutorConcurrencyTest {
         assertEquals(
             TraceAppendResult.COMMITTED, executor.retryOutcomeAppend(held.target),
         )
-        val stillHeld = executor.unresolvedDispatches.single()
-        assertEquals(
-            UnresolvedDispatchKind.EXECUTION_ERROR_UNKNOWN, stillHeld.kind,
-            "hold must be retained when the report is rejected",
+        assertTrue(
+            executor.unresolvedDispatches.isEmpty(),
+            "exact-match already-reported must release the hold",
         )
         assertEquals(1, host.count("Generate"))
         assertEquals(listOf(1L, 2L), trace.startedSequences())
@@ -991,11 +1024,11 @@ class RuntimeExecutorConcurrencyTest {
         val outcomeAttempts = trace.outcomeAttempts.get()
         assertNull(
             executor.retryOutcomeAppend(held.target),
-            "second retry after report failure must not append again",
+            "second retry after reconcile must not append again",
         )
         assertEquals(outcomeAttempts, trace.outcomeAttempts.get())
         assertTrue(executor.executeAdmitted(generate).halted)
-        assertEquals(1, host.count("Generate"), "no re-dispatch after report failure")
+        assertEquals(1, host.count("Generate"), "no re-dispatch after reconcile")
         assertEquals(listOf(1L, 2L), trace.outcomeSequences())
         DispatchLedgerReplay.replay(trace.loadDispatchHistory())
     }
