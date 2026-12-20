@@ -59,6 +59,19 @@ class GenerationId internal constructor(val runId: RuntimeRunId, val localSequen
  * further allocation fails closed with [IllegalStateException] instead of
  * wrapping or reusing a sequence. A restarted Runtime must use a fresh
  * [RuntimeRunId]; sequences may then restart because the Run differs.
+ *
+ * Composition contract (one allocator per Run): uniqueness holds only
+ * within one allocator instance. This constructor is public and
+ * [firstLocalSequence] is caller-chosen, so two allocators created for
+ * the same [RuntimeRunId] mint duplicate `(runId, localSequence)` IDs --
+ * instance synchronization cannot prevent that. The production
+ * composition root must therefore create exactly one allocator per Run
+ * and share that instance with Admission, the Host boundary, and every
+ * ID-minting call site; no second allocator for the same Run may exist.
+ * This JVM slice has no composition root / RunContext enforcing that, so
+ * single-instance sharing is a production integration gate, not a
+ * property this class proves. The duplicate-minting behaviour is pinned
+ * by a negative-control test so the boundary stays visible.
  */
 class RuntimeIdAllocator(
     val runId: RuntimeRunId,

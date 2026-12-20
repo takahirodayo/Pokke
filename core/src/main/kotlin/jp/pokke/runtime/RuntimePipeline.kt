@@ -229,6 +229,21 @@ data class DispatchRecord(
  * readings are not comparable across processes). The window is
  * [issuedMonotonicMillis, expiresMonotonicMillis); exactly at expiry is
  * expired.
+ *
+ * Issuance trust boundary: this constructor is public and
+ * [issuedMonotonicMillis] is caller-supplied. The Runtime slice proves
+ * only the five-minute width, the Run binding, and that consumption
+ * happens inside the window; it cannot prove the issuance instant is
+ * the moment of actual Human acceptance, and it does not reject a
+ * future-dated issuance at construction or record time (such a deadline
+ * simply is not yet valid, and becomes valid when monotonic time reaches
+ * it). A trusted Approval issuer -- a separate authentication/issuance
+ * boundary, not this slice -- must sample the same ProcessRun monotonic
+ * clock at the moment of Human acceptance, bind that RunId and instant
+ * into the deadline, never future-date it, and record the acceptance
+ * immediately. Until that issuer exists and is verified, "the five
+ * minutes start at actual acceptance" is an unverified integration
+ * gate, not a Runtime guarantee.
  */
 data class RiskAcceptanceDeadline(
     val runId: RuntimeRunId,

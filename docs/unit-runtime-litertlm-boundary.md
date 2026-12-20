@@ -46,7 +46,17 @@ SDK, model, device, and real Provider durability remain separately gated.
   allocation fails closed instead of wrapping/reusing. The Run ID is
   generated at startup and renewed on restart (sequences may then restart);
   any foreign-Run Epoch/Operation/Generation ingress is rejected as
-  StaleRun, state-neutral.
+  StaleRun, state-neutral. Allocator sharing is a composition contract:
+  uniqueness holds only within one `RuntimeIdAllocator` instance, whose
+  constructor is public with a caller-chosen first sequence, so two
+  allocators for the same Run mint duplicate `(runId, localSequence)`
+  IDs. The production composition root must create exactly one allocator
+  per Run and share it with Admission, the Host boundary, and every
+  minting call site. This slice has no composition root / RunContext
+  enforcing that; single-instance sharing is a production integration
+  gate, pinned visible by the negative-control test
+  `two_allocators_for_same_run_mint_duplicate_ids` (same localSequence
+  under a different RunId stays a distinct, allowed ID).
 - Automatic Runtime tool calling is prohibited at the contract boundary.
 - `DeliveryDispatcher` invokes observer/ack/failure/discard callbacks outside
   its internal lock; reentrant and cross-thread dispatch is queued and
@@ -239,6 +249,22 @@ canonicalHash) — not a free-form string.
   Admission is the enforcement boundary. Authentication/authority and
   reauthentication proof (DR-03/DR-02/DR-01) remain the
   verifier/provider's responsibility.
+- Issuance trust boundary: `RiskAcceptanceDeadline`'s constructor is
+  public and `issuedMonotonicMillis` is caller-supplied, and
+  `recordRiskAcceptance` appends without checking that the deadline
+  contains the current instant. The Runtime slice therefore proves the
+  fixed five-minute width, Run binding, recorded existence, and
+  consumption inside the window -- not that the five minutes started at
+  actual Human acceptance, and not that issuance was free of
+  future-dating (a future-dated deadline is merely not yet valid; see
+  negative-control test
+  `future_dated_deadline_is_not_yet_valid_but_constructible`). A trusted
+  Approval issuer in a separate authentication/issuance boundary must
+  sample the same ProcessRun monotonic clock at acceptance, bind RunId
+  and instant together, never future-date, and record immediately.
+  Until that issuer is implemented and verified, issuance-instant
+  authenticity is an unverified integration gate; this slice does not
+  over-claim it.
 
 ## OperationWaiter scope
 

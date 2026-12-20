@@ -197,4 +197,43 @@ class RuntimeAuditP1P2Test {
         // with a huge timeout the full poll interval is used.
         assertEquals(listOf(10L), sleepIntervals)
     }
+
+    // Negative control (composition boundary): uniqueness holds only
+    // within one allocator instance. Two allocators for the same Run
+    // mint duplicate (runId, localSequence) IDs, so the production
+    // composition root must create exactly one allocator per Run and
+    // share it; this slice has no RunContext enforcing that. The same
+    // localSequence under a different RunId remains a different ID.
+    @Test
+    fun two_allocators_for_same_run_mint_duplicate_ids() {
+        val first = RuntimeIdAllocator(run).nextOperationId()
+        val second = RuntimeIdAllocator(run).nextOperationId()
+        assertEquals(first, second, "same-Run allocators are not coordinated")
+        assertEquals(1L, first.localSequence)
+        val otherRun = RuntimeIdAllocator(RuntimeRunId("run-other"))
+            .nextOperationId()
+        assertTrue(otherRun != first, "different Run, same sequence: distinct")
+        assertEquals(1L, otherRun.localSequence)
+    }
+
+    // Negative control (issuance trust boundary): the deadline type
+    // proves the five-minute width and window, not that issuance was
+    // sampled at actual Human acceptance. A future-dated issuance is
+    // constructible and simply not yet valid; it becomes valid when
+    // monotonic time reaches it. Preventing future-dating is the
+    // trusted Approval issuer's duty, outside this slice.
+    @Test
+    fun future_dated_deadline_is_not_yet_valid_but_constructible() {
+        val nowMonotonicMillis = 5_000L
+        val futureDated = RiskAcceptanceDeadline(
+            run, issuedMonotonicMillis = nowMonotonicMillis + 60_000L,
+        )
+        assertTrue(nowMonotonicMillis !in futureDated)
+        assertTrue(nowMonotonicMillis + 60_000L in futureDated)
+        assertEquals(
+            RiskAcceptanceDeadline.TTL_MILLIS,
+            futureDated.expiresMonotonicMillis -
+                futureDated.issuedMonotonicMillis,
+        )
+    }
 }

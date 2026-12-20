@@ -472,6 +472,14 @@ class DurableDispatchGate(
      * the Trace port) BEFORE EmergencyClose; [verifyRiskAcceptance] then
      * confirms this exact record exists. A self-asserted, unrecorded record
      * never verifies.
+     *
+     * Trust boundary: appending proves only that this exact record was
+     * recorded. It does not check that the deadline contains the current
+     * monotonic instant, that issuance was sampled from this ProcessRun's
+     * monotonic clock at actual Human acceptance, or that issuance was
+     * not future-dated; those are the trusted Approval issuer's duties
+     * (see [RiskAcceptanceDeadline]). Consumption-time window/Run checks
+     * in Admission and the verifier are the Runtime-side enforcement.
      */
     fun recordRiskAcceptance(record: RiskAcceptanceRecord): TraceAppendResult =
         lock.withLock {
