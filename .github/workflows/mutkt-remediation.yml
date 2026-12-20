@@ -3,7 +3,6 @@ name: MutKt against UNIT-PROD-01 remediation
 on:
   pull_request:
     branches: [unit-prod-01-domain-contract]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,6 +21,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -49,6 +50,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
