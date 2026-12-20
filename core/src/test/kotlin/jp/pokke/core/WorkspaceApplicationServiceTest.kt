@@ -430,6 +430,52 @@ class WorkspaceApplicationServiceTest {
         assertReentrantRejected(outerCandidate = true, innerCandidate = true)
     }
 
+    @Test fun stale_candidate_reprepared_from_generation_one_publishes_as_positive_control() {
+        val service = service()
+        // 内側candidateはgeneration 0基点で事前に用意し、同一Service・同一Storeで再入させる。
+        val staleCandidate = service.prepare(1, humanPrincipal, workCreated("e2", "w2"))
+        var innerResult: WorkspaceCommandResult? = null
+        var reentered = false
+        lateinit var store: RecordingStore
+        store = RecordingStore { record ->
+            if (!reentered) {
+                reentered = true
+                innerResult = service.execute(staleCandidate, store)
+            }
+            WorkspaceStoreCommitResult.Committed(record)
+        }
+        // outer publishでActiveはgeneration 1へ進む。
+        assertEquals(
+            WorkspaceCommandResult.Published(1L),
+            service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        )
+        assertEquals(WorkspaceCommandResult.ReentrantExecutionRejected, innerResult)
+        assertEquals(1L, service.activeGeneration)
+        // 古いcandidateはStore commit前にStaleCandidateとして拒否される。
+        assertEquals(
+            WorkspaceCommandResult.StaleCandidate(0L, 1L),
+            service.execute(staleCandidate, store)
+        )
+        assertEquals(1, store.commitCount)
+        // generation 1から再prepareしたcandidateは通常どおり公開できる（positive control）。
+        val reprepared = service.prepare(2, humanPrincipal, workCreated("e2", "w2"))
+        assertEquals(WorkspaceCommandResult.Published(2L), service.execute(reprepared, store))
+        assertEquals(2L, service.activeGeneration)
+        // Store commitはouterと再prepare分の合計2回だけである。
+        assertEquals(2, store.commitCount)
+        assertEquals(2, store.committed.size)
+        assertFalse(service.requiresReconciliation)
+        assertEquals(
+            listOf(WorkId("w1"), WorkId("w2")),
+            service.viewFor(humanPrincipal).works.map { it.workId }
+        )
+        // Active projectionと、Store記録からReplayしたprojectionが一致する。
+        val replayed = (WorkspaceCore.replay(members, verifier, allowAllPolicy, store.committed)
+            as ReplayResult.Healthy).core
+        assertEquals(replayed.viewFor(humanPrincipal), service.viewFor(humanPrincipal))
+        assertEquals(replayed.viewFor(aiPrincipal), service.viewFor(aiPrincipal))
+    }
+
     @Test fun reentrant_attempt_then_commit_exception_releases_guard_into_reconciliation() {
         val service = service()
         var innerResult: WorkspaceCommandResult? = null
