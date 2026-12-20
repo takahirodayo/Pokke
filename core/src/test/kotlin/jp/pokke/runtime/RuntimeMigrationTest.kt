@@ -459,7 +459,7 @@ class RuntimeMigrationTest {
                     unresolvedEffectSequences = setOf(seq),
                     reason = "accept unknown dispatch risk",
                     evidenceRefs = listOf("evidence-1"),
-                    issuedAtMillis = 0, expiresAtMillis = Long.MAX_VALUE / 2,
+                    deadline = RiskAcceptanceDeadline(System.currentTimeMillis()),
                     reauthenticationRef = "reauth-1",
                 ),
             )

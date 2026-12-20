@@ -92,7 +92,7 @@ class RuntimeP0P1FixTest {
         unresolvedEffectSequences = seqs,
         reason = "accept unresolved dispatch risk",
         evidenceRefs = listOf("evidence-1"),
-        issuedAtMillis = 0, expiresAtMillis = 10_000L,
+        deadline = RiskAcceptanceDeadline(0),
         reauthenticationRef = "reauth-1",
     )
 

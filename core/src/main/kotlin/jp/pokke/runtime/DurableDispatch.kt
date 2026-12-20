@@ -501,7 +501,7 @@ class DurableDispatchGate(
                 record.targetEpoch == context.targetEpoch &&
                 record.closeOperationId == context.closeOperationId &&
                 record.unresolvedEffectSequences == context.unresolvedEffectSequences &&
-                context.nowMillis in record.issuedAtMillis until record.expiresAtMillis
+                context.nowMillis in record.deadline.issuedAtEpochMillis until record.deadline.expiresAtEpochMillis
             RiskAcceptanceVerification(
                 verified = ok,
                 approvalId = record.approvalId,

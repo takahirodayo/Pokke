@@ -59,7 +59,10 @@ SDK, model, device, and real Provider durability remain separately gated.
   unknown and invoking another callback during a JVM Error is unsafe) and
   is retained explicitly as `DeliveryDispatcher.unresolvedTicket` --
   fail-closed pending for caller reconciliation, never silently dropped or
-  redelivered (P1-2).
+  redelivered (P1-2). Callers can re-query at any time via
+  `ticketState(ticket)` (`QUEUED` / `DELIVERING` / `UNRESOLVED_ERROR` /
+  `NOT_QUEUED`), `unresolvedTicket`, and `isFailed`; re-query is a snapshot
+  only and never redelivers or acknowledges.
 
 ## Dispatch ledger vs Trace/EventStore (durability boundary)
 
@@ -203,7 +206,7 @@ only.
 `EmergencyCloseRequested` carries a typed `RiskAcceptanceRecord`
 (approvalId, acceptanceId, resolutionId, actorId, targetEpoch,
 closeOperationId, unresolvedEffectSequences, reason, evidenceRefs,
-issuedAt/expiresAt TTL window, reauthenticationRef, construction-verified
+typed `RiskAcceptanceDeadline` with a fixed five-minute TTL (expiry derived from issuance, never caller-extended), reauthenticationRef, construction-verified
 canonicalHash) — not a free-form string.
 
 - Reducer binding check: targetEpoch and closeOperationId must match the
@@ -216,7 +219,7 @@ canonicalHash) — not a free-form string.
   `RISK_ACCEPTANCE_INVALID` with state unchanged. The Admission verifier
   context binds the same complete set.
 - Independent verification: `RuntimeAdmission` checks the TTL window
-  `[issuedAtMillis, expiresAtMillis)` before verification and re-checks
+  `[deadline.issuedAtEpochMillis, deadline.expiresAtEpochMillis)` (fixed five minutes) before verification and re-checks
   it after the verifier returns, under the admission lock atomically with
   the state transition: a verification that straddles the expiry (clock
   at or after `expiresAtMillis` when the verifier confirms; exactly at

@@ -30,6 +30,26 @@ package jp.pokke.runtime
  * explicitly as above, and [unresolvedTicket] is retained for the
  * dispatcher's lifetime.
  */
+/** Re-queryable delivery state; see [DeliveryDispatcher.ticketState]. */
+enum class DeliveryTicketState {
+    /** Waiting in the dispatcher queue. */
+    QUEUED,
+    /** Observer/ack callback is currently running for this ticket. */
+    DELIVERING,
+    /**
+     * A JVM Error escaped while this ticket was current; consumption is
+     * unknown and the ticket is retained fail-closed for reconciliation.
+     */
+    UNRESOLVED_ERROR,
+    /**
+     * Not queued, delivering, or unresolved: already acknowledged, failed,
+     * discarded, or never submitted. Terminal history is not retained, so
+     * these cases are deliberately indistinguishable here; the Ack/Failed/
+     * Discarded callbacks are the terminal facts.
+     */
+    NOT_QUEUED,
+}
+
 class DeliveryDispatcher(
     private val observer: (GenerationEvent) -> Unit,
     private val onAcknowledged: (DeliveryTicket) -> Unit,
@@ -41,6 +61,7 @@ class DeliveryDispatcher(
     private var delivering = false
     private var failed = false
     private var unresolved: DeliveryTicket? = null
+    private var current: DeliveryTicket? = null
 
     /**
      * Ticket whose delivery outcome is unknown because a JVM Error escaped
@@ -49,6 +70,27 @@ class DeliveryDispatcher(
      */
     val unresolvedTicket: DeliveryTicket?
         get() = synchronized(lock) { unresolved }
+
+    /** True once a delivery failure/Error has put this dispatcher in failed state. */
+    val isFailed: Boolean
+        get() = synchronized(lock) { failed }
+
+    /**
+     * Re-query one ticket's current state at any time (including after
+     * catching a JVM Error from [dispatch], when the current ticket is
+     * [DeliveryTicketState.UNRESOLVED_ERROR] and also exposed via
+     * [unresolvedTicket]). This is a snapshot only; it never redelivers,
+     * acknowledges, or discards the ticket.
+     */
+    fun ticketState(ticket: DeliveryTicket): DeliveryTicketState =
+        synchronized(lock) {
+            when {
+                unresolved == ticket -> DeliveryTicketState.UNRESOLVED_ERROR
+                current == ticket -> DeliveryTicketState.DELIVERING
+                ticket in queue -> DeliveryTicketState.QUEUED
+                else -> DeliveryTicketState.NOT_QUEUED
+            }
+        }
 
     fun dispatch(ticket: DeliveryTicket) {
         val discardImmediately = synchronized(lock) {
@@ -71,16 +113,18 @@ class DeliveryDispatcher(
                     delivering = false
                     null
                 } else {
-                    queue.removeFirst()
+                    queue.removeFirst().also { current = it }
                 }
             } ?: return
             try {
                 observer(next.event)
                 onAcknowledged(next)
+                synchronized(lock) { if (current == next) current = null }
             } catch (failure: Throwable) {
                 // Drain queued tickets for explicit discard; never clear silently.
                 val queued = synchronized(lock) {
                     failed = true
+                    if (current == next) current = null
                     // Error path: current ticket stays explicitly unresolved
                     // (no Ack/Failed/Discarded callback; see class contract).
                     if (failure is Error && unresolved == null) unresolved = next

@@ -212,6 +212,31 @@ data class DispatchRecord(
 }
 
 /**
+ * Typed one-shot Approval deadline (DR-01): validity is fixed at exactly
+ * five minutes from issuance. Callers supply only the issuance instant;
+ * expiry is derived, so no caller can mint a longer (or shorter) TTL by
+ * pairing arbitrary issued/expires values. The window is
+ * [issuedAtEpochMillis, expiresAtEpochMillis); exactly at expiry is expired.
+ */
+data class RiskAcceptanceDeadline(val issuedAtEpochMillis: Long) {
+    init {
+        require(issuedAtEpochMillis <= Long.MAX_VALUE - TTL_MILLIS) {
+            "RiskAcceptance issuance is too large to add the fixed TTL."
+        }
+    }
+
+    val expiresAtEpochMillis: Long get() = issuedAtEpochMillis + TTL_MILLIS
+
+    operator fun contains(epochMillis: Long): Boolean =
+        epochMillis >= issuedAtEpochMillis && epochMillis < expiresAtEpochMillis
+
+    companion object {
+        /** Fixed RiskAcceptance TTL: five minutes, not caller-configurable. */
+        const val TTL_MILLIS: Long = 5L * 60L * 1_000L
+    }
+}
+
+/**
  * Independent human RiskAcceptance fact for EmergencyClose. This is not a
  * free-form approval string: it binds the authenticated actor, the exact
  * target epoch/close operation, and the exact set of unresolved
@@ -233,9 +258,8 @@ data class RiskAcceptanceRecord(
     val unresolvedEffectSequences: Set<Long>,
     val reason: String,
     val evidenceRefs: List<String>,
-    /** One-shot Approval validity window (DR-01 TTL), epoch millis. */
-    val issuedAtMillis: Long,
-    val expiresAtMillis: Long,
+    /** Fixed five-minute one-shot Approval deadline (DR-01 TTL). */
+    val deadline: RiskAcceptanceDeadline,
     /** Fresh reauthentication binding reference (DR-02), verified by the verifier. */
     val reauthenticationRef: String,
     val canonicalHash: String,
@@ -249,12 +273,11 @@ data class RiskAcceptanceRecord(
         require(unresolvedEffectSequences.all { it > 0 })
         require(reason.isNotBlank())
         require(evidenceRefs.isNotEmpty() && evidenceRefs.all { it.isNotBlank() })
-        require(expiresAtMillis > issuedAtMillis)
         require(reauthenticationRef.isNotBlank())
         require(canonicalHash == computeCanonicalHash(
             approvalId, acceptanceId, resolutionId, actorId, targetEpoch, closeOperationId,
             unresolvedEffectSequences, reason, evidenceRefs,
-            issuedAtMillis, expiresAtMillis, reauthenticationRef,
+            deadline, reauthenticationRef,
         )) { "RiskAcceptance canonicalHash does not match its content." }
     }
 
@@ -269,17 +292,16 @@ data class RiskAcceptanceRecord(
             unresolvedEffectSequences: Set<Long>,
             reason: String,
             evidenceRefs: List<String>,
-            issuedAtMillis: Long,
-            expiresAtMillis: Long,
+            deadline: RiskAcceptanceDeadline,
             reauthenticationRef: String,
         ): RiskAcceptanceRecord = RiskAcceptanceRecord(
             approvalId, acceptanceId, resolutionId, actorId, targetEpoch, closeOperationId,
             unresolvedEffectSequences, reason, evidenceRefs,
-            issuedAtMillis, expiresAtMillis, reauthenticationRef,
+            deadline, reauthenticationRef,
             computeCanonicalHash(
                 approvalId, acceptanceId, resolutionId, actorId, targetEpoch, closeOperationId,
                 unresolvedEffectSequences, reason, evidenceRefs,
-                issuedAtMillis, expiresAtMillis, reauthenticationRef,
+                deadline, reauthenticationRef,
             ),
         )
 
@@ -293,8 +315,7 @@ data class RiskAcceptanceRecord(
             unresolvedEffectSequences: Set<Long>,
             reason: String,
             evidenceRefs: List<String>,
-            issuedAtMillis: Long,
-            expiresAtMillis: Long,
+            deadline: RiskAcceptanceDeadline,
             reauthenticationRef: String,
         ): String = canonicalSha256Hex(
             listOf(
@@ -303,7 +324,8 @@ data class RiskAcceptanceRecord(
                 closeOperationId.runId.value, closeOperationId.localSequence.toString(),
                 unresolvedEffectSequences.sorted().joinToString(","),
                 reason, evidenceRefs.joinToString(","),
-                issuedAtMillis.toString(), expiresAtMillis.toString(), reauthenticationRef,
+                deadline.issuedAtEpochMillis.toString(), deadline.expiresAtEpochMillis.toString(),
+                RiskAcceptanceDeadline.TTL_MILLIS.toString(), reauthenticationRef,
             ).joinToString("|")
         )
     }

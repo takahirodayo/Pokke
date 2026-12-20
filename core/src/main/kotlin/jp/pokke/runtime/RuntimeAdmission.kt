@@ -140,7 +140,7 @@ fun interface RiskAcceptanceVerifier {
  * (e.g. DurableDispatchGate.verifyRiskAcceptance). With no verifier, or a
  * false/throwing verifier, EmergencyClose is rejected fail-closed; a
  * self-asserted record alone is never sufficient at this boundary. The
- * RiskAcceptance TTL window [issuedAtMillis, expiresAtMillis) is checked
+ * RiskAcceptance TTL window [deadline.issuedAtEpochMillis, deadline.expiresAtEpochMillis) is checked
  * before verification and re-checked after the verifier returns, under
  * the admission lock atomically with the transition, so a verification
  * that straddles the expiry cannot authorise the close. The post-verifier
@@ -194,13 +194,13 @@ class RuntimeAdmission(
                 nowMillis = now,
             )
             val verified = try {
-                // TTL window [issuedAtMillis, expiresAtMillis) is checked
+                // TTL window [deadline.issuedAtEpochMillis, deadline.expiresAtEpochMillis) is checked
                 // here before verification; one-shot consumption in the
                 // Reducer state; recording/authority/reauth by the verifier.
                 // This pre-check alone is not sufficient: verification can
                 // straddle the expiry, so the TTL is re-checked after the
                 // verifier returns, under the admission lock below.
-                now in record.issuedAtMillis until record.expiresAtMillis &&
+                now in record.deadline &&
                     riskAcceptanceVerifier?.verify(record, context)?.let { result ->
                         result.verified &&
                             result.approvalId == record.approvalId &&
@@ -226,10 +226,10 @@ class RuntimeAdmission(
             // remained at the pre-check, so wall-clock rollback during
             // verification cannot extend validity.
             val result = synchronized(this) {
-                val remainingAtStart = record.expiresAtMillis - now
+                val remainingAtStart = record.deadline.expiresAtEpochMillis - now
                 val monotonicElapsed = monotonicMillis() - monotonicStart
                 if (nowMillis() !in
-                    record.issuedAtMillis until record.expiresAtMillis ||
+                    record.deadline.issuedAtEpochMillis until record.deadline.expiresAtEpochMillis ||
                     monotonicElapsed < 0 || monotonicElapsed >= remainingAtStart
                 ) {
                     return RuntimeAdmissionResult(

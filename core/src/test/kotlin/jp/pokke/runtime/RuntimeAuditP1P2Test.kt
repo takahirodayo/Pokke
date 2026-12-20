@@ -118,6 +118,14 @@ class RuntimeAuditP1P2Test {
         assertNull(dispatcher.unresolvedTicket)
         assertFailsWith<OutOfMemoryError> { dispatcher.dispatch(first) }
         assertEquals(first, dispatcher.unresolvedTicket)
+        // Re-query after catching the Error: current ticket unresolved,
+        // queued ticket already discarded (not queued), dispatcher failed.
+        assertEquals(DeliveryTicketState.UNRESOLVED_ERROR, dispatcher.ticketState(first))
+        assertEquals(
+            DeliveryTicketState.NOT_QUEUED,
+            dispatcher.ticketState(ticket(2, "queued")),
+        )
+        assertTrue(dispatcher.isFailed)
         assertTrue(acknowledged.isEmpty(), "Error ticket must not be acknowledged")
         assertTrue(failed.isEmpty(), "Error ticket must not get a failure callback")
         assertEquals(listOf(2L), discarded.map { it.id.ordinal.value })
@@ -125,6 +133,23 @@ class RuntimeAuditP1P2Test {
         dispatcher.dispatch(ticket(3, "late"))
         assertEquals(listOf(2L, 3L), discarded.map { it.id.ordinal.value })
         assertEquals(first, dispatcher.unresolvedTicket)
+        assertEquals(DeliveryTicketState.UNRESOLVED_ERROR, dispatcher.ticketState(first))
+    }
+
+    // Typed deadline: TTL is fixed at exactly five minutes; expiry is
+    // derived from issuance and cannot be caller-extended.
+    @Test
+    fun risk_acceptance_deadline_is_typed_and_fixed_five_minutes() {
+        val deadline = RiskAcceptanceDeadline(issuedAtEpochMillis = 1_000L)
+        assertEquals(300_000L, RiskAcceptanceDeadline.TTL_MILLIS)
+        assertEquals(301_000L, deadline.expiresAtEpochMillis)
+        assertTrue(1_000L in deadline)
+        assertTrue(300_999L in deadline)
+        assertTrue(301_000L !in deadline)
+        assertTrue(999L !in deadline)
+        assertFailsWith<IllegalArgumentException> {
+            RiskAcceptanceDeadline(Long.MAX_VALUE)
+        }
     }
 
     // P2-1: monotonic ticker difference stays correct when the ticker

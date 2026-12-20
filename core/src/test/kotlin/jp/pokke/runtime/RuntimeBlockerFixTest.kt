@@ -59,7 +59,7 @@ class RuntimeBlockerFixTest {
         targetEpoch = epoch, closeOperationId = OperationId(RuntimeRunId("run-local"), 2),
         unresolvedEffectSequences = setOf(seq),
         reason = "accept unknown dispatch risk", evidenceRefs = evidenceRefs,
-        issuedAtMillis = 0, expiresAtMillis = expiresAtMillis,
+        deadline = RiskAcceptanceDeadline(expiresAtMillis - RiskAcceptanceDeadline.TTL_MILLIS),
         reauthenticationRef = "reauth-1",
     )
 
