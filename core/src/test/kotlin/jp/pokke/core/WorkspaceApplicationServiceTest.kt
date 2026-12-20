@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -71,6 +72,8 @@ class WorkspaceApplicationServiceTest {
         val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
         assertEquals(WorkspaceCommandResult.Published(1L), result)
         assertEquals(1L, service.activeGeneration)
+        // 成功時は Active 置換後に commit 前保留が解除されている。
+        assertFalse(service.requiresReconciliation)
         assertTrue(viewDuringCommit!!.works.isEmpty())
         assertEquals(0L, generationDuringCommit)
         assertEquals(listOf(WorkId("w1")), service.viewFor(humanPrincipal).works.map { it.workId })
@@ -81,6 +84,8 @@ class WorkspaceApplicationServiceTest {
         val failing = RecordingStore { WorkspaceStoreCommitResult.Failed("disk full") }
         val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), failing)
         assertTrue(result is WorkspaceCommandResult.CommitFailed)
+        // Failed は確実な未 commit なので、commit 前保留は解除され再試行できる。
+        assertFalse(service.requiresReconciliation)
         assertEquals(0L, service.activeGeneration)
         assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
         // 確定失敗は再試行可能であり、sequence / EventId は消費されていない。
@@ -327,20 +332,65 @@ class WorkspaceApplicationServiceTest {
         assertEquals(0L, service.activeGeneration)
     }
 
-    @Test fun a6_commit_error_propagates_without_unknown_conversion() {
+    @Test fun a6_commit_error_before_recording_also_requires_reconciliation() {
         val service = service()
-        val errorStore = WorkspaceCommandStore { throw AssertionError("fatal store error") }
-        assertFailsWith<AssertionError> {
+        val error = AssertionError("fatal store error")
+        val errorStore = WorkspaceCommandStore { throw error }
+        val thrown = assertFailsWith<AssertionError> {
             service.execute(1, humanPrincipal, workCreated("e1", "w1"), errorStore)
         }
+        // Error は変換・握りつぶしせず同一インスタンスで伝播する。
+        assertSame(error, thrown)
         assertEquals(0L, service.activeGeneration)
-        assertFalse(service.requiresReconciliation)
-        // Error 後の同一 Service 再利用の安全性は保証しないため、positive control は別 Service で行う。
+        assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
+        // Service からは記録前／記録後を区別できないため、記録前 Error でも
+        // commit 前保留が残り、後続 Command は照合待ちとして拒否される。
+        assertTrue(service.requiresReconciliation)
+        val retryStore = RecordingStore()
+        assertTrue(
+            service.execute(1, humanPrincipal, workCreated("e1", "w1"), retryStore)
+                is WorkspaceCommandResult.RequiresReconciliation
+        )
+        assertEquals(0, retryStore.commitCount)
+        // positive control: 別 Service では同じ Command が通常どおり公開できる。
         val ok = RecordingStore()
         assertEquals(
             WorkspaceCommandResult.Published(1L),
             service().execute(1, humanPrincipal, workCreated("e1", "w1"), ok)
         )
+    }
+
+    @Test fun a6_commit_error_after_recording_propagates_and_requires_reconciliation() {
+        val service = service()
+        var commitCount = 0
+        val recorded = mutableListOf<RecordedEvent>()
+        val error = AssertionError("fatal store error after recording")
+        val errorStore = WorkspaceCommandStore { record ->
+            commitCount++
+            // Store 内部に記録した後で Error を throw する。Active は旧世代のまま
+            // だが、後続を受け付けると Store 記録と Active が食い違う。
+            recorded += record
+            throw error
+        }
+        val thrown = assertFailsWith<AssertionError> {
+            service.execute(1, humanPrincipal, workCreated("e1", "w1"), errorStore)
+        }
+        assertSame(error, thrown)
+        assertEquals(1, recorded.size)
+        assertEquals(0L, service.activeGeneration)
+        assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
+        assertTrue(service.requiresReconciliation)
+
+        val retryStore = RecordingStore()
+        val sameRetry = service.execute(1, humanPrincipal, workCreated("e1", "w1"), retryStore)
+        assertTrue(sameRetry is WorkspaceCommandResult.RequiresReconciliation)
+        val other = service.execute(1, humanPrincipal, workCreated("e2", "w2"), retryStore)
+        assertTrue(other is WorkspaceCommandResult.RequiresReconciliation)
+        // 後続 commit は発生せず、記録も増えない。
+        assertEquals(0, retryStore.commitCount)
+        assertEquals(1, commitCount)
+        assertEquals(1, recorded.size)
+        assertEquals(0L, service.activeGeneration)
     }
 
     @Test fun a6_exception_outside_commit_is_not_converted_to_unknown() {

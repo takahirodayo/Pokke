@@ -25,7 +25,9 @@ sealed interface WorkspaceStoreCommitResult {
  *
  * commit が通常の [Exception] を throw した場合、Service は commit 済みの可能性を
  * 排除できないため [WorkspaceStoreCommitResult.Unknown] 相当として扱う。確定失敗は
- * 例外ではなく [WorkspaceStoreCommitResult.Failed] で返すこと。JVM [Error] は変換せず伝播する。
+ * 例外ではなく [WorkspaceStoreCommitResult.Failed] で返すこと。JVM [Error] は変換せず
+ * そのまま伝播するが、Service は commit 呼び出し前に照合待ち保留を設定するため、
+ * 記録後に Error が起きても Active 不変のまま後続 Command を受け付けない。
  *
  * commit 中のコールバックから同一 Service の execute を同一スレッドで再入呼び出ししても、
  * 内側 Command は実行開始前に [WorkspaceCommandResult.ReentrantExecutionRejected] で拒否され、
@@ -202,7 +204,8 @@ class WorkspaceApplicationService(
      * 拒否は例外ではなく型付き結果で返す。例外にすると外側 commit の catch で
      * CommitUnknown へ誤変換され、挙動が Store 実装依存になるためである。
      * フラグは finally で必ず解除し、例外・JVM Error 経路でも残らない。
-     * ただし Error 後の同一 Service 再利用の安全性は従来どおり保証しない。
+     * commit 区間の Error では照合待ち保留が残るため、後続 Command は
+     * [WorkspaceCommandResult.RequiresReconciliation] で拒否され、安全側に止まる。
      */
     private fun runExclusiveCommand(block: () -> WorkspaceCommandResult): WorkspaceCommandResult =
         synchronized(commandLock) {
@@ -234,17 +237,27 @@ class WorkspaceApplicationService(
         if (candidate.alreadyApplied) {
             return WorkspaceCommandResult.AlreadyApplied(snapshot.generation)
         }
+        // commit 結果が確定するまでは悲観的に照合待ち保留を設定する。JVM Error は
+        // 捕捉せず伝播させるため、catch 側で保留を設定する方式では記録後 Error を
+        // 取りこぼす。先に倒しておけば、commit・readback 照合区間のどの抜け方でも
+        // 「Store 記録済みの可能性あり・Active 旧世代・保留なし」にならない。
+        // 理由は固定文のみとし、生の例外文・Error 文は入れない。
+        reconciliationReason = "store commit outcome is unconfirmed"
         // catch 範囲は commit 呼び出しだけに限定する。commit 後に throw された場合も
         // 記録が残っている可能性を排除できないため、Unknown 相当として fail-closed に止める。
-        // 生の例外文は理由に入れず、固定文だけを使う。Error はここでは捕捉しない。
+        // Error はここでは捕捉しない。
         val result = try {
             store.commit(candidate.record)
         } catch (e: Exception) {
             WorkspaceStoreCommitResult.Unknown("store commit threw an exception")
         }
         return when (result) {
-            is WorkspaceStoreCommitResult.Failed ->
+            is WorkspaceStoreCommitResult.Failed -> {
+                // Failed は契約上「確実に未 commit・再試行可能」であり、保留を残すと
+                // CommitFailed が照合待ち終端になって契約が変わるため解除する。
+                reconciliationReason = null
                 WorkspaceCommandResult.CommitFailed(result.reason)
+            }
             is WorkspaceStoreCommitResult.Unknown -> {
                 // Store に残っている可能性があるため、照合なしに先へ進まない。
                 reconciliationReason = result.reason
@@ -263,8 +276,11 @@ class WorkspaceApplicationService(
                     }
                     else -> {
                         // ここが唯一の公開点。Active snapshot 参照を一度だけ置換する。
+                        // 保留解除は置換の後にする。逆順だと解除後・置換前の Error で
+                        // 「記録済み・Active 旧世代・保留なし」に戻るためである。
                         val nextGeneration = snapshot.generation + 1
                         active = ActiveSnapshot(candidate.nextCore, nextGeneration)
+                        reconciliationReason = null
                         WorkspaceCommandResult.Published(nextGeneration)
                     }
                 }
