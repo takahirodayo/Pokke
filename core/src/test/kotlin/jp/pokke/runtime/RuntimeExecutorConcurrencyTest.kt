@@ -166,9 +166,13 @@ class RuntimeExecutorConcurrencyTest {
         fun start(): Async<T> = apply { thread.start() }
 
         /**
-         * Assert the worker thread actually started running (reached the
-         * call into the code under test); a timeout fails the test instead
-         * of letting a race window pass unexercised.
+         * Assert only that the worker thread was scheduled and counted
+         * down [started] immediately before invoking [body]; a timeout
+         * fails the test instead of letting a race pass unexercised.
+         * This does NOT prove the worker entered the code under test,
+         * reached a lock, or contended anything: lock contention is
+         * proven separately by awaiting the WAITING (parked) state via
+         * `awaitParkedOnLock` in the test class.
          */
         fun awaitStarted() {
             assertTrue(
@@ -188,12 +192,14 @@ class RuntimeExecutorConcurrencyTest {
 
     /**
      * Poll [condition] for up to [timeoutMillis]; returns whether it became
-     * true. Callers must assert on the result: assertTrue when the condition
-     * must be reached, assertFalse for a bounded negative window after the
-     * racing worker is confirmed started (see [Async.awaitStarted]).
+     * true. This is a positive synchronization primitive only: callers
+     * must assertTrue on the result so a condition that is never reached
+     * fails the test. It must not be used as a bounded negative window
+     * (assertFalse after a fixed sleep), which proves nothing about
+     * whether the racing worker ever reached the contended lock.
      */
     private fun awaitCondition(
-        timeoutMillis: Long = 2_000,
+        timeoutMillis: Long = 10_000,
         condition: () -> Boolean,
     ): Boolean {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
@@ -202,6 +208,29 @@ class RuntimeExecutorConcurrencyTest {
             Thread.sleep(5)
         }
         return condition()
+    }
+
+    /**
+     * Positive proof that this worker reached and parked on the contended
+     * fair [java.util.concurrent.locks.ReentrantLock] (Executor execution
+     * lock or Gate lock): its thread state becomes WAITING
+     * (LockSupport.park inside lock acquisition). In each race test the
+     * competing worker's only blocking point before the invariant check
+     * is that lock acquisition, so WAITING there means it is queued
+     * behind the in-flight boundary and cannot have dispatched, appended,
+     * or observed intermediate hold/ledger state. A timeout is a test
+     * failure (assertTrue), never a pass. Note the converse is not
+     * claimed: WAITING alone does not identify which lock in general --
+     * that identification comes from the test setup, where no other
+     * blocking call precedes the lock.
+     */
+    private fun Async<*>.awaitParkedOnLock(description: String) {
+        assertTrue(
+            awaitCondition { thread.state == Thread.State.WAITING },
+            "$description did not park on the contended lock " +
+                "(state=${thread.state})",
+        )
+        assertTrue(thread.isAlive, "$description must still be blocked")
     }
 
     // Race 1: same AdmissionResult from two threads. Pre-fix both pass the
@@ -228,16 +257,27 @@ class RuntimeExecutorConcurrencyTest {
         assertEquals(1, batch.effects.size)
 
         val first = Async { executor.executeAdmitted(batch) }.start()
-        assertTrue(hostEntered.await(10, TimeUnit.SECONDS), "first Host call")
-        val second = Async { executor.executeAdmitted(batch) }.start()
-        second.awaitStarted()
-        // Bounded negative window: the confirmed-started second thread must
-        // not (incorrectly) enter Host while the first call is in flight.
-        assertFalse(
-            awaitCondition(500) { host.count("Generate") >= 2 },
-            "second thread entered Host concurrently",
-        )
-        releaseHost.countDown()
+        val second: Async<RuntimeExecutionResult>
+        try {
+            assertTrue(hostEntered.await(10, TimeUnit.SECONDS), "first Host call")
+            second = Async { executor.executeAdmitted(batch) }.start()
+            second.awaitStarted()
+            // Positive synchronization: the second worker must park on the
+            // execution lock behind the in-flight Host call. Only then is
+            // the invariant check meaningful: it cannot have entered Host,
+            // appended Started/Outcome, or seen the ledger transition.
+            second.awaitParkedOnLock("second executeAdmitted")
+            assertEquals(1, host.count("Generate"), "no concurrent Host entry")
+            assertEquals(listOf(1L, 2L), trace.startedSequences())
+            assertEquals(listOf(1L), trace.outcomeSequences())
+            assertEquals(
+                DispatchRecordStatus.PENDING_REPORT,
+                admission.snapshot().dispatchLedger[1].status,
+                "ledger must not transition before the first report",
+            )
+        } finally {
+            releaseHost.countDown()
+        }
         val results = listOf(first.join(), second.join())
 
         assertEquals(1, host.count("Generate"), "Host must run at most once")
@@ -259,7 +299,7 @@ class RuntimeExecutorConcurrencyTest {
     fun concurrent_admit_and_execute_keeps_started_in_sequence_order() {
         val trace = ConcurrentTracePort()
         val host = CountingHost()
-        val (_, executor) = openedExecutor(trace, host)
+        val (admission, executor) = openedExecutor(trace, host)
 
         val startedAppendEntered = CountDownLatch(1)
         val releaseStartedAppend = CountDownLatch(1)
@@ -278,21 +318,31 @@ class RuntimeExecutorConcurrencyTest {
                 ),
             )
         }.start()
-        assertTrue(
-            startedAppendEntered.await(10, TimeUnit.SECONDS),
-            "seq2 Started append in flight",
-        )
-        val cancel = Async {
-            executor.admitAndExecute(RuntimeIngress.CancelRequested(epoch, generation))
-        }.start()
-        cancel.awaitStarted()
-        // Bounded negative window: the confirmed-started Cancel thread must
-        // not (incorrectly) append seq3 before seq2 lands.
-        assertFalse(
-            awaitCondition(500) { 3L in trace.startedSequences() },
-            "seq3 Started appended before seq2",
-        )
-        releaseStartedAppend.countDown()
+        val cancel: Async<RuntimeExecutionResult>
+        try {
+            assertTrue(
+                startedAppendEntered.await(10, TimeUnit.SECONDS),
+                "seq2 Started append in flight",
+            )
+            cancel = Async {
+                executor.admitAndExecute(
+                    RuntimeIngress.CancelRequested(epoch, generation),
+                )
+            }.start()
+            cancel.awaitStarted()
+            // Positive synchronization: Cancel must park on the execution
+            // lock, so it cannot even be admitted (no seq3 ledger record)
+            // or append Started before seq2 lands.
+            cancel.awaitParkedOnLock("concurrent Cancel admitAndExecute")
+            assertEquals(listOf(1L), trace.startedSequences())
+            assertEquals(0, host.count("Cancel"))
+            assertEquals(
+                2, admission.snapshot().dispatchLedger.size,
+                "Cancel must not be admitted while seq2 is in flight",
+            )
+        } finally {
+            releaseStartedAppend.countDown()
+        }
         val generateResult = generate.join()
         val cancelResult = cancel.join()
 
@@ -398,22 +448,38 @@ class RuntimeExecutorConcurrencyTest {
         }
 
         val retryA = Async { executor.retryOutcomeAppend(held.target) }.start()
-        assertTrue(
-            outcomeAppendEntered.await(10, TimeUnit.SECONDS),
-            "first retry append in flight",
-        )
-        val retryB = Async { executor.retryOutcomeAppend(held.target) }.start()
-        val executeAgain = Async { executor.executeAdmitted(batch) }.start()
-        retryB.awaitStarted()
-        executeAgain.awaitStarted()
-        // Bounded negative window: confirmed-started racers must not
-        // (incorrectly) append a second Outcome or dispatch meanwhile.
-        assertFalse(
-            awaitCondition(500) { trace.outcomeSequences().count { it == 2L } >= 2 },
-            "duplicate Outcome appended concurrently",
-        )
-        assertEquals(1, host.count("Generate"))
-        releaseOutcomeAppend.countDown()
+        val retryB: Async<TraceAppendResult?>
+        val executeAgain: Async<RuntimeExecutionResult>
+        try {
+            assertTrue(
+                outcomeAppendEntered.await(10, TimeUnit.SECONDS),
+                "first retry append in flight",
+            )
+            retryB = Async { executor.retryOutcomeAppend(held.target) }.start()
+            executeAgain = Async { executor.executeAdmitted(batch) }.start()
+            retryB.awaitStarted()
+            executeAgain.awaitStarted()
+            // Positive synchronization: both racers must park on the
+            // execution lock behind the in-flight retry append. Only then
+            // check that no duplicate Outcome, dispatch, or ledger
+            // transition is observable mid-boundary.
+            retryB.awaitParkedOnLock("second retryOutcomeAppend")
+            executeAgain.awaitParkedOnLock("concurrent executeAdmitted")
+            assertEquals(
+                listOf(1L), trace.outcomeSequences(),
+                "no duplicate Outcome appended concurrently",
+            )
+            assertEquals(listOf(1L, 2L), trace.startedSequences())
+            assertEquals(1, host.count("Generate"))
+            assertEquals(0, host.count("Cancel"))
+            assertEquals(
+                DispatchRecordStatus.PENDING_REPORT,
+                admission.snapshot().dispatchLedger[1].status,
+                "ledger must not transition before the retry report",
+            )
+        } finally {
+            releaseOutcomeAppend.countDown()
+        }
         val retryResults = listOf(retryA.join(), retryB.join())
         val executeResult = executeAgain.join()
 
@@ -727,14 +793,21 @@ class RuntimeExecutorConcurrencyTest {
             GenerationRequest("prompt", 128),
         )
         val first = Async { gate.dispatch(record, effect) }.start()
-        assertTrue(hostEntered.await(10, TimeUnit.SECONDS))
-        val second = Async { gate.dispatch(record, effect) }.start()
-        second.awaitStarted()
-        assertFalse(
-            awaitCondition(500) { host.count("Generate") >= 2 },
-            "second thread entered Host concurrently",
-        )
-        releaseHost.countDown()
+        val second: Async<DurableDispatchResult>
+        try {
+            assertTrue(hostEntered.await(10, TimeUnit.SECONDS))
+            second = Async { gate.dispatch(record, effect) }.start()
+            second.awaitStarted()
+            // Positive synchronization: the duplicate dispatch must park
+            // on the Gate lock behind the in-flight Host call, so it
+            // cannot have entered Host or appended a second Started.
+            second.awaitParkedOnLock("duplicate Gate dispatch")
+            assertEquals(1, host.count("Generate"), "no concurrent Host entry")
+            assertEquals(listOf(1L), trace.startedSequences())
+            assertEquals(emptyList(), trace.outcomeSequences())
+        } finally {
+            releaseHost.countDown()
+        }
         val results = listOf(first.join(), second.join())
         assertEquals(1, host.count("Generate"))
         assertEquals(1, results.count { it is DurableDispatchResult.Executed })
@@ -853,40 +926,38 @@ class RuntimeExecutorConcurrencyTest {
         }
 
         val retry = Async { executor.retryOutcomeAppend(held.target) }.start()
-        assertTrue(appendLanded.await(10, TimeUnit.SECONDS), "retry append landed")
-        // Outcome is in the history, report has not run yet.
-        assertEquals(listOf(1L, 2L), trace.outcomeSequences())
-        assertEquals(
-            DispatchRecordStatus.PENDING_REPORT,
-            admission.snapshot().dispatchLedger[1].status,
-        )
+        val observer: Async<List<UnresolvedDispatch>>
+        val retryAgain: Async<TraceAppendResult?>
+        val executeAgain: Async<RuntimeExecutionResult>
+        try {
+            assertTrue(
+                appendLanded.await(10, TimeUnit.SECONDS), "retry append landed",
+            )
+            // Outcome is in the history, report has not run yet.
+            assertEquals(listOf(1L, 2L), trace.outcomeSequences())
+            assertEquals(
+                DispatchRecordStatus.PENDING_REPORT,
+                admission.snapshot().dispatchLedger[1].status,
+            )
 
-        val observer = Async { executor.unresolvedDispatches }.start()
-        val retryAgain = Async { executor.retryOutcomeAppend(held.target) }.start()
-        val executeAgain = Async { executor.executeAdmitted(generate) }.start()
-        observer.awaitStarted()
-        retryAgain.awaitStarted()
-        executeAgain.awaitStarted()
-        // All three confirmed-started workers must reach the blocked
-        // (parked on the execution lock) state; none may complete, dispatch,
-        // or append inside the window. No fixed sleep: poll the thread
-        // states and fail if they never block.
-        assertTrue(
-            awaitCondition {
-                listOf(observer, retryAgain, executeAgain).all {
-                    it.thread.state == Thread.State.WAITING
-                }
-            },
-            "workers did not block on the execution lock",
-        )
-        assertTrue(observer.thread.isAlive, "hold observation must wait for report")
-        assertTrue(retryAgain.thread.isAlive, "second retry must wait")
-        assertTrue(executeAgain.thread.isAlive, "execute must wait")
-        assertEquals(1, host.count("Generate"))
-        assertEquals(listOf(1L, 2L), trace.startedSequences())
-        assertEquals(listOf(1L, 2L), trace.outcomeSequences())
-
-        releaseAppend.countDown()
+            observer = Async { executor.unresolvedDispatches }.start()
+            retryAgain = Async { executor.retryOutcomeAppend(held.target) }.start()
+            executeAgain = Async { executor.executeAdmitted(generate) }.start()
+            observer.awaitStarted()
+            retryAgain.awaitStarted()
+            executeAgain.awaitStarted()
+            // Positive synchronization: all three workers must park on the
+            // execution lock; none may complete, dispatch, append, or
+            // observe the hold as released inside the window.
+            observer.awaitParkedOnLock("hold observer")
+            retryAgain.awaitParkedOnLock("second retryOutcomeAppend")
+            executeAgain.awaitParkedOnLock("concurrent executeAdmitted")
+            assertEquals(1, host.count("Generate"))
+            assertEquals(listOf(1L, 2L), trace.startedSequences())
+            assertEquals(listOf(1L, 2L), trace.outcomeSequences())
+        } finally {
+            releaseAppend.countDown()
+        }
         assertEquals(TraceAppendResult.COMMITTED, retry.join())
         // After completion the release is visible atomically: hold gone,
         // ledger reported, losing retry/execute dispatch nothing.
@@ -1031,5 +1102,86 @@ class RuntimeExecutorConcurrencyTest {
         assertEquals(1, host.count("Generate"), "no re-dispatch after reconcile")
         assertEquals(listOf(1L, 2L), trace.outcomeSequences())
         DispatchLedgerReplay.replay(trace.loadDispatchHistory())
+    }
+
+    // Exact-match reconcile classification, exhaustive over
+    // PipelineAdmission variants (negative control): only Accepted and
+    // Rejected(INVALID_STATE) -- the duplicate-report decision -- may
+    // reconcile on an exact ledger match. ProtocolViolation, Absorbed
+    // (FAULTED-state absorption), StaleEpoch, and StaleRun must stay
+    // fail-closed (hold kept, batch halted) even with exactMatch=true,
+    // and a Rejected report with any other reason must not reconcile
+    // either. These variants cannot be produced through the public API
+    // for an EffectDispatchReported ingress with the current Reducer
+    // (Absorbed/ProtocolViolation are unreachable for that ingress, and
+    // StaleEpoch/StaleRun cannot coincide with an exact ledger match),
+    // so the classification reportOutcome() delegates to is tested
+    // directly as defence-in-depth against a future Reducer change
+    // widening the reconcile path. The execute/retry integration tests
+    // above cover the reachable Accepted/Rejected paths end to end.
+    @Test
+    fun outcome_report_reconcile_is_accepted_or_rejected_only() {
+        val state = PipelineState(runId = run1, phase = PipelinePhase.FAULTED)
+        // Positive controls: exact match reconciles only these two.
+        assertTrue(
+            isOutcomeReportReconciled(
+                PipelineAdmission.Accepted(state), exactMatch = true,
+            ),
+            "Accepted + exact match must reconcile",
+        )
+        assertTrue(
+            isOutcomeReportReconciled(
+                PipelineAdmission.Rejected(
+                    state, AdmissionRejection.INVALID_STATE,
+                ),
+                exactMatch = true,
+            ),
+            "Rejected(INVALID_STATE) duplicate report + exact match " +
+                "must reconcile as already-reported",
+        )
+        // No exact match: nothing reconciles, not even Accepted.
+        assertFalse(
+            isOutcomeReportReconciled(
+                PipelineAdmission.Accepted(state), exactMatch = false,
+            ),
+        )
+        assertFalse(
+            isOutcomeReportReconciled(
+                PipelineAdmission.Rejected(
+                    state, AdmissionRejection.INVALID_STATE,
+                ),
+                exactMatch = false,
+            ),
+        )
+        // Negative: every other variant stays fail-closed on exact match.
+        val nonReconciling = listOf(
+            PipelineAdmission.ProtocolViolation(state),
+            PipelineAdmission.Absorbed(state),
+            PipelineAdmission.StaleEpoch(state),
+            PipelineAdmission.StaleRun(state),
+        )
+        for (admission in nonReconciling) {
+            assertFalse(
+                isOutcomeReportReconciled(admission, exactMatch = true),
+                "${admission::class.simpleName} + exact match must not " +
+                    "reconcile (hold must be kept)",
+            )
+            assertFalse(
+                isOutcomeReportReconciled(admission, exactMatch = false),
+            )
+        }
+        // Negative: Rejected with any reason other than the
+        // duplicate-report INVALID_STATE must not reconcile on exact
+        // match (e.g. ORDINAL_EXHAUSTED is not proven already-reported).
+        for (reason in AdmissionRejection.entries) {
+            if (reason == AdmissionRejection.INVALID_STATE) continue
+            assertFalse(
+                isOutcomeReportReconciled(
+                    PipelineAdmission.Rejected(state, reason),
+                    exactMatch = true,
+                ),
+                "Rejected($reason) + exact match must not reconcile",
+            )
+        }
     }
 }

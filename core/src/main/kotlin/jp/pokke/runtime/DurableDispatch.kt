@@ -597,6 +597,36 @@ data class RuntimeExecutionResult(
 )
 
 /**
+ * Classification of an Outcome report to Admission: reconciled only when
+ * the ledger provably matches the committed Trace Outcome exactly
+ * ([exactMatch]) AND the Admission decision is either Accepted (this
+ * report transitioned the ledger) or Rejected with
+ * [AdmissionRejection.INVALID_STATE] (the duplicate-report decision: an
+ * exact-match report already landed out of band).
+ *
+ * ProtocolViolation, Absorbed, StaleEpoch, and StaleRun are never
+ * reconciled by an exact ledger match, and neither is a Rejected report
+ * with any other reason: those states are not proven already-reported,
+ * so the Executor must keep its unresolved hold and halt (fail-closed).
+ * Internal (not private) so the exhaustive variant classification can be
+ * unit-tested directly: Absorbed/ProtocolViolation are unreachable from
+ * an EffectDispatchReported ingress with the current Reducer, so no
+ * public-API scenario can exercise them here.
+ */
+internal fun isOutcomeReportReconciled(
+    admission: PipelineAdmission,
+    exactMatch: Boolean,
+): Boolean = when (admission) {
+    is PipelineAdmission.Accepted -> exactMatch
+    is PipelineAdmission.Rejected ->
+        exactMatch && admission.reason == AdmissionRejection.INVALID_STATE
+    is PipelineAdmission.ProtocolViolation,
+    is PipelineAdmission.Absorbed,
+    is PipelineAdmission.StaleEpoch,
+    is PipelineAdmission.StaleRun -> false
+}
+
+/**
  * The supported Admission -> Gate execution boundary (composition root for
  * this Unit): every Effect emitted by Admission is executed only through
  * [DurableDispatchGate] with the DispatchStarted record derived from the
@@ -1040,15 +1070,24 @@ class RuntimeEffectExecutor(
      * Report a durably committed Outcome to Admission and confirm the
      * ledger actually transitioned.
      *
-     * Exact-match reconcile: if the report is Rejected only because an
-     * out-of-band report already landed and the ledger record matches the
-     * committed Trace Outcome exactly (same target, expected status, same
-     * outcome), the Outcome is already reconciled and this returns true --
-     * no permanent hold for a state that provably agrees with the
-     * authoritative history. Any other non-accepted report (different
-     * outcome, still PENDING_REPORT, missing record) is a failed report:
-     * the caller keeps an unresolved hold and halts, never treating the
-     * Outcome as reconciled.
+     * Exact-match reconcile, Rejected only: if the report is Rejected
+     * ([AdmissionRejection.INVALID_STATE], the Reducer's duplicate-report
+     * decision) only because an out-of-band report already landed and the
+     * ledger record matches the committed Trace Outcome exactly (same
+     * target, expected status, same outcome), the Outcome is already
+     * reconciled and this returns true -- no permanent hold for a state
+     * that provably agrees with the authoritative history.
+     *
+     * Every other outcome is a failed report, even when a ledger row
+     * happens to match exactly: a Rejected report with any other reason,
+     * and ProtocolViolation / Absorbed / StaleEpoch / StaleRun, never
+     * reconcile here. The caller keeps an unresolved hold and halts,
+     * never treating the Outcome as reconciled. (With the current
+     * Reducer an EffectDispatchReported ingress can only be Accepted,
+     * Rejected, StaleEpoch, or StaleRun, and the Stale* decisions cannot
+     * coincide with an exact ledger match; the classification in
+     * [isOutcomeReportReconciled] is nevertheless exhaustive and fail-closed so a future Reducer change
+     * cannot silently widen this reconcile path.)
      */
     private fun reportOutcome(
         target: DispatchTarget,
@@ -1066,9 +1105,7 @@ class RuntimeEffectExecutor(
             it.target == target && it.status == expectedStatus &&
                 it.outcome == outcome
         }
-        if (result.admission is PipelineAdmission.Accepted) return exactMatch
-        // Rejected: reconcile only on a proven exact match (see KDoc).
-        return exactMatch
+        return isOutcomeReportReconciled(result.admission, exactMatch)
     }
 
     private fun hold(entry: UnresolvedDispatch) {

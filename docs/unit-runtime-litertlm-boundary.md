@@ -123,14 +123,19 @@ only.
   (`unresolvedDispatches` is read under the same lock), so no concurrent
   retry/execute/observer can see or act on a half-reconciled state; a
   non-accepted report keeps an unknown hold and halts instead of admitting
-  the observation. Exact-match already-reported case: if an out-of-band
-  report landed first so the Admission ledger already shows the exact same
-  target/status/outcome as the committed Trace Outcome, the Executor's
-  own report is Rejected but reconciled as already-reported (no hold,
-  observation admitted / retry hold released), because ledger and
-  authoritative history provably agree. A different Outcome or a still
-  PENDING_REPORT ledger is not reconciled: the unknown hold is kept and
-  the batch halts, on both the execute and retry paths.
+  the observation. Exact-match already-reported case (Rejected only): if
+  an out-of-band report landed first so the Admission ledger already shows
+  the exact same target/status/outcome as the committed Trace Outcome, the
+  Executor's own report is Rejected (`INVALID_STATE`, the duplicate-report
+  decision) but reconciled as already-reported (no hold, observation
+  admitted / retry hold released), because ledger and authoritative
+  history provably agree. Accepted likewise requires the exact ledger
+  match. Nothing else reconciles: a different Outcome, a still
+  PENDING_REPORT ledger, a Rejected report with any other reason, and
+  ProtocolViolation / Absorbed / StaleEpoch / StaleRun decisions all keep
+  the unknown hold and halt the batch, on both the execute and retry
+  paths, even if a ledger row happens to match exactly -- those decisions
+  are not proven already-reported, so they stay fail-closed.
 - Target binding: `EffectDispatchReported` and `DispatchResolved` carry the
   exact `DispatchTarget` (Run/Epoch/EffectId/EffectSequence). Previous-Run
   callbacks are StaleRun, wrong-Epoch callbacks StaleEpoch, both
