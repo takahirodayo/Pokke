@@ -139,7 +139,11 @@ fun interface RiskAcceptanceVerifier {
  * the RiskAcceptanceRecord exists in the authoritative Trace/EventStore
  * (e.g. DurableDispatchGate.verifyRiskAcceptance). With no verifier, or a
  * false/throwing verifier, EmergencyClose is rejected fail-closed; a
- * self-asserted record alone is never sufficient at this boundary.
+ * self-asserted record alone is never sufficient at this boundary. The
+ * RiskAcceptance TTL window [issuedAtMillis, expiresAtMillis) is checked
+ * before verification and re-checked after the verifier returns, under
+ * the admission lock atomically with the transition, so a verification
+ * that straddles the expiry cannot authorise the close.
  */
 class RuntimeAdmission(
     initialState: PipelineState = PipelineState(runId = RuntimeRunId.generate()),
@@ -183,8 +187,12 @@ class RuntimeAdmission(
                 nowMillis = now,
             )
             val verified = try {
-                // TTL window is checked here; one-shot consumption in the
+                // TTL window [issuedAtMillis, expiresAtMillis) is checked
+                // here before verification; one-shot consumption in the
                 // Reducer state; recording/authority/reauth by the verifier.
+                // This pre-check alone is not sufficient: verification can
+                // straddle the expiry, so the TTL is re-checked after the
+                // verifier returns, under the admission lock below.
                 now in record.issuedAtMillis until record.expiresAtMillis &&
                     riskAcceptanceVerifier?.verify(record, context)?.let { result ->
                         result.verified &&
@@ -202,21 +210,46 @@ class RuntimeAdmission(
                     )
                 )
             }
+            // Post-verifier TTL re-check, atomic with the state
+            // transition under the admission lock: if the clock reached
+            // expiresAtMillis while the verifier was confirming the
+            // record (exactly at expiry is already expired), the
+            // RiskAcceptance is expired and EmergencyClose must not
+            // execute or consume the one-shot Approval.
+            val result = synchronized(this) {
+                if (nowMillis() !in
+                    record.issuedAtMillis until record.expiresAtMillis
+                ) {
+                    return RuntimeAdmissionResult(
+                        PipelineAdmission.Rejected(
+                            currentState,
+                            AdmissionRejection.RISK_ACCEPTANCE_INVALID,
+                        ),
+                    )
+                }
+                admitLocked(ingress)
+            }
+            notifyListeners(result)
+            return result
         }
         val result = synchronized(this) { admitLocked(ingress) }
-        if (result.notifications.isNotEmpty()) {
-            val targets = synchronized(this) { listeners.toList() }
-            for (notification in result.notifications) {
-                for (listener in targets) {
-                    try {
-                        listener(notification)
-                    } catch (failure: Exception) {
-                        // Wake-up delivery is best-effort; state is authoritative.
-                    }
+        notifyListeners(result)
+        return result
+    }
+
+    /** Wake-up hints only, invoked after the admission lock is released. */
+    private fun notifyListeners(result: RuntimeAdmissionResult) {
+        if (result.notifications.isEmpty()) return
+        val targets = synchronized(this) { listeners.toList() }
+        for (notification in result.notifications) {
+            for (listener in targets) {
+                try {
+                    listener(notification)
+                } catch (failure: Exception) {
+                    // Wake-up delivery is best-effort; state is authoritative.
                 }
             }
         }
-        return result
     }
 
     private fun admitLocked(ingress: RuntimeIngress): RuntimeAdmissionResult {

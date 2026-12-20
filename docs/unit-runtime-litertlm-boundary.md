@@ -202,8 +202,14 @@ canonicalHash) — not a free-form string.
   unconsumed (consumed ids are recorded in state); otherwise
   `RISK_ACCEPTANCE_INVALID` with state unchanged. The Admission verifier
   context binds the same complete set.
-- Independent verification: `RuntimeAdmission` checks the TTL window and
-  requires a `RiskAcceptanceVerifier` whose result binds approvalId,
+- Independent verification: `RuntimeAdmission` checks the TTL window
+  `[issuedAtMillis, expiresAtMillis)` before verification and re-checks
+  it after the verifier returns, under the admission lock atomically with
+  the state transition: a verification that straddles the expiry (clock
+  at or after `expiresAtMillis` when the verifier confirms; exactly at
+  expiry is already expired) is rejected `RISK_ACCEPTANCE_INVALID` with
+  no Close effect and no one-shot Approval consumption. It also requires
+  a `RiskAcceptanceVerifier` whose result binds approvalId,
   canonicalHash, and actorId exactly. The Trace-backed adapter
   (`DurableDispatchGate.riskAcceptanceVerifier()`) confirms the exact record
   was appended to the authoritative history (`recordRiskAcceptance` by the

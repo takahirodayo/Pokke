@@ -221,6 +221,83 @@ class RuntimeBlockerFixTest {
         )
     }
 
+    // B3 TTL boundary / verifier TOCTOU: the TTL window is
+    // [issuedAtMillis, expiresAtMillis). Admission checks it before the
+    // verifier runs, but verification itself can take time: if the clock
+    // crosses the expiry while/after the verifier confirms the record,
+    // Admission must re-check the TTL after verification (atomically
+    // with the state transition) and reject as expired -- the
+    // EmergencyClose must not execute and the one-shot Approval must not
+    // be consumed. Exactly at expiresAtMillis is already expired;
+    // expiresAtMillis - 1 is the last valid instant (positive control).
+    @Test
+    fun risk_acceptance_ttl_rechecked_after_verifier_at_expiry_boundary() {
+        // Each scenario: clock starts inside the TTL (1_000, record
+        // issued 0 / expires 10_000); the verifier confirms the exact
+        // record but advances the clock to [advanceTo] before returning,
+        // modelling verification that straddles the expiry.
+        fun scenario(advanceTo: Long): Pair<RuntimeAdmission, RuntimeAdmissionResult> {
+            var now = 1_000L
+            var verifierContextNow: Long? = null
+            val admission = openedAdmission(
+                verifier = RiskAcceptanceVerifier { rec, context ->
+                    verifierContextNow = context.nowMillis
+                    now = advanceTo
+                    RiskAcceptanceVerification(
+                        true, rec.approvalId, rec.canonicalHash, rec.actorId,
+                    )
+                },
+                nowMillis = { now },
+            )
+            val target = unknownTarget(admission)
+            val result = admission.admit(
+                RuntimeIngress.EmergencyCloseRequested(
+                    epoch, OperationId("close-1"),
+                    acceptance(target.effectSequence, expiresAtMillis = 10_000L),
+                ),
+            )
+            // The verifier was entered with a still-valid TTL, so any
+            // rejection below is the post-verifier re-check, not the
+            // pre-verifier check.
+            assertEquals(1_000L, verifierContextNow)
+            return admission to result
+        }
+
+        // Positive control: verifier returns at expiresAt - 1, still
+        // inside the TTL: EmergencyClose is accepted and executes.
+        val (validAdmission, valid) = scenario(advanceTo = 9_999L)
+        assertIs<PipelineAdmission.Accepted>(valid.admission)
+        assertEquals(1, valid.effects.size, "Close effect must be emitted")
+        assertEquals(PipelinePhase.CLOSING, validAdmission.snapshot().phase)
+        assertTrue(
+            "approval-1" in validAdmission.snapshot().consumedRiskApprovalIds,
+        )
+
+        // Exactly at expiry and just after it: rejected as expired even
+        // though the verifier confirmed the record, no Close effect, no
+        // state transition, Approval not consumed, record still
+        // unresolved-for-close.
+        for (advanceTo in listOf(10_000L, 10_001L)) {
+            val (admission, result) = scenario(advanceTo)
+            assertEquals(
+                AdmissionRejection.RISK_ACCEPTANCE_INVALID,
+                assertIs<PipelineAdmission.Rejected>(result.admission).reason,
+                "clock at $advanceTo (expiry 10_000) after verifier must reject",
+            )
+            assertTrue(result.effects.isEmpty(), "no Close effect may execute")
+            assertEquals(PipelinePhase.READY, admission.snapshot().phase)
+            assertTrue(
+                admission.snapshot().consumedRiskApprovalIds.isEmpty(),
+                "expired-after-verifier must not consume the Approval",
+            )
+            assertEquals(
+                DispatchRecordStatus.UNKNOWN_UNRESOLVED,
+                admission.snapshot().dispatchLedger.single().status,
+            )
+            assertTrue(admission.snapshot().hasUnresolvedForClose)
+        }
+    }
+
     // B4: mismatched record/effect never reaches the host or the Trace.
     @Test
     fun gate_rejects_mismatched_record_effect_identity() {
