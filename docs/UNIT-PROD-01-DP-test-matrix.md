@@ -2,11 +2,23 @@
 
 Status: evidence map for the current product branch snapshot; not a claim that every DP is accepted or that Unit-01 is complete.
 
+## Current evidence snapshot — 2026-12-20
+
+This is the only current snapshot in this document. Every older HEAD, CI run, test count, and Mutation result below is historical evidence for the snapshot named next to it; none of it is evidence for the current HEAD unless this section says so.
+
 - Product branch: `unit-prod-01-domain-contract`
-- Product branch HEAD: `79d7ae68b4e9bee08eefc21a2855d07e9b43aab3` (A-6 Store.commit exception handling).
-- Latest PR CI: Run #149 (ID `50478906078`) completed/success for HEAD `79d7ae68b4e9bee08eefc21a2855d07e9b43aab3`; 85 PASS / 0 FAIL.
+- Product-code HEAD evidenced here: `e25d1b4e7a074ac0b8f528a14c4582ed0e043a34` (PR #1 Major fix: same-Service reentrant Command during `Store.commit` is rejected with the typed `ReentrantExecutionRejected` result before Store commit). This documentation-only commit advances the branch HEAD beyond that SHA without changing product code; the documentation commit's own CI result is recorded in the PR body, not asserted here.
+- Exact-HEAD PR CI for `e25d1b4e7a074ac0b8f528a14c4582ed0e043a34`: Run ID `50575205615` completed/success. Test count was not recounted from CI logs and is not asserted here.
+- Independent review of the previous HEAD `54ae02645b193f5dd79c5785f3675c65b6ac9123` found no Blocker, one Major (the reentrancy issue fixed at `e25d1b4`), and this Minor (mixed current/historical evidence). Independent re-review of the new HEAD, user Acceptance, Ready, and merge remain pending; GitHub formal review submissions were 0 at the last check.
+- Mutation 98.9% (MutKt Run #16) targeted product HEAD `eb34069c3956bebad802e289d428d07c98d35d4d`, not the current HEAD, and product-code blob identity with the current HEAD was not verified. It must not be cited as current-HEAD Mutation evidence.
+- M1 author/co-author exclusion, M2 human always-view + Trace recording, and M3 RuleSet/Reducer provenance Replay are user decisions that remain code-unimplemented. Service restore/adopt and reconciliation recovery remain deferred to UNIT-02.
+
+## Historical evidence snapshots (superseded; retained for traceability)
+
+- Historical product branch HEAD: `79d7ae68b4e9bee08eefc21a2855d07e9b43aab3` (A-6 Store.commit exception handling).
+- Historical PR CI: Run #149 (ID `50478906078`) completed/success for HEAD `79d7ae68b4e9bee08eefc21a2855d07e9b43aab3`; 85 PASS / 0 FAIL.
 - F-1 regression tests cover: pre-completed Round rejection + later Round success, ADDITIONAL Round reuse rejection, and Replay rejection of invalid persisted history.
-- Latest PR CI Run #125: `49567518671` completed/success for HEAD `8c849d0b99f3d8517792c51c3974fd15e085c9e8`; `gradle --no-daemon clean test` BUILD SUCCESSFUL, 58/58 PASS, 0 failed, 0 skipped. Run: https://github.com/takahirodayo/Pokke/actions/runs/49567518671.
+- Historical PR CI Run #125: `49567518671` completed/success for HEAD `8c849d0b99f3d8517792c51c3974fd15e085c9e8`; `gradle --no-daemon clean test` BUILD SUCCESSFUL, 58/58 PASS, 0 failed, 0 skipped. Run: https://github.com/takahirodayo/Pokke/actions/runs/49567518671.
 - Isolated MutKt Run #8: `49567594697` completed/success against the same product HEAD via experiment branch `e136584ec1837a90596b86fc7e33cd13edddf3a3`; 208 mutants, 205 killed, 3 survived, score 98.6%, TIMEOUT/NO_COVERAGE/ERROR 0. Clean-test 58/58 PASS. Full report Artifact `16895081114`; JUnit Artifact `16895555078`.
 - Three survivors: IntegrityFaultCleared dispatch is unreachable after actor validation; `completedSequence == priorDecisionSequence` is impossible because distinct accepted events have unique contiguous sequences; Replay sequence <= 0 is unreachable through RecordedEvent construction, which enforces sequence > 0. MutKt's probed-class baseline detects its own `$mutktProbes` field in a reflection test and falls back to whole-suite mutation execution; score is whole-suite evidence, not line coverage.
 - Earlier Run #6 (97.2%, six survivors) is superseded by Run #8 after removing redundant additional-round state.
@@ -130,4 +142,11 @@ Status: evidence map for the current product branch snapshot; not a claim that e
 - Isolated MutKt Run #16 (ID `50487236871`) against product HEAD `eb34069c3956bebad802e289d428d07c98d35d4d` via experiment merge commit `b8fb584f`; the A-6 Store.commit exception handling source is included in the mutation target.
 - MutKt: 284 mutants, score 98.9%; `WorkspaceApplicationService` 24/24 mutants KILLED.
 - Full report Artifact `17309631744`; clean-test Artifact `17309144625`.
-- Experiment clean test: 86 PASS / 0 FAIL. This is experiment-branch evidence and is distinct from the product PR CI evidence above (Run #149, 85 PASS / 0 FAIL); the two counts must not be conflated.
+- Experiment clean test: 86 PASS / 0 FAIL. This is experiment-branch evidence and is distinct from the historical product PR CI evidence (Run #149, 85 PASS / 0 FAIL, for HEAD `79d7ae68b4e9bee08eefc21a2855d07e9b43aab3`); the two counts must not be conflated.
+
+## Reentrancy Major fix — 2026-12-20
+
+- Product-code HEAD `e25d1b4e7a074ac0b8f528a14c4582ed0e043a34`; exact-HEAD PR CI Run ID `50575205615` completed/success (test count not asserted).
+- Same-Service, same-RecordingStore reentrancy tests cover all four outer/inner combinations: `reentrant_sequence_outer_sequence_inner_is_rejected_before_store_commit`, `reentrant_sequence_outer_candidate_inner_is_rejected_before_store_commit`, `reentrant_candidate_outer_sequence_inner_is_rejected_before_store_commit`, and `reentrant_candidate_outer_candidate_inner_is_rejected_before_store_commit`. Each asserts the inner typed rejection, no additional Store commit, outer publication, and Store/Active consistency, with a positive control.
+- Guard-release and boundary tests: `reentrant_attempt_then_commit_exception_releases_guard_into_reconciliation`, `reentrant_attempt_then_commit_unknown_releases_guard_into_reconciliation`, `reentrant_attempt_then_commit_failed_releases_guard_for_retry`, `domain_violation_releases_guard_for_next_command`, `concurrent_command_from_another_thread_is_serialized_not_rejected`, and `execute_on_another_service_during_commit_is_not_rejected`. Existing read-reentrancy coverage is retained.
+- CommitUnknown, RequiresReconciliation, JVM Error, and readback-verification contracts were not changed by this fix. Independent re-review of this HEAD remains pending.
