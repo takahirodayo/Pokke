@@ -2,7 +2,7 @@ name: UNIT-PROD-01 Domain Contract
 
 on:
   push:
-    branches: [phase-go1/m3-envelope-contract]
+    branches: [unit-prod-01-domain-contract, phase-go1/m3-envelope-contract]
   pull_request:
     branches: [main, unit-prod-01-domain-contract]
   workflow_dispatch:
