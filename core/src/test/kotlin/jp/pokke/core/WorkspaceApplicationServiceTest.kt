@@ -1,10 +1,14 @@
 package jp.pokke.core
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -392,5 +396,286 @@ class WorkspaceApplicationServiceTest {
             WorkspaceCommandResult.Published(1L),
             service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
         )
+    }
+
+    /**
+     * 再入ケース共通検証。外側・内側とも同一Service・同一RecordingStoreを使い、
+     * 内側は単独なら成功する有効Commandであることを positive control で示す。
+     */
+    private fun assertReentrantRejected(outerCandidate: Boolean, innerCandidate: Boolean) {
+        val service = service()
+        val innerPrepared = if (innerCandidate) {
+            service.prepare(1, humanPrincipal, workCreated("e2", "w2"))
+        } else null
+        val outerPrepared = if (outerCandidate) {
+            service.prepare(1, humanPrincipal, workCreated("e1", "w1"))
+        } else null
+        var innerResult: WorkspaceCommandResult? = null
+        var reentered = false
+        lateinit var store: RecordingStore
+        store = RecordingStore { record ->
+            if (!reentered) {
+                reentered = true
+                // commit中のコールバックから同一Serviceへ再入する。
+                innerResult = if (innerPrepared != null) {
+                    service.execute(innerPrepared, store)
+                } else {
+                    service.execute(1, humanPrincipal, workCreated("e2", "w2"), store)
+                }
+            }
+            WorkspaceStoreCommitResult.Committed(record)
+        }
+        val outerResult = if (outerPrepared != null) {
+            service.execute(outerPrepared, store)
+        } else {
+            service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        }
+        assertEquals(WorkspaceCommandResult.ReentrantExecutionRejected, innerResult)
+        assertEquals(WorkspaceCommandResult.Published(1L), outerResult)
+        // 内側拒否で同一Storeのcommit回数は外側の1回から増えていない。
+        assertEquals(1, store.commitCount)
+        assertEquals(1, store.committed.size)
+        assertEquals(1L, service.activeGeneration)
+        assertEquals(listOf(WorkId("w1")), service.viewFor(humanPrincipal).works.map { it.workId })
+        assertFalse(service.requiresReconciliation)
+        if (innerPrepared != null) {
+            // candidate経路は外側公開で基点世代が進むため、そのままでは古いcandidateになる。
+            assertTrue(service.execute(innerPrepared, store) is WorkspaceCommandResult.StaleCandidate)
+            assertEquals(1, store.commitCount)
+        }
+        // positive control: ガード解除後、内側Commandは通常経路で公開できる。
+        assertEquals(
+            WorkspaceCommandResult.Published(2L),
+            service.execute(2, humanPrincipal, workCreated("e2", "w2"), store)
+        )
+        assertEquals(
+            listOf(WorkId("w1"), WorkId("w2")),
+            service.viewFor(humanPrincipal).works.map { it.workId }
+        )
+    }
+
+    @Test fun reentrant_sequence_outer_sequence_inner_is_rejected_before_store_commit() {
+        assertReentrantRejected(outerCandidate = false, innerCandidate = false)
+    }
+
+    @Test fun reentrant_sequence_outer_candidate_inner_is_rejected_before_store_commit() {
+        assertReentrantRejected(outerCandidate = false, innerCandidate = true)
+    }
+
+    @Test fun reentrant_candidate_outer_sequence_inner_is_rejected_before_store_commit() {
+        assertReentrantRejected(outerCandidate = true, innerCandidate = false)
+    }
+
+    @Test fun reentrant_candidate_outer_candidate_inner_is_rejected_before_store_commit() {
+        assertReentrantRejected(outerCandidate = true, innerCandidate = true)
+    }
+
+    @Test fun stale_candidate_reprepared_from_generation_one_publishes_as_positive_control() {
+        val service = service()
+        // 内側candidateはgeneration 0基点で事前に用意し、同一Service・同一Storeで再入させる。
+        val staleCandidate = service.prepare(1, humanPrincipal, workCreated("e2", "w2"))
+        var innerResult: WorkspaceCommandResult? = null
+        var reentered = false
+        lateinit var store: RecordingStore
+        store = RecordingStore { record ->
+            if (!reentered) {
+                reentered = true
+                innerResult = service.execute(staleCandidate, store)
+            }
+            WorkspaceStoreCommitResult.Committed(record)
+        }
+        // outer publishでActiveはgeneration 1へ進む。
+        assertEquals(
+            WorkspaceCommandResult.Published(1L),
+            service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        )
+        assertEquals(WorkspaceCommandResult.ReentrantExecutionRejected, innerResult)
+        assertEquals(1L, service.activeGeneration)
+        // 古いcandidateはStore commit前にStaleCandidateとして拒否される。
+        assertEquals(
+            WorkspaceCommandResult.StaleCandidate(0L, 1L),
+            service.execute(staleCandidate, store)
+        )
+        assertEquals(1, store.commitCount)
+        // generation 1から再prepareしたcandidateは通常どおり公開できる（positive control）。
+        val reprepared = service.prepare(2, humanPrincipal, workCreated("e2", "w2"))
+        assertEquals(WorkspaceCommandResult.Published(2L), service.execute(reprepared, store))
+        assertEquals(2L, service.activeGeneration)
+        // Store commitはouterと再prepare分の合計2回だけである。
+        assertEquals(2, store.commitCount)
+        assertEquals(2, store.committed.size)
+        assertFalse(service.requiresReconciliation)
+        assertEquals(
+            listOf(WorkId("w1"), WorkId("w2")),
+            service.viewFor(humanPrincipal).works.map { it.workId }
+        )
+        // Active projectionと、Store記録からReplayしたprojectionが一致する。
+        val replayed = (WorkspaceCore.replay(members, verifier, allowAllPolicy, store.committed)
+            as ReplayResult.Healthy).core
+        assertEquals(replayed.viewFor(humanPrincipal), service.viewFor(humanPrincipal))
+        assertEquals(replayed.viewFor(aiPrincipal), service.viewFor(aiPrincipal))
+    }
+
+    @Test fun reentrant_attempt_then_commit_exception_releases_guard_into_reconciliation() {
+        val service = service()
+        var innerResult: WorkspaceCommandResult? = null
+        var reentered = false
+        lateinit var store: RecordingStore
+        store = RecordingStore {
+            if (!reentered) {
+                reentered = true
+                innerResult = service.execute(1, humanPrincipal, workCreated("e2", "w2"), store)
+            }
+            throw RuntimeException("store detail")
+        }
+        val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        assertEquals(WorkspaceCommandResult.ReentrantExecutionRejected, innerResult)
+        assertEquals(
+            WorkspaceCommandResult.CommitUnknown("store commit threw an exception"),
+            result
+        )
+        assertEquals(1, store.commitCount)
+        assertTrue(service.requiresReconciliation)
+        // ガードが残っていれば再入拒否になるはずであり、照合待ちが返ることが解除の証拠になる。
+        val next = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        assertTrue(next is WorkspaceCommandResult.RequiresReconciliation)
+        assertEquals(1, store.commitCount)
+    }
+
+    @Test fun reentrant_attempt_then_commit_unknown_releases_guard_into_reconciliation() {
+        val service = service()
+        var innerResult: WorkspaceCommandResult? = null
+        var reentered = false
+        lateinit var store: RecordingStore
+        store = RecordingStore {
+            if (!reentered) {
+                reentered = true
+                innerResult = service.execute(1, humanPrincipal, workCreated("e2", "w2"), store)
+            }
+            WorkspaceStoreCommitResult.Unknown("timeout")
+        }
+        val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        assertEquals(WorkspaceCommandResult.ReentrantExecutionRejected, innerResult)
+        assertTrue(result is WorkspaceCommandResult.CommitUnknown)
+        val next = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        assertTrue(next is WorkspaceCommandResult.RequiresReconciliation)
+        assertEquals(1, store.commitCount)
+    }
+
+    @Test fun reentrant_attempt_then_commit_failed_releases_guard_for_retry() {
+        val service = service()
+        var innerResult: WorkspaceCommandResult? = null
+        var attempts = 0
+        lateinit var store: RecordingStore
+        store = RecordingStore { record ->
+            attempts++
+            if (attempts == 1) {
+                innerResult = service.execute(1, humanPrincipal, workCreated("e2", "w2"), store)
+                WorkspaceStoreCommitResult.Failed("disk full")
+            } else {
+                WorkspaceStoreCommitResult.Committed(record)
+            }
+        }
+        val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        assertEquals(WorkspaceCommandResult.ReentrantExecutionRejected, innerResult)
+        assertTrue(result is WorkspaceCommandResult.CommitFailed)
+        assertEquals(0L, service.activeGeneration)
+        assertEquals(
+            WorkspaceCommandResult.Published(1L),
+            service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        )
+    }
+
+    @Test fun domain_violation_releases_guard_for_next_command() {
+        val service = service()
+        val store = RecordingStore()
+        assertFailsWith<DomainViolation> {
+            service.execute(1, humanPrincipal, WorkCompleted(EventId("e1"), workId = WorkId("missing")), store)
+        }
+        assertEquals(0, store.commitCount)
+        assertFalse(service.requiresReconciliation)
+        assertEquals(
+            WorkspaceCommandResult.Published(1L),
+            service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        )
+    }
+
+    @Test fun concurrent_command_from_another_thread_is_serialized_not_rejected() {
+        val service = service()
+        val commitStarted = CountDownLatch(1)
+        val releaseCommit = CountDownLatch(1)
+        var firstCommit = true
+        val store = RecordingStore { record ->
+            if (firstCommit) {
+                firstCommit = false
+                commitStarted.countDown()
+                // 外側commit中に別スレッドCommandがロック待ちになる状態を作る。
+                assertTrue(releaseCommit.await(10, TimeUnit.SECONDS))
+            }
+            WorkspaceStoreCommitResult.Committed(record)
+        }
+        val outerResult = AtomicReference<WorkspaceCommandResult?>()
+        val outerError = AtomicReference<Throwable?>()
+        val outerThread = Thread {
+            try {
+                outerResult.set(service.execute(1, humanPrincipal, workCreated("e1", "w1"), store))
+            } catch (t: Throwable) {
+                outerError.set(t)
+            }
+        }
+        outerThread.start()
+        assertTrue(commitStarted.await(10, TimeUnit.SECONDS))
+        val otherResult = AtomicReference<WorkspaceCommandResult?>()
+        val otherError = AtomicReference<Throwable?>()
+        val otherThread = Thread {
+            try {
+                otherResult.set(service.execute(2, humanPrincipal, workCreated("e2", "w2"), store))
+            } catch (t: Throwable) {
+                otherError.set(t)
+            }
+        }
+        otherThread.start()
+        // sleepによる否定確認ではなく、BLOCKED状態を期限付きで正に確認する。
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (otherThread.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+            Thread.yield()
+        }
+        assertEquals(Thread.State.BLOCKED, otherThread.state)
+        releaseCommit.countDown()
+        outerThread.join(10_000)
+        otherThread.join(10_000)
+        assertFalse(outerThread.isAlive)
+        assertFalse(otherThread.isAlive)
+        assertNull(outerError.get())
+        assertNull(otherError.get())
+        assertEquals(WorkspaceCommandResult.Published(1L), outerResult.get())
+        assertEquals(WorkspaceCommandResult.Published(2L), otherResult.get())
+        assertEquals(2L, service.activeGeneration)
+        assertEquals(
+            listOf(WorkId("w1"), WorkId("w2")),
+            service.viewFor(humanPrincipal).works.map { it.workId }
+        )
+    }
+
+    @Test fun execute_on_another_service_during_commit_is_not_rejected() {
+        val service = service()
+        val otherService = service()
+        var otherResult: WorkspaceCommandResult? = null
+        var reentered = false
+        lateinit var store: RecordingStore
+        store = RecordingStore { record ->
+            if (!reentered) {
+                reentered = true
+                // ガードはインスタンス単位であり、別Serviceの通常実行は止めない。
+                otherResult = otherService.execute(1, humanPrincipal, workCreated("e2", "w2"), store)
+            }
+            WorkspaceStoreCommitResult.Committed(record)
+        }
+        val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
+        assertEquals(WorkspaceCommandResult.Published(1L), otherResult)
+        assertEquals(WorkspaceCommandResult.Published(1L), result)
+        assertEquals(2, store.commitCount)
+        assertEquals(listOf(WorkId("w1")), service.viewFor(humanPrincipal).works.map { it.workId })
+        assertEquals(listOf(WorkId("w2")), otherService.viewFor(humanPrincipal).works.map { it.workId })
     }
 }

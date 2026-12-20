@@ -26,6 +26,14 @@ sealed interface WorkspaceStoreCommitResult {
  * commit が通常の [Exception] を throw した場合、Service は commit 済みの可能性を
  * 排除できないため [WorkspaceStoreCommitResult.Unknown] 相当として扱う。確定失敗は
  * 例外ではなく [WorkspaceStoreCommitResult.Failed] で返すこと。JVM [Error] は変換せず伝播する。
+ *
+ * commit 中のコールバックから同一 Service の execute を同一スレッドで再入呼び出ししても、
+ * 内側 Command は実行開始前に [WorkspaceCommandResult.ReentrantExecutionRejected] で拒否され、
+ * Store commit は行われない。再送する場合は外側 Command の完了後に通常経路で行うこと。
+ * sequence 経路はそのまま再実行できるが、candidate 経路は外側公開で基点世代が進むため
+ * 再 prepare が必要になる。コールバック内での即時再試行も再び拒否される。
+ * また commit 中に別スレッドへ同一 Service の execute を委譲して同期 join 待ちすると、
+ * Command ロック保持中のためデッドロックしうる。そのような委譲は行わないこと。
  */
 fun interface WorkspaceCommandStore {
     fun commit(record: RecordedEvent): WorkspaceStoreCommitResult
@@ -62,6 +70,13 @@ sealed interface WorkspaceCommandResult {
 
     /** 照合待ち状態のため Command を受け付けない。Active 不変。 */
     data class RequiresReconciliation(val reason: String) : WorkspaceCommandResult
+
+    /**
+     * 同一 Service で別 Command 実行中の再入呼び出し。実行開始前に拒否し、
+     * Store commit は行っていない。未実行が確定しているため Unknown ではなく、
+     * 照合待ちにもしない。Active は不変である。
+     */
+    data object ReentrantExecutionRejected : WorkspaceCommandResult
 }
 
 /**
@@ -86,6 +101,15 @@ class WorkspaceApplicationService(
     private data class ActiveSnapshot(val core: WorkspaceCore, val generation: Long)
 
     private val commandLock = Any()
+
+    /**
+     * Command 実行中かどうか。再入拒否の判定に使う。
+     *
+     * 読み書きは常に [commandLock] 保持下で行う。別スレッドはモニターで待機してから
+     * 入るため、ロック内でこのフラグが立っているのは同一スレッド再入の場合だけであり、
+     * 別スレッドの通常 Command が誤って拒否されることはない。そのため @Volatile は不要である。
+     */
+    private var executing = false
 
     /**
      * この Service インスタンス固有の candidate 生成元トークン。値そのものに意味はなく、
@@ -151,7 +175,7 @@ class WorkspaceApplicationService(
         principal: PrincipalToken,
         event: DomainEvent,
         store: WorkspaceCommandStore
-    ): WorkspaceCommandResult = synchronized(commandLock) {
+    ): WorkspaceCommandResult = runExclusiveCommand {
         val snapshot = active
         val candidate = snapshot.core.prepareAppendOwned(snapshot.generation, sequence, principal, event, candidateOwnerToken)
         executeLocked(candidate, store)
@@ -164,9 +188,34 @@ class WorkspaceApplicationService(
     fun execute(
         candidate: WorkspaceCore.Candidate,
         store: WorkspaceCommandStore
-    ): WorkspaceCommandResult = synchronized(commandLock) {
+    ): WorkspaceCommandResult = runExclusiveCommand {
         executeLocked(candidate, store)
     }
+
+    /**
+     * 両 execute 経路共通の実行ガード。
+     *
+     * Command ロックは JVM モニターであり同一スレッド再入を許すため、ロックだけでは
+     * Store commit 中のコールバック再入を止められない。再入した内側が公開した後に
+     * 外側が古い snapshot 基準の candidate を代入すると内側更新が消失するため、
+     * snapshot 取得・candidate 生成より前に実行中フラグで再入を拒否する。
+     * 拒否は例外ではなく型付き結果で返す。例外にすると外側 commit の catch で
+     * CommitUnknown へ誤変換され、挙動が Store 実装依存になるためである。
+     * フラグは finally で必ず解除し、例外・JVM Error 経路でも残らない。
+     * ただし Error 後の同一 Service 再利用の安全性は従来どおり保証しない。
+     */
+    private fun runExclusiveCommand(block: () -> WorkspaceCommandResult): WorkspaceCommandResult =
+        synchronized(commandLock) {
+            if (executing) {
+                return WorkspaceCommandResult.ReentrantExecutionRejected
+            }
+            executing = true
+            try {
+                block()
+            } finally {
+                executing = false
+            }
+        }
 
     private fun executeLocked(
         candidate: WorkspaceCore.Candidate,
