@@ -1,5 +1,8 @@
 package jp.pokke.runtime
 
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
 /**
  * Storage-neutral durable Trace/EventStore port. Trace/EventStore is the sole
  * authoritative history for dispatch; there is no second Dispatcher journal.
@@ -292,12 +295,29 @@ sealed interface DurableDispatchResult {
      */
     data class HostFailedUnknown(val failureType: String) : DurableDispatchResult
     /**
-     * The Executor refused to (re-)dispatch this Effect because an earlier
-     * uncertain dispatch boundary for the same target is still unresolved
-     * (see RuntimeEffectExecutor reconciliation state). Host NOT called,
-     * nothing appended; no automatic re-dispatch ever.
+     * The Executor/Gate refused to (re-)dispatch this Effect because an
+     * earlier uncertain dispatch boundary for the same target is still
+     * unresolved, or the target was already claimed by an earlier dispatch
+     * attempt (see RuntimeEffectExecutor reconciliation state). Host NOT
+     * called, nothing appended; no automatic re-dispatch ever.
      */
     data class BlockedUnresolved(val target: DispatchTarget) : DurableDispatchResult
+    /**
+     * The Executor refused to dispatch this Effect because its
+     * EffectSequence is not the next DispatchStarted sequence for the
+     * authoritative history (an earlier Effect has not been dispatched
+     * yet, this Effect was already started, or an earlier Started commit
+     * outcome is ambiguous after an Error/CommitUnknown), or because a
+     * dispatch boundary is already in progress on this thread
+     * (re-entrant callback). Host NOT called, nothing appended. The
+     * caller may retry after the earlier sequence is dispatched /
+     * reconciled; Started records are therefore never appended out of
+     * EffectSequence order, which restart Replay requires.
+     */
+    data class BlockedOutOfOrder(
+        val target: DispatchTarget,
+        val expectedEffectSequence: Long,
+    ) : DurableDispatchResult
 }
 
 /**
@@ -305,9 +325,26 @@ sealed interface DurableDispatchResult {
  * record is durably committed to Trace/EventStore, and the record must be
  * the exact identity of the Effect (Run/Epoch/EffectId/EffectSequence/kind).
  * Ordinary port exceptions are CommitUnknown (fail closed); JVM Error
- * propagates. Outcome recording is explicit via [recordOutcome]; the gate
- * never fabricates one. The mandatory [expectedRunId] binds every record
- * to one Run even on the direct Gate path (P1-4).
+ * propagates unchanged. Outcome recording is explicit via [recordOutcome];
+ * the gate never fabricates one. The mandatory [expectedRunId] binds every
+ * record to one Run even on the direct Gate path (P1-4).
+ *
+ * Irreversible-boundary protection (concurrency/Error audit 2026-12-20):
+ * every Gate operation is serialized on one fair lock, so the
+ * Started-append -> Host -> (caller) Outcome-append sequence for one
+ * Effect can never interleave with another Gate dispatch on another
+ * thread. Each DispatchTarget is claimed before its Started append and
+ * each Outcome target before its Outcome append; a claim is released
+ * ONLY on proven NOT_COMMITTED (record proven absent, Host provably not
+ * called / Outcome proven absent), which is the one safe retry. On
+ * COMMITTED, UNKNOWN, ordinary exception, or JVM Error the claim is kept
+ * for the life of this Gate, so the same Effect/Outcome can never be
+ * dispatched/appended twice through this Gate even after an Error
+ * propagates. A re-entrant Gate call from a Host/Trace callback while a
+ * boundary is in progress is refused the same way. Callbacks must not
+ * block waiting for another thread to enter this Gate/Executor; that
+ * would deadlock against the serialization lock. Return the observation
+ * (or admit it after returning) instead.
  */
 class DurableDispatchGate(
     private val trace: RuntimeTracePort,
@@ -321,26 +358,50 @@ class DurableDispatchGate(
      */
     val expectedRunId: RuntimeRunId,
 ) {
+    private val lock = ReentrantLock(true)
+    /** Targets claimed by a dispatch attempt; guarded by [lock]. */
+    private val claimedDispatchTargets = mutableSetOf<DispatchTarget>()
+    /** Targets claimed by an Outcome append; guarded by [lock]. */
+    private val claimedOutcomeTargets = mutableSetOf<DispatchTarget>()
+    /** True while a Started/Host/Outcome boundary runs; guarded by [lock]. */
+    private var boundaryInProgress = false
+
     fun dispatch(
         record: DispatchStartedRecord,
         effect: RuntimeEffect,
-    ): DurableDispatchResult {
+    ): DurableDispatchResult = lock.withLock {
         if (!matches(record, effect)) return DurableDispatchResult.BindingMismatch
-        val result = try {
-            trace.appendDispatchStarted(record)
-        } catch (failure: Exception) {
-            return DurableDispatchResult.CommitUnknown
+        if (boundaryInProgress || record.target in claimedDispatchTargets) {
+            return DurableDispatchResult.BlockedUnresolved(record.target)
         }
-        return when (result) {
-            TraceAppendResult.COMMITTED -> try {
-                DurableDispatchResult.Executed(host.execute(effect))
+        // Claim BEFORE the irreversible append/Host boundary. Only a
+        // proven NOT_COMMITTED below releases it; an Error escaping the
+        // append or the Host keeps the claim, so no later call through
+        // this Gate can dispatch the same Effect again.
+        claimedDispatchTargets += record.target
+        boundaryInProgress = true
+        try {
+            val result = try {
+                trace.appendDispatchStarted(record)
             } catch (failure: Exception) {
-                DurableDispatchResult.HostFailedUnknown(
-                    failure::class.simpleName ?: "Exception"
-                )
+                return DurableDispatchResult.CommitUnknown
             }
-            TraceAppendResult.NOT_COMMITTED -> DurableDispatchResult.NotCommitted
-            TraceAppendResult.UNKNOWN -> DurableDispatchResult.CommitUnknown
+            when (result) {
+                TraceAppendResult.COMMITTED -> try {
+                    DurableDispatchResult.Executed(host.execute(effect))
+                } catch (failure: Exception) {
+                    DurableDispatchResult.HostFailedUnknown(
+                        failure::class.simpleName ?: "Exception"
+                    )
+                }
+                TraceAppendResult.NOT_COMMITTED -> {
+                    claimedDispatchTargets -= record.target
+                    DurableDispatchResult.NotCommitted
+                }
+                TraceAppendResult.UNKNOWN -> DurableDispatchResult.CommitUnknown
+            }
+        } finally {
+            boundaryInProgress = false
         }
     }
 
@@ -365,18 +426,44 @@ class DurableDispatchGate(
             (epoch.runId == null || epoch.runId == expectedRunId)
     }
 
+    /**
+     * Append one Outcome, claimed per target exactly like dispatch: only
+     * proven NOT_COMMITTED releases the claim (the one safe retry, used by
+     * RuntimeEffectExecutor.retryOutcomeAppend). A duplicate, re-entrant,
+     * COMMITTED, UNKNOWN, or Error-escaping append is never repeated
+     * through this Gate; duplicates/re-entry report UNKNOWN fail-closed
+     * and append nothing.
+     */
     fun recordOutcome(record: DispatchOutcomeRecord): TraceAppendResult =
-        try {
-            trace.appendDispatchOutcome(record)
-        } catch (failure: Exception) {
-            TraceAppendResult.UNKNOWN
+        lock.withLock {
+            if (boundaryInProgress || record.target in claimedOutcomeTargets) {
+                return TraceAppendResult.UNKNOWN
+            }
+            claimedOutcomeTargets += record.target
+            boundaryInProgress = true
+            try {
+                val result = try {
+                    trace.appendDispatchOutcome(record)
+                } catch (failure: Exception) {
+                    TraceAppendResult.UNKNOWN
+                }
+                if (result == TraceAppendResult.NOT_COMMITTED) {
+                    claimedOutcomeTargets -= record.target
+                }
+                result
+            } finally {
+                boundaryInProgress = false
+            }
         }
 
     fun recordResolution(record: DispatchResolutionRecord): TraceAppendResult =
-        try {
-            trace.appendDispatchResolution(record)
-        } catch (failure: Exception) {
-            TraceAppendResult.UNKNOWN
+        lock.withLock {
+            if (boundaryInProgress) return TraceAppendResult.UNKNOWN
+            try {
+                trace.appendDispatchResolution(record)
+            } catch (failure: Exception) {
+                TraceAppendResult.UNKNOWN
+            }
         }
 
     /**
@@ -387,18 +474,24 @@ class DurableDispatchGate(
      * never verifies.
      */
     fun recordRiskAcceptance(record: RiskAcceptanceRecord): TraceAppendResult =
-        try {
-            trace.appendRiskAcceptance(record)
-        } catch (failure: Exception) {
-            TraceAppendResult.UNKNOWN
+        lock.withLock {
+            if (boundaryInProgress) return TraceAppendResult.UNKNOWN
+            try {
+                trace.appendRiskAcceptance(record)
+            } catch (failure: Exception) {
+                TraceAppendResult.UNKNOWN
+            }
         }
 
     /** Independent verification for EmergencyClose; exceptions fail closed. */
     fun verifyRiskAcceptance(record: RiskAcceptanceRecord): Boolean =
-        try {
-            trace.verifyRiskAcceptance(record)
-        } catch (failure: Exception) {
-            false
+        lock.withLock {
+            if (boundaryInProgress) return false
+            try {
+                trace.verifyRiskAcceptance(record)
+            } catch (failure: Exception) {
+                false
+            }
         }
 
     /** Verifier adapter binding the exact record + context for RuntimeAdmission. */
@@ -418,8 +511,12 @@ class DurableDispatchGate(
         }
 
     /** Restart restore of the ledger projection. No re-dispatch. */
-    fun restoreLedger(): ReplayedDispatchLedger =
+    fun restoreLedger(): ReplayedDispatchLedger = lock.withLock {
+        check(!boundaryInProgress) {
+            "Cannot replay Trace history while a dispatch boundary is in progress."
+        }
         DispatchLedgerReplay.replay(trace.loadDispatchHistory())
+    }
 
     fun restoreUnresolved(): List<DispatchRecord> =
         restoreLedger().dispatchLedger.filter {
@@ -449,6 +546,16 @@ enum class UnresolvedDispatchKind {
     OUTCOME_APPEND_UNKNOWN,
     /** Host threw; Outcome UNKNOWN was durably recorded and reported. */
     HOST_OUTCOME_UNKNOWN,
+    /**
+     * A JVM Error (or other Throwable escaping the Gate/Outcome/Admission
+     * report boundary) propagated to the caller unchanged. Whether the
+     * DispatchStarted append landed and/or the Host dispatched is not
+     * proven at this boundary, so the Effect is claimed permanently for
+     * this Executor/Gate instance: no re-dispatch, no blind Outcome
+     * append. Restart Replay (Started-without-Outcome as
+     * UNKNOWN_UNRESOLVED, or Started absent) or Resolution reconciles it.
+     */
+    EXECUTION_ERROR_UNKNOWN,
 }
 
 /**
@@ -514,6 +621,31 @@ data class RuntimeExecutionResult(
  * append was proven NOT_COMMITTED, [retryOutcomeAppend] retries that
  * append alone.
  *
+ * Concurrency / order / Error contract (audit 2026-12-20, HEAD 3c6ce148):
+ * [admitAndExecute], [executeAdmitted], and [retryOutcomeAppend] are
+ * serialized on one fair execution lock, and [admitAndExecute] holds it
+ * across Admission + Dispatch + Outcome append + Admission report +
+ * Observation re-admission, so two threads can never interleave those
+ * steps or execute the same AdmissionResult twice. Inside the lock each
+ * target is claimed before the irreversible Gate boundary; only proven
+ * NotCommitted releases the claim. DispatchStarted records are appended
+ * strictly in EffectSequence order: an Effect whose sequence is not the
+ * next expected Started sequence (initialised from Replay of the
+ * authoritative history, advanced only when a Started append is proven
+ * COMMITTED) is refused as [DurableDispatchResult.BlockedOutOfOrder]
+ * with no Host call and no append, and the caller retries it after the
+ * earlier Effect. A JVM Error (or any Throwable) escaping the Gate,
+ * Outcome append, or Admission report propagates unchanged, but the
+ * claim and an unresolved entry are retained first, so the Effect can
+ * never be re-dispatched through this Executor afterwards; an Error at
+ * the Gate boundary also makes the Started order ambiguous, so later
+ * sequences are refused until restart Replay / Resolution reconciles
+ * it. Re-entrant calls from Host/Trace/listener callbacks while a
+ * boundary is in progress are refused the same fail-closed way.
+ * Callbacks must not block waiting for another thread to enter this
+ * Executor/Gate (deadlock against the serialization lock); return the
+ * observation, or admit it after returning, instead.
+ *
  * Recovery barrier (P1-5): constructing an Executor over a Trace history
  * that contains records the Admission ledger does not already contain
  * (with nextEffectSequence covering them) fails closed -- a fresh
@@ -526,10 +658,26 @@ class RuntimeEffectExecutor(
     val gate: DurableDispatchGate,
 ) {
     private val unresolved = linkedMapOf<DispatchTarget, UnresolvedDispatch>()
+    private val executionLock = ReentrantLock(true)
+    /** Targets claimed by a dispatch attempt; guarded by [executionLock]. */
+    private val claimedTargets = mutableSetOf<DispatchTarget>()
+    /** Next EffectSequence allowed to append DispatchStarted. */
+    private var nextStartedSequence = 1L
+    /** True after a Gate-boundary Error/CommitUnknown: order unproven. */
+    private var startedOrderAmbiguous = false
+    /** True while one Effect's Gate/Outcome/report boundary runs. */
+    private var boundaryInProgress = false
 
-    /** Current unresolved reconciliation state, in the order it arose. */
+    /**
+     * Current unresolved reconciliation state, in the order it arose.
+     * Read under the execution lock, so an observer on another thread
+     * never sees a hold released before its Admission report has
+     * completed: hold release and report are atomic to outside readers.
+     */
     val unresolvedDispatches: List<UnresolvedDispatch>
-        get() = synchronized(unresolved) { unresolved.values.toList() }
+        get() = executionLock.withLock {
+            synchronized(unresolved) { unresolved.values.toList() }
+        }
 
     init {
         require(gate.expectedRunId == admission.runId) {
@@ -544,6 +692,11 @@ class RuntimeEffectExecutor(
                     "refusing to execute Effects.", failure,
             )
         }
+        // Started order continues from the authoritative history, never
+        // from the Admission ledger alone: a pending Effect at or below
+        // this sequence was already started (or its history is missing)
+        // and must not be dispatched (again) through this Executor.
+        nextStartedSequence = replayed.nextEffectSequence
         if (replayed.dispatchLedger.isNotEmpty() ||
             replayed.consumedRiskApprovalIds.isNotEmpty()
         ) {
@@ -569,12 +722,23 @@ class RuntimeEffectExecutor(
         }
     }
 
-    fun admitAndExecute(ingress: RuntimeIngress): RuntimeExecutionResult {
-        val result = admission.admit(ingress)
-        return executeAdmitted(result)
-    }
+    fun admitAndExecute(ingress: RuntimeIngress): RuntimeExecutionResult =
+        executionLock.withLock {
+            // Admission and execution are one serialized unit: a second
+            // thread cannot admit the next sequence and append its
+            // DispatchStarted before this thread's Effect.
+            executeAdmittedLocked(admission.admit(ingress))
+        }
 
-    fun executeAdmitted(result: RuntimeAdmissionResult): RuntimeExecutionResult {
+    fun executeAdmitted(result: RuntimeAdmissionResult): RuntimeExecutionResult =
+        executionLock.withLock { executeAdmittedLocked(result) }
+
+    /** Which irreversible step is running, for Error reconciliation. */
+    private enum class BoundaryPhase { GATE, OUTCOME_APPEND, OUTCOME_REPORT }
+
+    private fun executeAdmittedLocked(
+        result: RuntimeAdmissionResult,
+    ): RuntimeExecutionResult {
         val dispatchResults = mutableListOf<DurableDispatchResult>()
         val outcomeAppends = mutableListOf<TraceAppendResult>()
         val observations = mutableListOf<RuntimeExecutionResult>()
@@ -606,91 +770,186 @@ class RuntimeEffectExecutor(
                 halted = true
                 break
             }
-            val dispatchResult = gate.dispatch(
-                DispatchStartedRecord(target, ledgerRecord.kind), effect,
-            )
-            dispatchResults += dispatchResult
-            when (dispatchResult) {
-                is DurableDispatchResult.NotCommitted -> {
-                    // Proven: DispatchStarted absent, Host not called. Halt
-                    // this batch; an explicit later retry of this same
-                    // Effect remains safe and is not held unresolved.
-                    halted = true
-                    break
-                }
-                is DurableDispatchResult.CommitUnknown,
-                is DurableDispatchResult.BindingMismatch,
-                is DurableDispatchResult.BlockedUnresolved -> {
-                    val entry = UnresolvedDispatch(
-                        target,
-                        if (dispatchResult is DurableDispatchResult.CommitUnknown) {
-                            UnresolvedDispatchKind.STARTED_COMMIT_UNKNOWN
-                        } else {
-                            UnresolvedDispatchKind.BINDING_MISMATCH
-                        },
-                    )
-                    hold(entry)
-                    newUnresolved += entry
-                    halted = true
-                    break
-                }
-                is DurableDispatchResult.Executed,
-                is DurableDispatchResult.HostFailedUnknown -> {
-                    val outcome = if (dispatchResult is DurableDispatchResult.Executed) {
-                        DispatchOutcome.DISPATCHED
-                    } else {
-                        DispatchOutcome.UNKNOWN
+            if (target in claimedTargets) {
+                // Claimed by an earlier attempt whose boundary outcome was
+                // never proven safe to retry (e.g. an Error escaped after
+                // the claim). Never dispatch it again.
+                val entry = UnresolvedDispatch(
+                    target, UnresolvedDispatchKind.EXECUTION_ERROR_UNKNOWN,
+                )
+                hold(entry)
+                newUnresolved += entry
+                dispatchResults += DurableDispatchResult.BlockedUnresolved(target)
+                halted = true
+                break
+            }
+            if (boundaryInProgress || startedOrderAmbiguous ||
+                target.effectSequence != nextStartedSequence
+            ) {
+                // Re-entrant callback, ambiguous Started order, or an
+                // earlier Effect has not been dispatched yet: refuse
+                // without Host call or append so Started records can
+                // never land out of EffectSequence order.
+                dispatchResults += DurableDispatchResult.BlockedOutOfOrder(
+                    target, nextStartedSequence,
+                )
+                halted = true
+                break
+            }
+
+            // Claim before the irreversible boundary; only proven
+            // NotCommitted releases it (see Gate claim contract).
+            claimedTargets += target
+            var phase = BoundaryPhase.GATE
+            var knownOutcome: DispatchOutcome? = null
+            var observationToRun: RuntimeIngress? = null
+            var stopBatch = false
+            boundaryInProgress = true
+            try {
+                val dispatchResult = gate.dispatch(
+                    DispatchStartedRecord(target, ledgerRecord.kind), effect,
+                )
+                dispatchResults += dispatchResult
+                when (dispatchResult) {
+                    is DurableDispatchResult.NotCommitted -> {
+                        // Proven: DispatchStarted absent, Host not called.
+                        // Halt this batch; an explicit later retry of this
+                        // same Effect remains safe and is not held.
+                        claimedTargets -= target
+                        stopBatch = true
                     }
-                    val append = gate.recordOutcome(
-                        DispatchOutcomeRecord(target, outcome),
-                    )
-                    outcomeAppends += append
-                    if (append != TraceAppendResult.COMMITTED) {
-                        // Host already ran; never re-dispatch, never admit
-                        // the observation or later Effects past this point.
+                    is DurableDispatchResult.CommitUnknown,
+                    is DurableDispatchResult.BindingMismatch,
+                    is DurableDispatchResult.BlockedUnresolved,
+                    is DurableDispatchResult.BlockedOutOfOrder -> {
+                        if (dispatchResult is DurableDispatchResult.CommitUnknown) {
+                            // Started may already be in the history: later
+                            // sequences cannot be proven in order.
+                            startedOrderAmbiguous = true
+                        }
                         val entry = UnresolvedDispatch(
                             target,
-                            if (append == TraceAppendResult.NOT_COMMITTED) {
-                                UnresolvedDispatchKind.OUTCOME_APPEND_NOT_COMMITTED
-                            } else {
-                                UnresolvedDispatchKind.OUTCOME_APPEND_UNKNOWN
+                            when (dispatchResult) {
+                                is DurableDispatchResult.CommitUnknown ->
+                                    UnresolvedDispatchKind.STARTED_COMMIT_UNKNOWN
+                                is DurableDispatchResult.BlockedOutOfOrder ->
+                                    UnresolvedDispatchKind.EXECUTION_ERROR_UNKNOWN
+                                else -> UnresolvedDispatchKind.BINDING_MISMATCH
                             },
-                            outcome,
                         )
                         hold(entry)
                         newUnresolved += entry
-                        if (dispatchResult is DurableDispatchResult.Executed) {
-                            pendingObservation = dispatchResult.observation
-                        }
-                        halted = true
-                        break
+                        stopBatch = true
                     }
-                    admission.admit(
-                        RuntimeIngress.EffectDispatchReported(target, outcome),
-                    )
-                    if (dispatchResult is DurableDispatchResult.HostFailedUnknown) {
-                        val entry = UnresolvedDispatch(
-                            target, UnresolvedDispatchKind.HOST_OUTCOME_UNKNOWN, outcome,
+                    is DurableDispatchResult.Executed,
+                    is DurableDispatchResult.HostFailedUnknown -> {
+                        // DispatchStarted is proven COMMITTED: the next
+                        // sequence may start only after this boundary.
+                        nextStartedSequence = target.effectSequence + 1
+                        val outcome =
+                            if (dispatchResult is DurableDispatchResult.Executed) {
+                                DispatchOutcome.DISPATCHED
+                            } else {
+                                DispatchOutcome.UNKNOWN
+                            }
+                        knownOutcome = outcome
+                        phase = BoundaryPhase.OUTCOME_APPEND
+                        val append = gate.recordOutcome(
+                            DispatchOutcomeRecord(target, outcome),
                         )
-                        hold(entry)
-                        newUnresolved += entry
-                        halted = true
-                        break
-                    }
-                    val observation = (dispatchResult as DurableDispatchResult.Executed)
-                        .observation
-                    if (observation != null) {
-                        val observationResult = admitAndExecute(observation)
-                        observations += observationResult
-                        if (observationResult.halted) {
-                            // Uncertainty inside the observation's own
-                            // Effects also stops this batch.
-                            newUnresolved += observationResult.unresolvedDispatches
-                            halted = true
-                            break
+                        outcomeAppends += append
+                        if (append != TraceAppendResult.COMMITTED) {
+                            // Host already ran; never re-dispatch, never
+                            // admit the observation or later Effects.
+                            val entry = UnresolvedDispatch(
+                                target,
+                                if (append == TraceAppendResult.NOT_COMMITTED) {
+                                    UnresolvedDispatchKind.OUTCOME_APPEND_NOT_COMMITTED
+                                } else {
+                                    UnresolvedDispatchKind.OUTCOME_APPEND_UNKNOWN
+                                },
+                                outcome,
+                            )
+                            hold(entry)
+                            newUnresolved += entry
+                            if (dispatchResult is DurableDispatchResult.Executed) {
+                                pendingObservation = dispatchResult.observation
+                            }
+                            stopBatch = true
+                        } else {
+                            phase = BoundaryPhase.OUTCOME_REPORT
+                            if (!reportOutcome(target, outcome)) {
+                                // Outcome is durably committed but the
+                                // Admission report was not accepted: hold
+                                // unresolved and never admit the
+                                // observation past this boundary.
+                                val entry = UnresolvedDispatch(
+                                    target,
+                                    UnresolvedDispatchKind.EXECUTION_ERROR_UNKNOWN,
+                                    outcome,
+                                )
+                                hold(entry)
+                                newUnresolved += entry
+                                if (dispatchResult is DurableDispatchResult.Executed) {
+                                    pendingObservation = dispatchResult.observation
+                                }
+                                stopBatch = true
+                            } else if (
+                                dispatchResult is DurableDispatchResult.HostFailedUnknown
+                            ) {
+                                val entry = UnresolvedDispatch(
+                                    target,
+                                    UnresolvedDispatchKind.HOST_OUTCOME_UNKNOWN,
+                                    outcome,
+                                )
+                                hold(entry)
+                                newUnresolved += entry
+                                stopBatch = true
+                            } else {
+                                observationToRun =
+                                    (dispatchResult as DurableDispatchResult.Executed)
+                                        .observation
+                            }
                         }
                     }
                 }
+            } catch (thrown: Throwable) {
+                // JVM Error (or any escaping Throwable) propagates
+                // unchanged, but only after the claim is backed by an
+                // unresolved entry: this Effect can never be dispatched
+                // again through this Executor, and a Gate-boundary Error
+                // also poisons Started order for later sequences until
+                // restart Replay / Resolution reconciles it.
+                if (phase == BoundaryPhase.GATE) startedOrderAmbiguous = true
+                hold(
+                    UnresolvedDispatch(
+                        target,
+                        if (phase == BoundaryPhase.OUTCOME_APPEND) {
+                            UnresolvedDispatchKind.OUTCOME_APPEND_UNKNOWN
+                        } else {
+                            UnresolvedDispatchKind.EXECUTION_ERROR_UNKNOWN
+                        },
+                        knownOutcome,
+                    ),
+                )
+                throw thrown
+            } finally {
+                boundaryInProgress = false
+            }
+
+            if (observationToRun != null) {
+                val observationResult = admitAndExecute(observationToRun)
+                observations += observationResult
+                if (observationResult.halted) {
+                    // Uncertainty inside the observation's own Effects
+                    // also stops this batch.
+                    newUnresolved += observationResult.unresolvedDispatches
+                    stopBatch = true
+                }
+            }
+            if (stopBatch) {
+                halted = true
+                break
             }
         }
         return RuntimeExecutionResult(
@@ -708,28 +967,99 @@ class RuntimeEffectExecutor(
      * the Outcome is reported to Admission and the hold is cleared; the
      * caller may then re-admit the retained pendingObservation. The Effect
      * itself is never re-dispatched here.
+     *
+     * Serialized with execution on the same lock, so concurrent retries
+     * (or a retry racing normal execution) append the Outcome at most
+     * once: the loser finds nothing held and returns null. A JVM Error
+     * escaping the append/report propagates unchanged after converting
+     * the hold to an unknown kind, so no second retry can append again.
      */
-    fun retryOutcomeAppend(target: DispatchTarget): TraceAppendResult? {
-        val held = synchronized(unresolved) { unresolved[target] } ?: return null
-        if (held.kind != UnresolvedDispatchKind.OUTCOME_APPEND_NOT_COMMITTED ||
-            held.outcome == null
-        ) {
-            return null
-        }
-        val append = gate.recordOutcome(DispatchOutcomeRecord(target, held.outcome))
-        when (append) {
-            TraceAppendResult.COMMITTED -> {
-                synchronized(unresolved) { unresolved.remove(target) }
-                admission.admit(
-                    RuntimeIngress.EffectDispatchReported(target, held.outcome),
-                )
+    fun retryOutcomeAppend(target: DispatchTarget): TraceAppendResult? =
+        executionLock.withLock {
+            if (boundaryInProgress) return null
+            val held = synchronized(unresolved) { unresolved[target] }
+                ?: return null
+            if (held.kind != UnresolvedDispatchKind.OUTCOME_APPEND_NOT_COMMITTED ||
+                held.outcome == null
+            ) {
+                return null
             }
-            TraceAppendResult.UNKNOWN -> hold(
-                held.copy(kind = UnresolvedDispatchKind.OUTCOME_APPEND_UNKNOWN),
-            )
-            TraceAppendResult.NOT_COMMITTED -> Unit // Still proven absent; may retry again.
+            var reporting = false
+            boundaryInProgress = true
+            try {
+                val append = gate.recordOutcome(
+                    DispatchOutcomeRecord(target, held.outcome),
+                )
+                when (append) {
+                    TraceAppendResult.COMMITTED -> {
+                        reporting = true
+                        // Atomicity: the hold is released ONLY after the
+                        // Admission report completes and is accepted, all
+                        // under the execution lock. Until then concurrent
+                        // retry/execute calls block, outside readers of
+                        // unresolvedDispatches still see the hold, and a
+                        // report failure/Error keeps an unknown hold so
+                        // the Outcome is never appended twice.
+                        if (reportOutcome(target, held.outcome)) {
+                            synchronized(unresolved) { unresolved.remove(target) }
+                        } else {
+                            hold(
+                                held.copy(
+                                    kind = UnresolvedDispatchKind
+                                        .EXECUTION_ERROR_UNKNOWN,
+                                ),
+                            )
+                        }
+                    }
+                    TraceAppendResult.UNKNOWN -> hold(
+                        held.copy(kind = UnresolvedDispatchKind.OUTCOME_APPEND_UNKNOWN),
+                    )
+                    TraceAppendResult.NOT_COMMITTED -> Unit // Still proven absent; may retry again.
+                }
+                append
+            } catch (thrown: Throwable) {
+                // The append/report outcome is now unknown: keep the hold
+                // in an unknown kind so neither a second retry nor a
+                // re-dispatch can repeat the irreversible step.
+                hold(
+                    held.copy(
+                        kind = if (reporting) {
+                            UnresolvedDispatchKind.EXECUTION_ERROR_UNKNOWN
+                        } else {
+                            UnresolvedDispatchKind.OUTCOME_APPEND_UNKNOWN
+                        },
+                    ),
+                )
+                throw thrown
+            } finally {
+                boundaryInProgress = false
+            }
         }
-        return append
+
+    /**
+     * Report a durably committed Outcome to Admission and confirm the
+     * ledger actually transitioned. Anything other than an Accepted
+     * report with the expected record status is a failed report: the
+     * caller keeps an unresolved hold and halts, never treating the
+     * Outcome as reconciled.
+     */
+    private fun reportOutcome(
+        target: DispatchTarget,
+        outcome: DispatchOutcome,
+    ): Boolean {
+        val result = admission.admit(
+            RuntimeIngress.EffectDispatchReported(target, outcome),
+        )
+        if (result.admission !is PipelineAdmission.Accepted) return false
+        val expectedStatus = when (outcome) {
+            DispatchOutcome.DISPATCHED -> DispatchRecordStatus.DISPATCHED
+            DispatchOutcome.FAILED -> DispatchRecordStatus.FAILED
+            DispatchOutcome.UNKNOWN -> DispatchRecordStatus.UNKNOWN_UNRESOLVED
+        }
+        return admission.snapshot().dispatchLedger.any {
+            it.target == target && it.status == expectedStatus &&
+                it.outcome == outcome
+        }
     }
 
     private fun hold(entry: UnresolvedDispatch) {

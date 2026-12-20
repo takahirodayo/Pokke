@@ -96,6 +96,38 @@ only.
   makes no durability claim. Admission-transition durability, bounded
   ingress/Outcome reservation, Artifact descriptor storage, and Provider
   durability remain separately gated / unimplemented.
+- Executor/Gate concurrency, order, and Error contract (audit 2026-12-20):
+  `admitAndExecute` / `executeAdmitted` / `retryOutcomeAppend` are
+  serialized on one fair Executor lock (`admitAndExecute` holds it across
+  Admission + Dispatch + Outcome append + Admission report + Observation
+  re-admission), and every Gate operation is serialized on the Gate lock,
+  so the same AdmissionResult can never execute twice and Admission /
+  Dispatch / Outcome / Observation / retry steps never interleave across
+  threads. Each DispatchTarget (and each Outcome target at the Gate) is
+  claimed before its irreversible append/Host boundary; only proven
+  NOT_COMMITTED releases a claim. DispatchStarted records append strictly
+  in EffectSequence order (next expected sequence initialised from Replay,
+  advanced only on proven COMMITTED Started): an out-of-order Effect is
+  refused as `BlockedOutOfOrder` with no Host call and no append, for the
+  caller to retry after the earlier Effect. A JVM Error (or any Throwable)
+  escaping the Started append, Host, Outcome append, Admission report, or
+  `retryOutcomeAppend` propagates unchanged, but the claim plus an
+  unresolved entry (`EXECUTION_ERROR_UNKNOWN`, or
+  `OUTCOME_APPEND_UNKNOWN` at the Outcome-append step) are retained first,
+  so the Effect is never re-dispatched and the Outcome never blindly
+  re-appended through that Executor/Gate afterwards; a Gate-boundary Error
+  or CommitUnknown also makes Started order ambiguous, refusing later
+  sequences until restart Replay / Resolution reconciles it.
+  `retryOutcomeAppend` releases its hold only after the Admission report
+  completes and is accepted, atomically under the execution lock
+  (`unresolvedDispatches` is read under the same lock), so no concurrent
+  retry/execute/observer can see or act on a half-reconciled state; a
+  non-accepted report keeps an unknown hold and halts instead of admitting
+  the observation. Re-entrant Executor/Gate calls from Host/Trace/listener
+  callbacks while a boundary is in progress are refused fail-closed, and
+  callbacks must not block waiting for another thread to enter the
+  Executor/Gate (serialization-lock deadlock) -- return the observation or
+  admit it after returning.
 - Target binding: `EffectDispatchReported` and `DispatchResolved` carry the
   exact `DispatchTarget` (Run/Epoch/EffectId/EffectSequence). Previous-Run
   callbacks are StaleRun, wrong-Epoch callbacks StaleEpoch, both
@@ -234,8 +266,16 @@ explicit Delivery discard + Error propagation) and RuntimeP0P1FixTest
 Outcome-append and Observation re-admission assertions, PENDING_REPORT
 Close barrier and complete-set EmergencyClose binding, mandatory Gate
 expected RunId, restart factory/global sequence/old-Run unresolved
-recovery). Composition coverage is RuntimeEffectExecutor +
-RuntimeAdmission + FakeTracePort throughout that file.
+recovery) and RuntimeExecutorConcurrencyTest (concurrency/Error audit:
+same AdmissionResult from two threads, concurrent admitAndExecute Started
+order, out-of-order refusal incl. after NotCommitted, retryOutcomeAppend
+racing itself/normal execution and its hold-release atomicity window,
+Host re-entry, direct Gate duplicate/Error claim, and JVM Error from Host,
+Started append before/after record, Outcome append, retry append, and
+observation listener -- each asserting Host at most once, no duplicate
+Started/Outcome, Started in EffectSequence order, and restart Replay
+success). Composition coverage is RuntimeEffectExecutor +
+RuntimeAdmission + FakeTracePort throughout those files.
 
 ## Not included / separately gated
 
