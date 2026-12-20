@@ -5,6 +5,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -71,6 +72,8 @@ class WorkspaceApplicationServiceTest {
         }
         val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
         assertEquals(WorkspaceCommandResult.Published(1L), result)
+        assertEquals(1L, (result as WorkspaceCommandResult.Published).generation)
+        assertFalse(service.requiresReconciliation)
         assertEquals(1L, service.activeGeneration)
         // 成功時は Active 置換後に commit 前保留が解除されている。
         assertFalse(service.requiresReconciliation)
@@ -88,6 +91,7 @@ class WorkspaceApplicationServiceTest {
         assertFalse(service.requiresReconciliation)
         assertEquals(0L, service.activeGeneration)
         assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
+        assertEquals("disk full", (result as WorkspaceCommandResult.CommitFailed).reason)
         // 確定失敗は再試行可能であり、sequence / EventId は消費されていない。
         val ok = RecordingStore()
         assertEquals(
@@ -101,11 +105,13 @@ class WorkspaceApplicationServiceTest {
         val store = RecordingStore { WorkspaceStoreCommitResult.Committed(null) }
         val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
         assertTrue(result is WorkspaceCommandResult.ReadbackMismatch)
+        assertEquals("store readback is missing", (result as WorkspaceCommandResult.ReadbackMismatch).reason)
         assertEquals(0L, service.activeGeneration)
         assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
         assertTrue(service.requiresReconciliation)
         val next = service.execute(1, humanPrincipal, workCreated("e1", "w1"), RecordingStore())
         assertTrue(next is WorkspaceCommandResult.RequiresReconciliation)
+        assertEquals("store readback is missing", (next as WorkspaceCommandResult.RequiresReconciliation).reason)
     }
 
     @Test fun a6_semantic_mismatch_leaves_active_unchanged_and_requires_reconciliation() {
@@ -118,6 +124,7 @@ class WorkspaceApplicationServiceTest {
         }
         val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
         assertTrue(result is WorkspaceCommandResult.SemanticMismatch)
+        assertEquals("store readback does not match candidate", (result as WorkspaceCommandResult.SemanticMismatch).reason)
         assertEquals(0L, service.activeGeneration)
         assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
         assertTrue(service.requiresReconciliation)
@@ -128,6 +135,7 @@ class WorkspaceApplicationServiceTest {
         val store = RecordingStore { WorkspaceStoreCommitResult.Unknown("timeout") }
         val result = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
         assertTrue(result is WorkspaceCommandResult.CommitUnknown)
+        assertEquals("timeout", (result as WorkspaceCommandResult.CommitUnknown).reason)
         assertEquals(0L, service.activeGeneration)
         assertTrue(service.viewFor(humanPrincipal).works.isEmpty())
         // 不明結果の自動再試行はせず、後続 Command も照合まで止める。
@@ -139,17 +147,28 @@ class WorkspaceApplicationServiceTest {
 
     @Test fun a6_stale_candidate_is_rejected_before_store_commit() {
         val service = service()
-        val stale = service.prepare(1, humanPrincipal, workCreated("e1", "w1"))
-        val ok = RecordingStore()
         assertEquals(
             WorkspaceCommandResult.Published(1L),
-            service.execute(1, humanPrincipal, workCreated("e2", "w2"), ok)
+            service.execute(1, humanPrincipal, workCreated("e0", "w0"), RecordingStore())
+        )
+        // Capture a candidate at a non-zero base generation, then advance Active again.
+        val stale = service.prepare(2, humanPrincipal, workCreated("e1", "w1"))
+        val ok = RecordingStore()
+        assertEquals(
+            WorkspaceCommandResult.Published(2L),
+            service.execute(2, humanPrincipal, workCreated("e2", "w2"), ok)
         )
         val store = RecordingStore()
         val result = service.execute(stale, store)
-        assertEquals(WorkspaceCommandResult.StaleCandidate(0L, 1L), result)
+        assertEquals(WorkspaceCommandResult.StaleCandidate(1L, 2L), result)
+        val staleResult = result as WorkspaceCommandResult.StaleCandidate
+        // Kotlin same-module property access can read the backing field directly; invoke the JVM
+        // getter so MutKt's getter mutation is actually exercised.
+        val baseGenerationGetter = staleResult.javaClass.getDeclaredMethod("getBaseGeneration")
+        assertEquals(1L, baseGenerationGetter.invoke(staleResult))
+        assertEquals(2L, staleResult.activeGeneration)
         assertEquals(0, store.commitCount)
-        assertEquals(listOf(WorkId("w2")), service.viewFor(humanPrincipal).works.map { it.workId })
+        assertEquals(listOf(WorkId("w0"), WorkId("w2")), service.viewFor(humanPrincipal).works.map { it.workId })
     }
 
     @Test fun a6_same_candidate_cannot_be_published_twice() {
@@ -194,6 +213,7 @@ class WorkspaceApplicationServiceTest {
         )
         val retry = service.execute(1, humanPrincipal, workCreated("e1", "w1"), store)
         assertEquals(WorkspaceCommandResult.AlreadyApplied(1L), retry)
+        assertEquals(1L, (retry as WorkspaceCommandResult.AlreadyApplied).generation)
         assertEquals(1, store.commitCount)
         assertEquals(1L, service.activeGeneration)
     }
@@ -202,13 +222,32 @@ class WorkspaceApplicationServiceTest {
         // candidate の次状態 Core は封印されており、旧互換経路から二重公開できない。
         val service = service()
         val candidate = service.prepare(1, humanPrincipal, workCreated("e1", "w1"))
+        val sealedGetter = WorkspaceCore::class.java.getDeclaredMethod("getAppendSealed\$core")
+        sealedGetter.isAccessible = true
+        assertEquals(true, sealedGetter.invoke(candidate.nextCore))
         assertFailsWith<DomainViolation> {
             candidate.nextCore.append(2, humanPrincipal, workCreated("e2", "w2"))
         }
         // 単体 WorkspaceCore の互換経路は従来どおり使える。
         val standalone = WorkspaceCore(members, verifier, allowAllPolicy)
+        assertEquals(false, sealedGetter.invoke(standalone))
         standalone.append(1, humanPrincipal, workCreated("e1", "w1"))
         assertEquals(listOf(WorkId("w1")), standalone.viewFor(humanPrincipal).works.map { it.workId })
+    }
+
+    @Test fun a6_context_read_uses_the_explicit_member_policy() {
+        val allowed = service()
+        assertTrue(allowed.canReadContextFor(humanPrincipal, BodyRef("context-1")))
+
+        val denyContextPolicy = object : AccessPolicy {
+            override fun canReadWork(memberId: MemberId, workId: WorkId) = true
+            override fun canReadDeliverable(memberId: MemberId, deliverableId: DeliverableId) = true
+            override fun canReadRound(memberId: MemberId, roundId: RoundId) = true
+            override fun canReadAcceptance(memberId: MemberId, record: AcceptanceRecord) = true
+            override fun canReadContext(memberId: MemberId, contextRef: BodyRef) = false
+        }
+        val denied = WorkspaceApplicationService(members, verifier, denyContextPolicy)
+        assertFalse(denied.canReadContextFor(humanPrincipal, BodyRef("context-1")))
     }
 
     @Test fun a6_service_projection_matches_append_and_replay_projection() {

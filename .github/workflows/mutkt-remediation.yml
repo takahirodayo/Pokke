@@ -1,0 +1,93 @@
+name: MutKt against UNIT-PROD-01 remediation
+
+on:
+  pull_request:
+    branches: [unit-prod-01-domain-contract]
+
+permissions:
+  contents: read
+
+# Isolated mutation experiment rebased onto the current UNIT-PROD-01 product snapshot.
+# Product branch build configuration remains unchanged; this PR carries experiment-only tooling.
+
+concurrency:
+  group: mutkt-remediation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clean-test:
+    name: Clean test (isolated KGP 2.1.20)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Clean test
+        run: gradle --no-daemon clean test
+      - name: Upload JUnit test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: remediation-clean-test-results
+          path: |
+            core/build/test-results/test/**
+            core/build/reports/tests/test/**
+          if-no-files-found: warn
+          retention-days: 14
+
+  mutation:
+    name: MutKt mutation (Gradle 8.11.1)
+    runs-on: ubuntu-latest
+    needs: clean-test
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Download and verify Gradle 8.11.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --retry-delay 2 \
+            -o gradle-8.11.1-bin.zip \
+            https://services.gradle.org/distributions/gradle-8.11.1-bin.zip
+          echo "f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6  gradle-8.11.1-bin.zip" | sha256sum --check
+          unzip -q gradle-8.11.1-bin.zip
+      - name: Run MutKt
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradle-8.11.1/bin/gradle --no-daemon :core:mutkt --console=plain
+      - name: Verify full mutation reports
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          report_dir="core/build/reports/mutkt"
+          find "$report_dir" -maxdepth 2 -type f -printf '%p (%s bytes)\n' | sort
+          test -s "$report_dir/mutkt.txt"
+          test -s "$report_dir/mutation-report.html"
+          test -s "$report_dir/mutation-report.json"
+      - name: Upload complete MutKt reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: remediation-mutkt-full-reports
+          path: |
+            core/build/reports/mutkt/**
+            core/build/test-results/test/**
+            core/build/reports/tests/test/**
+          if-no-files-found: error
+          retention-days: 30
