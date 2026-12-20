@@ -845,4 +845,100 @@ class RuntimeExecutorConcurrencyTest {
         assertEquals(listOf(1L, 2L), trace.outcomeSequences())
         DispatchLedgerReplay.replay(trace.loadDispatchHistory())
     }
+
+    // Outcome COMMITTED but Admission report Rejected (execute path): the
+    // report is failed by an out-of-band direct report landing first, so
+    // the Executor's own report is Rejected. The hold must be retained
+    // (EXECUTION_ERROR_UNKNOWN), the batch halted with the observation
+    // held, and neither re-dispatch nor Outcome retry may follow.
+    @Test
+    fun outcome_committed_but_report_rejected_keeps_hold_execute_path() {
+        val trace = ConcurrentTracePort()
+        val host = CountingHost()
+        val (admission, executor) = openedExecutor(trace, host)
+        val (generate, _) = generateAndCancel(admission)
+        val target = admission.snapshot().dispatchLedger[1].target!!
+        trace.afterOutcomeRecord = { record ->
+            if (record.effectSequence == 2L) {
+                // Out-of-band report wins; Executor report will reject.
+                admission.admit(
+                    RuntimeIngress.EffectDispatchReported(
+                        target, DispatchOutcome.DISPATCHED,
+                    ),
+                )
+            }
+        }
+
+        val result = executor.executeAdmitted(generate)
+        assertTrue(result.halted, "rejected report must halt the batch")
+        assertEquals(listOf(TraceAppendResult.COMMITTED), result.outcomeAppendResults)
+        assertIs<RuntimeIngress.SdkEventObserved>(result.pendingObservation)
+        assertTrue(result.observationResults.isEmpty())
+        assertEquals(1, host.count("Generate"))
+        assertEquals(listOf(1L, 2L), trace.startedSequences())
+        assertEquals(listOf(1L, 2L), trace.outcomeSequences())
+        val held = executor.unresolvedDispatches.single()
+        assertEquals(UnresolvedDispatchKind.EXECUTION_ERROR_UNKNOWN, held.kind)
+        assertEquals(DispatchOutcome.DISPATCHED, held.outcome)
+
+        trace.afterOutcomeRecord = null
+        assertTrue(executor.executeAdmitted(generate).halted)
+        assertEquals(1, host.count("Generate"), "no re-dispatch after report failure")
+        val outcomeAttempts = trace.outcomeAttempts.get()
+        assertNull(executor.retryOutcomeAppend(held.target))
+        assertEquals(outcomeAttempts, trace.outcomeAttempts.get())
+        assertEquals(listOf(1L, 2L), trace.outcomeSequences())
+        DispatchLedgerReplay.replay(trace.loadDispatchHistory())
+    }
+
+    // Same contract on the retry path: retried Outcome append COMMITTED
+    // but Admission report Rejected -- the hold is NOT released, it is
+    // converted to EXECUTION_ERROR_UNKNOWN, and a second retry appends
+    // nothing.
+    @Test
+    fun outcome_committed_but_report_rejected_keeps_hold_retry_path() {
+        val trace = ConcurrentTracePort()
+        val host = CountingHost()
+        val (admission, executor) = openedExecutor(trace, host)
+        val (generate, _) = generateAndCancel(admission)
+        trace.outcomeResultQueue += TraceAppendResult.NOT_COMMITTED
+        assertTrue(executor.executeAdmitted(generate).halted)
+        val held = executor.unresolvedDispatches.single()
+        assertEquals(
+            UnresolvedDispatchKind.OUTCOME_APPEND_NOT_COMMITTED, held.kind,
+        )
+
+        trace.afterOutcomeRecord = { record ->
+            if (record.effectSequence == 2L) {
+                admission.admit(
+                    RuntimeIngress.EffectDispatchReported(
+                        held.target, DispatchOutcome.DISPATCHED,
+                    ),
+                )
+            }
+        }
+        assertEquals(
+            TraceAppendResult.COMMITTED, executor.retryOutcomeAppend(held.target),
+        )
+        val stillHeld = executor.unresolvedDispatches.single()
+        assertEquals(
+            UnresolvedDispatchKind.EXECUTION_ERROR_UNKNOWN, stillHeld.kind,
+            "hold must be retained when the report is rejected",
+        )
+        assertEquals(1, host.count("Generate"))
+        assertEquals(listOf(1L, 2L), trace.startedSequences())
+        assertEquals(listOf(1L, 2L), trace.outcomeSequences())
+
+        trace.afterOutcomeRecord = null
+        val outcomeAttempts = trace.outcomeAttempts.get()
+        assertNull(
+            executor.retryOutcomeAppend(held.target),
+            "second retry after report failure must not append again",
+        )
+        assertEquals(outcomeAttempts, trace.outcomeAttempts.get())
+        assertTrue(executor.executeAdmitted(generate).halted)
+        assertEquals(1, host.count("Generate"), "no re-dispatch after report failure")
+        assertEquals(listOf(1L, 2L), trace.outcomeSequences())
+        DispatchLedgerReplay.replay(trace.loadDispatchHistory())
+    }
 }
