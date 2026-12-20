@@ -181,14 +181,20 @@ class RuntimeAuditP1P2Test {
         val admission = RuntimeAdmission(PipelineState(runId = run))
         admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
         var ticker = 0L
+        val sleepIntervals = mutableListOf<Long>()
         val waiter = OperationWaiter(
             admission, pollIntervalMillis = 10, maxWaitMillis = Long.MAX_VALUE,
             sleep = {
+                sleepIntervals += it
                 ticker += it * 1_000_000L
                 admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId))
             },
             tickerNanos = { ticker },
         )
         assertEquals(OperationState.SUCCEEDED, waiter.await(openId))
+        // The ceil-to-millis conversion must not overflow near
+        // Long.MAX_VALUE remaining and collapse the poll wait to 1 ms:
+        // with a huge timeout the full poll interval is used.
+        assertEquals(listOf(10L), sleepIntervals)
     }
 }
