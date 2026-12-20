@@ -4,7 +4,7 @@ on:
   push:
     branches: [unit-prod-01-domain-contract]
   pull_request:
-    branches: [main]
+    branches: [main, unit-prod-01-domain-contract]
   workflow_dispatch:
 
 permissions:
