@@ -1,4 +1,7 @@
-plugins { kotlin("jvm") }
+plugins {
+    kotlin("jvm")
+    id("io.github.rodrigotimoteo.mutkt") version "0.6.1"
+}
 kotlin { jvmToolchain(17) }
 dependencies {
     testImplementation(kotlin("test-junit5"))
