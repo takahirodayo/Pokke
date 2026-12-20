@@ -6,16 +6,16 @@ import kotlin.test.assertIs
 
 class RuntimeAdmissionTest {
     private val model = ModelRef("tiny-model", "v1")
-    private val epoch = RuntimeEpochId("epoch-1")
-    private val generation = GenerationId("generation-1")
-    private val openId = OperationId("open-1")
+    private val epoch = RuntimeEpochId(RuntimeRunId("run-local"), 1)
+    private val generation = GenerationId(RuntimeRunId("run-local"), 1)
+    private val openId = OperationId(RuntimeRunId("run-local"), 1)
 
     private fun accepted(result: RuntimeAdmissionResult): PipelineState =
         assertIs<PipelineAdmission.Accepted>(result.admission).state
 
     @Test
     fun accepted_requests_return_effects_without_executing_them() {
-        val admission = RuntimeAdmission()
+        val admission = RuntimeAdmission(PipelineState())
         val open = admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
 
         assertEquals(
@@ -43,7 +43,7 @@ class RuntimeAdmissionTest {
 
     @Test
     fun rejected_or_stale_ingress_never_emits_dispatch_instructions() {
-        val admission = RuntimeAdmission()
+        val admission = RuntimeAdmission(PipelineState())
         val rejected = admission.admit(
             RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128))
         )
@@ -58,7 +58,7 @@ class RuntimeAdmissionTest {
         val stateAfterOpenRequest = admission.snapshot()
 
         val stale = admission.admit(
-            RuntimeIngress.OpenSucceeded(RuntimeEpochId("old"), openId)
+            RuntimeIngress.OpenSucceeded(RuntimeEpochId(RuntimeRunId("run-local"), 3), openId)
         )
         assertIs<PipelineAdmission.StaleEpoch>(stale.admission)
         assertEquals(emptyList(), stale.effects)
@@ -67,7 +67,7 @@ class RuntimeAdmissionTest {
 
     @Test
     fun cancelled_terminal_ack_emits_conversation_recreation_effect() {
-        val admission = RuntimeAdmission()
+        val admission = RuntimeAdmission(PipelineState())
         accepted(admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model)))
         accepted(admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId)))
         accepted(admission.admit(RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128))))
@@ -105,7 +105,7 @@ class RuntimeAdmissionTest {
 
     @Test
     fun protocol_violation_updates_the_single_owned_state_but_emits_no_effect() {
-        val admission = RuntimeAdmission()
+        val admission = RuntimeAdmission(PipelineState())
         accepted(admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model)))
         accepted(admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId)))
         accepted(admission.admit(RuntimeIngress.GenerationRequested(epoch, generation, GenerationRequest("prompt", 128))))

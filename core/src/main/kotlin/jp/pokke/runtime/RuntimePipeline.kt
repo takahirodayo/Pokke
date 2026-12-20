@@ -7,10 +7,9 @@ package jp.pokke.runtime
  * ingress/delivery dispatchers are separate orchestration concerns and must not be
  * implemented by calling SDK APIs or observers from this reducer.
  */
-data class RuntimeEpochId(val runId: RuntimeRunId?, val local: String) {
-    constructor(value: String) : this(null, value)
-    init { require(local.isNotBlank()) }
-    val value: String get() = local
+/** Structural Epoch ID: exactly `(runId, localSequence)`; see [RuntimeIdAllocator]. */
+data class RuntimeEpochId(val runId: RuntimeRunId, val localSequence: Long) {
+    init { require(localSequence > 0) { "localSequence must be positive." } }
 }
 
 /**
@@ -108,10 +107,7 @@ data class DispatchTarget(
         require(effectOrdinal > 0)
         require(effectIndex >= 0)
         require(effectSequence > 0)
-        // An Epoch that carries a Run identity must carry this target's Run;
-        // a null-Run (legacy/local) Epoch is bound by the Gate's mandatory
-        // expected RunId instead (see DurableDispatchGate).
-        require(epoch.runId == null || epoch.runId == runId) {
+        require(epoch.runId == runId) {
             "DispatchTarget epoch Run does not match target Run."
         }
     }
@@ -178,7 +174,7 @@ data class DispatchResolutionRecord(
         ): String = canonicalSha256Hex(
             listOf(
                 "resolution-v1", resolutionId, target.runId.value,
-                target.epoch.runId?.value ?: "", target.epoch.local,
+                target.epoch.runId.value, target.epoch.localSequence.toString(),
                 target.effectOrdinal.toString(), target.effectIndex.toString(),
                 target.effectSequence.toString(), classification.name,
                 actorId, acceptanceId, reason, evidenceRefs.joinToString(","),
@@ -303,8 +299,8 @@ data class RiskAcceptanceRecord(
         ): String = canonicalSha256Hex(
             listOf(
                 "risk-acceptance-v1", approvalId, acceptanceId, resolutionId, actorId,
-                targetEpoch.runId?.value ?: "", targetEpoch.local,
-                closeOperationId.runId?.value ?: "", closeOperationId.local,
+                targetEpoch.runId.value, targetEpoch.localSequence.toString(),
+                closeOperationId.runId.value, closeOperationId.localSequence.toString(),
                 unresolvedEffectSequences.sorted().joinToString(","),
                 reason, evidenceRefs.joinToString(","),
                 issuedAtMillis.toString(), expiresAtMillis.toString(), reauthenticationRef,
@@ -683,7 +679,7 @@ object RuntimePipelineReducer {
         )
     }
 
-    private fun ingressRunIds(ingress: RuntimeIngress): List<RuntimeRunId?> = when (ingress) {
+    private fun ingressRunIds(ingress: RuntimeIngress): List<RuntimeRunId> = when (ingress) {
         is RuntimeIngress.OpenRequested -> listOf(ingress.newEpoch.runId, ingress.operationId.runId)
         is RuntimeIngress.OpenSucceeded -> listOf(ingress.epoch.runId, ingress.operationId.runId)
         is RuntimeIngress.OpenFailed -> listOf(ingress.epoch.runId, ingress.operationId.runId)
@@ -710,7 +706,7 @@ object RuntimePipelineReducer {
         ingress: RuntimeIngress,
         ordinal: AdmissionOrdinal,
     ): PipelineAdmission {
-        if (ingressRunIds(ingress).any { it != null && it != state.runId }) {
+        if (ingressRunIds(ingress).any { it != state.runId }) {
             // Restart recovery exception (P1-5): an Outcome/Resolution
             // callback whose exact target is a record restored from a
             // previous Run's authoritative history is not stale -- it is

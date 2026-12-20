@@ -20,17 +20,61 @@ value class RuntimeRunId(val value: String) {
     }
 }
 
-/** Structural ID: (runId, local). A null runId is a legacy/local-only ID. */
-data class OperationId(val runId: RuntimeRunId?, val local: String) {
-    constructor(value: String) : this(null, value)
-    init { require(local.isNotBlank()) }
-    val value: String get() = local
+/**
+ * Structural Runtime IDs: exactly `(runId, localSequence)`.
+ *
+ * There is deliberately no nullable-Run / arbitrary-String legacy form in
+ * the production contract. A callback from another Run therefore always
+ * carries a Run identity Admission can compare, and local uniqueness is a
+ * monotonic sequence minted by [RuntimeIdAllocator], never a caller-chosen
+ * string that could be reused after restart.
+ */
+data class OperationId(val runId: RuntimeRunId, val localSequence: Long) {
+    init { require(localSequence > 0) { "localSequence must be positive." } }
 }
 
-data class GenerationId(val runId: RuntimeRunId?, val local: String) {
-    constructor(value: String) : this(null, value)
-    init { require(local.isNotBlank()) }
-    val value: String get() = local
+data class GenerationId(val runId: RuntimeRunId, val localSequence: Long) {
+    init { require(localSequence > 0) { "localSequence must be positive." } }
+}
+
+/**
+ * Sole allocator for Epoch/Operation/Generation local sequences in one Run.
+ *
+ * All three ID kinds share one sequence, so a local sequence is never reused
+ * for a different kind within the Run. Allocation is serialized; after
+ * [Long.MAX_VALUE] has been minted the allocator is exhausted and every
+ * further allocation fails closed with [IllegalStateException] instead of
+ * wrapping or reusing a sequence. A restarted Runtime must use a fresh
+ * [RuntimeRunId]; sequences may then restart because the Run differs.
+ */
+class RuntimeIdAllocator(
+    val runId: RuntimeRunId,
+    firstLocalSequence: Long = 1,
+) {
+    private var nextLocalSequence: Long = firstLocalSequence
+    private var exhausted: Boolean = false
+
+    init {
+        require(firstLocalSequence > 0) { "firstLocalSequence must be positive." }
+    }
+
+    @Synchronized
+    fun nextEpochId(): RuntimeEpochId = RuntimeEpochId(runId, mint())
+
+    @Synchronized
+    fun nextOperationId(): OperationId = OperationId(runId, mint())
+
+    @Synchronized
+    fun nextGenerationId(): GenerationId = GenerationId(runId, mint())
+
+    private fun mint(): Long {
+        check(!exhausted) {
+            "Runtime local ID sequence exhausted for Run $runId; refusing reuse."
+        }
+        val minted = nextLocalSequence
+        if (minted == Long.MAX_VALUE) exhausted = true else nextLocalSequence = minted + 1
+        return minted
+    }
 }
 
 data class ModelRef(

@@ -14,15 +14,17 @@ import kotlin.test.assertTrue
  */
 class RuntimeBlockerFixTest {
     private val model = ModelRef("tiny-model", "v1", "a".repeat(64))
-    private val epoch = RuntimeEpochId("epoch-1")
-    private val openId = OperationId("open-1")
+    private val epoch = RuntimeEpochId(RuntimeRunId("run-local"), 1)
+    private val openId = OperationId(RuntimeRunId("run-local"), 1)
 
     private fun openedAdmission(
         verifier: RiskAcceptanceVerifier? = null,
         nowMillis: () -> Long = { 1_000L },
+        monotonicMillis: () -> Long = nowMillis,
     ): RuntimeAdmission {
         val admission = RuntimeAdmission(
-            PipelineState(), riskAcceptanceVerifier = verifier, nowMillis = nowMillis,
+            PipelineState(), riskAcceptanceVerifier = verifier,
+            nowMillis = nowMillis, monotonicMillis = monotonicMillis,
         )
         admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
         admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId))
@@ -54,7 +56,7 @@ class RuntimeBlockerFixTest {
     ) = RiskAcceptanceRecord.create(
         approvalId = approvalId, acceptanceId = "acceptance-1",
         resolutionId = "resolution-1", actorId = actorId,
-        targetEpoch = epoch, closeOperationId = OperationId("close-1"),
+        targetEpoch = epoch, closeOperationId = OperationId(RuntimeRunId("run-local"), 2),
         unresolvedEffectSequences = setOf(seq),
         reason = "accept unknown dispatch risk", evidenceRefs = evidenceRefs,
         issuedAtMillis = 0, expiresAtMillis = expiresAtMillis,
@@ -68,14 +70,17 @@ class RuntimeBlockerFixTest {
         val target = admission.snapshot().dispatchLedger.single().target!!
         val before = admission.snapshot()
 
-        val oldRun = target.copy(runId = RuntimeRunId("run-old"))
+        val oldRun = target.copy(
+            runId = RuntimeRunId("run-old"),
+            epoch = RuntimeEpochId(RuntimeRunId("run-old"), epoch.localSequence),
+        )
         val staleRun = admission.admit(
             RuntimeIngress.EffectDispatchReported(oldRun, DispatchOutcome.DISPATCHED)
         )
         assertIs<PipelineAdmission.StaleRun>(staleRun.admission)
         assertEquals(before, admission.snapshot())
 
-        val wrongEpoch = target.copy(epoch = RuntimeEpochId("epoch-other"))
+        val wrongEpoch = target.copy(epoch = RuntimeEpochId(RuntimeRunId("run-local"), 4))
         val staleEpoch = admission.admit(
             RuntimeIngress.EffectDispatchReported(wrongEpoch, DispatchOutcome.DISPATCHED)
         )
@@ -170,7 +175,7 @@ class RuntimeBlockerFixTest {
         assertEquals(false, gate.verifyRiskAcceptance(record))
         assertIs<PipelineAdmission.Rejected>(
             admission.admit(
-                RuntimeIngress.EmergencyCloseRequested(epoch, OperationId("close-1"), record)
+                RuntimeIngress.EmergencyCloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2), record)
             ).admission
         )
         assertEquals(TraceAppendResult.COMMITTED, gate.recordRiskAcceptance(record))
@@ -183,7 +188,7 @@ class RuntimeBlockerFixTest {
             ),
         )
         val accepted = admission.admit(
-            RuntimeIngress.EmergencyCloseRequested(epoch, OperationId("close-1"), record)
+            RuntimeIngress.EmergencyCloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2), record)
         )
         assertIs<PipelineAdmission.Accepted>(accepted.admission)
         assertTrue(record.approvalId in admission.snapshot().consumedRiskApprovalIds)
@@ -199,7 +204,7 @@ class RuntimeBlockerFixTest {
         assertIs<PipelineAdmission.Rejected>(
             expiredAdmission.admit(
                 RuntimeIngress.EmergencyCloseRequested(
-                    epoch, OperationId("close-1"),
+                    epoch, OperationId(RuntimeRunId("run-local"), 2),
                     acceptance(expiredTarget.effectSequence, expiresAtMillis = 10_000L),
                 )
             ).admission
@@ -215,7 +220,7 @@ class RuntimeBlockerFixTest {
         assertIs<PipelineAdmission.Rejected>(
             mismatchAdmission.admit(
                 RuntimeIngress.EmergencyCloseRequested(
-                    epoch, OperationId("close-1"), acceptance(mismatchTarget.effectSequence),
+                    epoch, OperationId(RuntimeRunId("run-local"), 2), acceptance(mismatchTarget.effectSequence),
                 )
             ).admission
         )
@@ -252,7 +257,7 @@ class RuntimeBlockerFixTest {
             val target = unknownTarget(admission)
             val result = admission.admit(
                 RuntimeIngress.EmergencyCloseRequested(
-                    epoch, OperationId("close-1"),
+                    epoch, OperationId(RuntimeRunId("run-local"), 2),
                     acceptance(target.effectSequence, expiresAtMillis = 10_000L),
                 ),
             )
@@ -296,6 +301,37 @@ class RuntimeBlockerFixTest {
             )
             assertTrue(admission.snapshot().hasUnresolvedForClose)
         }
+
+        // Wall-clock rollback during verification must not extend the
+        // TTL: wall time returns inside the window, but monotonic elapsed
+        // reaches the remaining TTL, so the Approval is expired.
+        var wall = 9_000L
+        var monotonic = 9_000L
+        val rollbackAdmission = openedAdmission(
+            verifier = RiskAcceptanceVerifier { rec, _ ->
+                wall = 1_000L // rollback: wall clock back inside the window
+                monotonic = 10_000L // 1_000 ms elapsed = remaining TTL
+                RiskAcceptanceVerification(
+                    true, rec.approvalId, rec.canonicalHash, rec.actorId,
+                )
+            },
+            nowMillis = { wall },
+            monotonicMillis = { monotonic },
+        )
+        val rollbackTarget = unknownTarget(rollbackAdmission)
+        val rollback = rollbackAdmission.admit(
+            RuntimeIngress.EmergencyCloseRequested(
+                epoch, OperationId(RuntimeRunId("run-local"), 2),
+                acceptance(rollbackTarget.effectSequence, expiresAtMillis = 10_000L),
+            ),
+        )
+        assertEquals(
+            AdmissionRejection.RISK_ACCEPTANCE_INVALID,
+            assertIs<PipelineAdmission.Rejected>(rollback.admission).reason,
+            "wall rollback must not extend RiskAcceptance TTL",
+        )
+        assertTrue(rollback.effects.isEmpty())
+        assertTrue(rollbackAdmission.snapshot().consumedRiskApprovalIds.isEmpty())
     }
 
     // B4: mismatched record/effect never reaches the host or the Trace.
@@ -306,12 +342,14 @@ class RuntimeBlockerFixTest {
         val trace = FakeTracePort()
         val gate = DurableDispatchGate(trace, host, RuntimeRunId("run-1"))
         val effect = RuntimeEffect.Close(
-            EffectId(AdmissionOrdinal(1), 0), epoch, OperationId("close-1"),
+            EffectId(AdmissionOrdinal(1), 0),
+            RuntimeEpochId(RuntimeRunId("run-1"), epoch.localSequence),
+            OperationId(RuntimeRunId("run-1"), 2),
         )
-        val good = DispatchTarget(RuntimeRunId("run-1"), epoch, 1, 0, 1)
+        val good = DispatchTarget(RuntimeRunId("run-1"), RuntimeEpochId(RuntimeRunId("run-1"), epoch.localSequence), 1, 0, 1)
         val mismatches = listOf(
             DispatchStartedRecord(good.copy(effectOrdinal = 2), "Close"),
-            DispatchStartedRecord(good.copy(epoch = RuntimeEpochId("epoch-x")), "Close"),
+            DispatchStartedRecord(good.copy(epoch = RuntimeEpochId(RuntimeRunId("run-1"), 5)), "Close"),
             DispatchStartedRecord(good, "Open"),
             DispatchStartedRecord(good.copy(effectIndex = 1), "Close"),
         )
@@ -331,7 +369,7 @@ class RuntimeBlockerFixTest {
     fun replay_validates_append_order_and_preserves_outcomes() {
         val runId = RuntimeRunId("run-1")
         fun target(ordinal: Long, seq: Long, run: RuntimeRunId = runId) =
-            DispatchTarget(run, epoch, ordinal, 0, seq)
+            DispatchTarget(run, RuntimeEpochId(run, epoch.localSequence), ordinal, 0, seq)
         fun started(ordinal: Long, seq: Long, run: RuntimeRunId = runId) =
             DispatchHistoryEntry.Started(
                 DispatchStartedRecord(target(ordinal, seq, run), "Open")
@@ -444,10 +482,12 @@ class RuntimeBlockerFixTest {
     @Test
     fun gate_and_outcome_append_results_are_individually_surfaced() {
         val effect = RuntimeEffect.Close(
-            EffectId(AdmissionOrdinal(1), 0), epoch, OperationId("close-1"),
+            EffectId(AdmissionOrdinal(1), 0),
+            RuntimeEpochId(RuntimeRunId("run-1"), epoch.localSequence),
+            OperationId(RuntimeRunId("run-1"), 2),
         )
         val started = DispatchStartedRecord(
-            DispatchTarget(RuntimeRunId("run-1"), epoch, 1, 0, 1), "Close",
+            DispatchTarget(RuntimeRunId("run-1"), RuntimeEpochId(RuntimeRunId("run-1"), epoch.localSequence), 1, 0, 1), "Close",
         )
         for ((append, expected) in listOf(
             TraceAppendResult.NOT_COMMITTED to DurableDispatchResult.NotCommitted,
@@ -487,7 +527,7 @@ class RuntimeBlockerFixTest {
     // B7: explicit discard facts, failed-state discard, Error propagation.
     @Test
     fun delivery_failure_discards_queued_tickets_explicitly_and_error_propagates() {
-        val generation = GenerationId("generation-1")
+        val generation = GenerationId(RuntimeRunId("run-local"), 1)
         fun ticket(ordinal: Long, text: String) = DeliveryTicket(
             DeliveryId(AdmissionOrdinal(ordinal)), epoch, generation,
             GenerationEvent.TokenDelta(generation, text),

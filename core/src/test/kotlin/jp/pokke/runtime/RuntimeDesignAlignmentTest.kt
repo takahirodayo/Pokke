@@ -13,10 +13,10 @@ import kotlin.test.assertTrue
  */
 class RuntimeDesignAlignmentTest {
     private val model = ModelRef("tiny-model", "v1", "a".repeat(64))
-    private val epoch = RuntimeEpochId("epoch-1")
-    private val openId = OperationId("open-1")
+    private val epoch = RuntimeEpochId(RuntimeRunId("run-local"), 1)
+    private val openId = OperationId(RuntimeRunId("run-local"), 1)
 
-    private fun acceptance(seq: Long, closeId: OperationId = OperationId("close-1")) =
+    private fun acceptance(seq: Long, closeId: OperationId = OperationId(RuntimeRunId("run-local"), 2)) =
         RiskAcceptanceRecord.create(
             approvalId = "approval-1", acceptanceId = "acceptance-1",
             resolutionId = "resolution-1", actorId = "human-1",
@@ -53,7 +53,7 @@ class RuntimeDesignAlignmentTest {
         // No verifier: fail closed even with a well-formed record.
         val (noVerifier, seq1) = admissionWithUnknown(null)
         val rejected = noVerifier.admit(
-            RuntimeIngress.EmergencyCloseRequested(epoch, OperationId("close-1"), acceptance(seq1))
+            RuntimeIngress.EmergencyCloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2), acceptance(seq1))
         )
         assertEquals(
             AdmissionRejection.RISK_ACCEPTANCE_INVALID,
@@ -65,7 +65,7 @@ class RuntimeDesignAlignmentTest {
         val (wrongRecord, seq2) = admissionWithUnknown(verifier { it.approvalId == "other" })
         assertIs<PipelineAdmission.Rejected>(
             wrongRecord.admit(
-                RuntimeIngress.EmergencyCloseRequested(epoch, OperationId("close-1"), acceptance(seq2))
+                RuntimeIngress.EmergencyCloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2), acceptance(seq2))
             ).admission
         )
 
@@ -73,20 +73,20 @@ class RuntimeDesignAlignmentTest {
         val (mismatch, seq3) = admissionWithUnknown(verifier { true })
         assertIs<PipelineAdmission.Rejected>(
             mismatch.admit(
-                RuntimeIngress.EmergencyCloseRequested(epoch, OperationId("close-1"), acceptance(seq3 + 99))
+                RuntimeIngress.EmergencyCloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2), acceptance(seq3 + 99))
             ).admission
         )
         assertIs<PipelineAdmission.Rejected>(
             mismatch.admit(
                 RuntimeIngress.EmergencyCloseRequested(
-                    epoch, OperationId("close-1"), acceptance(seq3, OperationId("close-x")),
+                    epoch, OperationId(RuntimeRunId("run-local"), 2), acceptance(seq3, OperationId(RuntimeRunId("run-local"), 4)),
                 )
             ).admission
         )
 
         // Verified exact record: accepted, Close effect emitted.
         val accepted = mismatch.admit(
-            RuntimeIngress.EmergencyCloseRequested(epoch, OperationId("close-1"), acceptance(seq3))
+            RuntimeIngress.EmergencyCloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2), acceptance(seq3))
         )
         assertIs<PipelineAdmission.Accepted>(accepted.admission)
         assertIs<RuntimeEffect.Close>(accepted.effects.single())
@@ -96,7 +96,7 @@ class RuntimeDesignAlignmentTest {
     fun trace_replay_reconstructs_ledger_watermark_and_next_sequence() {
         val runId = RuntimeRunId("run-1")
         fun target(ordinal: Long, seq: Long) =
-            DispatchTarget(runId, epoch, ordinal, 0, seq)
+            DispatchTarget(runId, RuntimeEpochId(runId, epoch.localSequence), ordinal, 0, seq)
         val history = DispatchHistory(
             entries = listOf(
                 DispatchHistoryEntry.Started(DispatchStartedRecord(target(1, 1), "Open")),
@@ -139,7 +139,7 @@ class RuntimeDesignAlignmentTest {
             DispatchLedgerReplay.replay(
                 DispatchHistory(entries = listOf(
                     DispatchHistoryEntry.Started(
-                        DispatchStartedRecord(DispatchTarget(runId, epoch, 1, 0, 2), "Open")
+                        DispatchStartedRecord(DispatchTarget(runId, RuntimeEpochId(runId, epoch.localSequence), 1, 0, 2), "Open")
                     )
                 ))
             )
@@ -149,11 +149,11 @@ class RuntimeDesignAlignmentTest {
             DispatchLedgerReplay.replay(
                 DispatchHistory(entries = listOf(
                     DispatchHistoryEntry.Started(
-                        DispatchStartedRecord(DispatchTarget(runId, epoch, 1, 0, 1), "Open")
+                        DispatchStartedRecord(DispatchTarget(runId, RuntimeEpochId(runId, epoch.localSequence), 1, 0, 1), "Open")
                     ),
                     DispatchHistoryEntry.Outcome(
                         DispatchOutcomeRecord(
-                            DispatchTarget(runId, epoch, 2, 0, 2), DispatchOutcome.DISPATCHED,
+                            DispatchTarget(runId, RuntimeEpochId(runId, epoch.localSequence), 2, 0, 2), DispatchOutcome.DISPATCHED,
                         )
                     ),
                 ))
@@ -164,16 +164,16 @@ class RuntimeDesignAlignmentTest {
             DispatchLedgerReplay.replay(
                 DispatchHistory(entries = listOf(
                     DispatchHistoryEntry.Started(
-                        DispatchStartedRecord(DispatchTarget(runId, epoch, 1, 0, 1), "Open")
+                        DispatchStartedRecord(DispatchTarget(runId, RuntimeEpochId(runId, epoch.localSequence), 1, 0, 1), "Open")
                     ),
                     DispatchHistoryEntry.Outcome(
                         DispatchOutcomeRecord(
-                            DispatchTarget(runId, epoch, 1, 0, 1), DispatchOutcome.DISPATCHED,
+                            DispatchTarget(runId, RuntimeEpochId(runId, epoch.localSequence), 1, 0, 1), DispatchOutcome.DISPATCHED,
                         )
                     ),
                     DispatchHistoryEntry.Resolution(
                         DispatchResolutionRecord.create(
-                            "resolution-1", DispatchTarget(runId, epoch, 1, 0, 1),
+                            "resolution-1", DispatchTarget(runId, RuntimeEpochId(runId, epoch.localSequence), 1, 0, 1),
                             ResolutionClassification.CONFIRMED_DISPATCHED,
                             "human-1", "acceptance-1", "verified", listOf("evidence-1"),
                         )
@@ -187,7 +187,7 @@ class RuntimeDesignAlignmentTest {
     fun gate_exception_is_commit_unknown_and_outcome_append_is_explicit() {
         var executed = false
         val host = RuntimeHostBoundary { executed = true; null }
-        val effect = RuntimeEffect.Close(EffectId(AdmissionOrdinal(1), 0), epoch, OperationId("close-1"))
+        val effect = RuntimeEffect.Close(EffectId(AdmissionOrdinal(1), 0), RuntimeEpochId(RuntimeRunId("run-1"), epoch.localSequence), OperationId(RuntimeRunId("run-1"), 2))
         val throwing = object : RuntimeTracePort {
             override fun appendDispatchStarted(record: DispatchStartedRecord): TraceAppendResult =
                 throw IllegalStateException("store down")
@@ -202,7 +202,7 @@ class RuntimeDesignAlignmentTest {
             DurableDispatchGate(throwing, host, RuntimeRunId("run-1"))
                 .dispatch(
                     DispatchStartedRecord(
-                        DispatchTarget(RuntimeRunId("run-1"), epoch, 1, 0, 1), "Close",
+                        DispatchTarget(RuntimeRunId("run-1"), RuntimeEpochId(RuntimeRunId("run-1"), epoch.localSequence), 1, 0, 1), "Close",
                     ), effect,
                 ),
         )
@@ -213,7 +213,7 @@ class RuntimeDesignAlignmentTest {
     fun delivery_callbacks_run_outside_dispatcher_lock() {
         val seen = mutableListOf<String>()
         lateinit var dispatcher: DeliveryDispatcher
-        val generation = GenerationId("generation-1")
+        val generation = GenerationId(RuntimeRunId("run-local"), 1)
         val second = DeliveryTicket(
             DeliveryId(AdmissionOrdinal(2)), epoch, generation,
             GenerationEvent.TokenDelta(generation, "b"),
@@ -265,8 +265,8 @@ class RuntimeDesignAlignmentTest {
                 DispatchOutcome.DISPATCHED,
             )
         )
-        admission.admit(RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
-        admission.admit(RuntimeIngress.CloseSucceeded(OperationId("close-1")))
+        admission.admit(RuntimeIngress.CloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2)))
+        admission.admit(RuntimeIngress.CloseSucceeded(OperationId(RuntimeRunId("run-local"), 2)))
         assertEquals(1, notifications.size, "unsubscribed listener must not be notified")
     }
 }

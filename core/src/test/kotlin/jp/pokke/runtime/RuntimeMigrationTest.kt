@@ -9,9 +9,9 @@ import kotlin.test.assertTrue
 /** Migration tests for the 21 legacy Lifecycle/Gate tests (#4/#17 covered elsewhere). */
 class RuntimeMigrationTest {
     private val model = ModelRef("tiny-model", "v1", "a".repeat(64))
-    private val epoch = RuntimeEpochId("epoch-1")
-    private val generation = GenerationId("generation-1")
-    private val openId = OperationId("open-1")
+    private val epoch = RuntimeEpochId(RuntimeRunId("run-local"), 1)
+    private val generation = GenerationId(RuntimeRunId("run-local"), 1)
+    private val openId = OperationId(RuntimeRunId("run-local"), 1)
     private val request = GenerationRequest("prompt", 128)
 
     private fun accepted(state: PipelineState, ingress: RuntimeIngress): PipelineState =
@@ -53,10 +53,10 @@ class RuntimeMigrationTest {
     fun duplicate_open_and_mismatched_open_success_are_rejected() {
         var state = accepted(PipelineState(), RuntimeIngress.OpenRequested(epoch, openId, model))
         assertIs<PipelineAdmission.Rejected>(
-            RuntimePipelineReducer.reduce(state, RuntimeIngress.OpenRequested(epoch, OperationId("open-2"), model))
+            RuntimePipelineReducer.reduce(state, RuntimeIngress.OpenRequested(epoch, OperationId(RuntimeRunId("run-local"), 3), model))
         )
         assertIs<PipelineAdmission.ProtocolViolation>(
-            RuntimePipelineReducer.reduce(state, RuntimeIngress.OpenSucceeded(epoch, OperationId("open-x")))
+            RuntimePipelineReducer.reduce(state, RuntimeIngress.OpenSucceeded(epoch, OperationId(RuntimeRunId("run-local"), 5)))
         )
         // Generation before open confirmation is rejected (fresh state).
         state = accepted(PipelineState(), RuntimeIngress.OpenRequested(epoch, openId, model))
@@ -71,7 +71,7 @@ class RuntimeMigrationTest {
         assertIs<PipelineAdmission.Rejected>(
             RuntimePipelineReducer.reduce(
                 state,
-                RuntimeIngress.GenerationRequested(epoch, GenerationId("generation-2"), request),
+                RuntimeIngress.GenerationRequested(epoch, GenerationId(RuntimeRunId("run-local"), 2), request),
             )
         )
         assertIs<PipelineAdmission.Rejected>(
@@ -93,7 +93,7 @@ class RuntimeMigrationTest {
         assertIs<PipelineAdmission.Rejected>(
             RuntimePipelineReducer.reduce(
                 state,
-                RuntimeIngress.GenerationRequested(epoch, GenerationId("generation-2"), request),
+                RuntimeIngress.GenerationRequested(epoch, GenerationId(RuntimeRunId("run-local"), 2), request),
             )
         )
     }
@@ -110,13 +110,13 @@ class RuntimeMigrationTest {
         assertIs<PipelineAdmission.Rejected>(
             RuntimePipelineReducer.reduce(
                 state,
-                RuntimeIngress.GenerationRequested(epoch, GenerationId("generation-2"), request),
+                RuntimeIngress.GenerationRequested(epoch, GenerationId(RuntimeRunId("run-local"), 2), request),
             )
         )
         assertIs<PipelineAdmission.ProtocolViolation>(
             RuntimePipelineReducer.reduce(
                 state,
-                RuntimeIngress.ConversationResetSucceeded(epoch, GenerationId("generation-x"), RuntimeEpochId("epoch-2")),
+                RuntimeIngress.ConversationResetSucceeded(epoch, GenerationId(RuntimeRunId("run-local"), 3), RuntimeEpochId(RuntimeRunId("run-local"), 2)),
             )
         )
     }
@@ -139,17 +139,17 @@ class RuntimeMigrationTest {
         assertIs<PipelineAdmission.Rejected>(
             RuntimePipelineReducer.reduce(
                 state,
-                RuntimeIngress.OpenRequested(RuntimeEpochId("epoch-2"), OperationId("open-2"), model),
+                RuntimeIngress.OpenRequested(RuntimeEpochId(RuntimeRunId("run-local"), 2), OperationId(RuntimeRunId("run-local"), 3), model),
             )
         )
         state = accepted(
             reportPendingDispatches(state),
-            RuntimeIngress.CloseRequested(epoch, OperationId("close-1")),
+            RuntimeIngress.CloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2)),
         )
-        state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId("close-1")))
+        state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId(RuntimeRunId("run-local"), 2)))
         state = accepted(
             state,
-            RuntimeIngress.OpenRequested(RuntimeEpochId("epoch-2"), OperationId("open-2"), model),
+            RuntimeIngress.OpenRequested(RuntimeEpochId(RuntimeRunId("run-local"), 2), OperationId(RuntimeRunId("run-local"), 3), model),
         )
         assertEquals(PipelinePhase.INITIALIZING, state.phase)
     }
@@ -164,7 +164,7 @@ class RuntimeMigrationTest {
         assertIs<PipelineAdmission.Rejected>(
             RuntimePipelineReducer.reduce(
                 next,
-                RuntimeIngress.GenerationRequested(epoch, GenerationId("generation-2"), request),
+                RuntimeIngress.GenerationRequested(epoch, GenerationId(RuntimeRunId("run-local"), 2), request),
             )
         )
     }
@@ -192,11 +192,11 @@ class RuntimeMigrationTest {
     @Test
     fun mismatched_close_success_is_rejected() {
         var state = reportPendingDispatches(opened())
-        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
+        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2)))
         assertIs<PipelineAdmission.Rejected>(
-            RuntimePipelineReducer.reduce(state, RuntimeIngress.CloseSucceeded(OperationId("close-x")))
+            RuntimePipelineReducer.reduce(state, RuntimeIngress.CloseSucceeded(OperationId(RuntimeRunId("run-local"), 4)))
         )
-        state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId("close-1")))
+        state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId(RuntimeRunId("run-local"), 2)))
         assertEquals(PipelinePhase.CLOSED, state.phase)
         assertEquals(null, state.model)
     }
@@ -204,24 +204,24 @@ class RuntimeMigrationTest {
     @Test
     fun close_failed_rejects_reopen_and_foreign_epoch_retry() {
         var state = reportPendingDispatches(opened())
-        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
+        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2)))
         state = accepted(
             state,
-            RuntimeIngress.CloseFailed(OperationId("close-1"), RuntimeFailure(RuntimeErrorCode.CLOSE_FAILED)),
+            RuntimeIngress.CloseFailed(OperationId(RuntimeRunId("run-local"), 2), RuntimeFailure(RuntimeErrorCode.CLOSE_FAILED)),
         )
         assertEquals(PipelinePhase.FAULTED, state.phase)
         // Reopen rejected while CloseFailed unresolved.
         assertIs<PipelineAdmission.Rejected>(
             RuntimePipelineReducer.reduce(
                 state,
-                RuntimeIngress.OpenRequested(RuntimeEpochId("epoch-2"), OperationId("open-2"), model),
+                RuntimeIngress.OpenRequested(RuntimeEpochId(RuntimeRunId("run-local"), 2), OperationId(RuntimeRunId("run-local"), 3), model),
             )
         )
         // Retry against a foreign epoch is stale, not accepted.
         assertIs<PipelineAdmission.StaleEpoch>(
             RuntimePipelineReducer.reduce(
                 state,
-                RuntimeIngress.CloseRequested(RuntimeEpochId("epoch-9"), OperationId("close-2")),
+                RuntimeIngress.CloseRequested(RuntimeEpochId(RuntimeRunId("run-local"), 6), OperationId(RuntimeRunId("run-local"), 6)),
             )
         )
         // Retry against the invalidated epoch is allowed once the failed
@@ -229,7 +229,7 @@ class RuntimeMigrationTest {
         // normal Close).
         state = accepted(
             reportPendingDispatches(state),
-            RuntimeIngress.CloseRequested(epoch, OperationId("close-2")),
+            RuntimeIngress.CloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 6)),
         )
         assertEquals(PipelinePhase.CLOSING, state.phase)
     }
@@ -308,7 +308,7 @@ class RuntimeMigrationTest {
         val stale = RuntimePipelineReducer.reduce(
             state,
             RuntimeIngress.SdkEventObserved(
-                RuntimeEpochId("epoch-old"),
+                RuntimeEpochId(RuntimeRunId("run-local"), 7),
                 GenerationEvent.TokenDelta(generation, "x"),
             ),
         )
@@ -319,7 +319,7 @@ class RuntimeMigrationTest {
             state,
             RuntimeIngress.SdkEventObserved(
                 epoch,
-                GenerationEvent.TokenDelta(GenerationId("generation-x"), "x"),
+                GenerationEvent.TokenDelta(GenerationId(RuntimeRunId("run-local"), 3), "x"),
             ),
         )
         assertIs<PipelineAdmission.ProtocolViolation>(violation)
@@ -381,7 +381,7 @@ class RuntimeMigrationTest {
         val threads = (1..8).map { i ->
             Thread {
                 results += admission.admit(
-                    RuntimeIngress.GenerationRequested(epoch, GenerationId("generation-$i"), request)
+                    RuntimeIngress.GenerationRequested(epoch, GenerationId(RuntimeRunId("run-local"), 100L + i), request)
                 ).admission
             }
         }
@@ -442,7 +442,7 @@ class RuntimeMigrationTest {
         admission.admit(RuntimeIngress.EffectDispatchReported(target, DispatchOutcome.UNKNOWN))
         assertEquals(seq, admission.snapshot().dispatchWatermark)
         assertTrue(admission.snapshot().hasUnresolvedDispatchUnknown)
-        val blocked = admission.admit(RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
+        val blocked = admission.admit(RuntimeIngress.CloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2)))
         assertEquals(
             AdmissionRejection.DISPATCH_UNKNOWN_PENDING,
             assertIs<PipelineAdmission.Rejected>(blocked.admission).reason,
@@ -451,11 +451,11 @@ class RuntimeMigrationTest {
         // Emergency close requires a bound, independently verified RiskAcceptanceRecord.
         val emergency = admission.admit(
             RuntimeIngress.EmergencyCloseRequested(
-                epoch, OperationId("close-1"),
+                epoch, OperationId(RuntimeRunId("run-local"), 2),
                 RiskAcceptanceRecord.create(
                     approvalId = "approval-1", acceptanceId = "acceptance-1",
                     resolutionId = "resolution-1", actorId = "human-1",
-                    targetEpoch = epoch, closeOperationId = OperationId("close-1"),
+                    targetEpoch = epoch, closeOperationId = OperationId(RuntimeRunId("run-local"), 2),
                     unresolvedEffectSequences = setOf(seq),
                     reason = "accept unknown dispatch risk",
                     evidenceRefs = listOf("evidence-1"),
@@ -485,10 +485,10 @@ class RuntimeMigrationTest {
     fun stale_run_callback_is_rejected_state_neutral() {
         val runId = RuntimeRunId("run-1")
         val state = PipelineState(runId = runId)
-        val oldEpoch = RuntimeEpochId(RuntimeRunId("run-0"), "epoch-1")
+        val oldEpoch = RuntimeEpochId(RuntimeRunId("run-0"), 1)
         val result = RuntimePipelineReducer.reduce(
             state,
-            RuntimeIngress.OpenRequested(oldEpoch, OperationId(RuntimeRunId("run-0"), "open-1"), model),
+            RuntimeIngress.OpenRequested(oldEpoch, OperationId(RuntimeRunId("run-0"), 1), model),
         )
         assertIs<PipelineAdmission.StaleRun>(result)
         assertEquals(state, result.state)
@@ -501,7 +501,7 @@ class RuntimeMigrationTest {
         var now = 0L
         val waiter = OperationWaiter(
             admission, pollIntervalMillis = 10, maxWaitMillis = 30,
-            sleep = { now += it }, nowMillis = { now },
+            sleep = { now += it }, tickerNanos = { now * 1_000_000L },
         )
         assertEquals(OperationState.PENDING, waiter.await(openId))
         assertEquals(OperationState.PENDING, admission.operationState(openId))
@@ -513,9 +513,9 @@ class RuntimeMigrationTest {
     fun dispatch_started_must_commit_before_effect_execution() {
         var executed = false
         val host = RuntimeHostBoundary { executed = true; null }
-        val effect = RuntimeEffect.Close(EffectId(AdmissionOrdinal(1), 0), epoch, OperationId("close-1"))
+        val effect = RuntimeEffect.Close(EffectId(AdmissionOrdinal(1), 0), RuntimeEpochId(RuntimeRunId("run-1"), epoch.localSequence), OperationId(RuntimeRunId("run-1"), 2))
         val started = DispatchStartedRecord(
-            DispatchTarget(RuntimeRunId("run-1"), epoch, 1, 0, 1), "Close",
+            DispatchTarget(RuntimeRunId("run-1"), RuntimeEpochId(RuntimeRunId("run-1"), epoch.localSequence), 1, 0, 1), "Close",
         )
         val failingTrace = FakeTracePort(appendResult = TraceAppendResult.NOT_COMMITTED)
         val result = DurableDispatchGate(failingTrace, host, RuntimeRunId("run-1")).dispatch(started, effect)

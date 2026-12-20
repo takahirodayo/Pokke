@@ -16,10 +16,10 @@ import kotlin.test.assertTrue
  */
 class RuntimeP0P1FixTest {
     private val model = ModelRef("tiny-model", "v1", "a".repeat(64))
-    private val epoch = RuntimeEpochId("epoch-1")
-    private val openId = OperationId("open-1")
-    private val generation = GenerationId("generation-1")
     private val run1 = RuntimeRunId("run-1")
+    private val epoch = RuntimeEpochId(run1, 1)
+    private val openId = OperationId(run1, 1)
+    private val generation = GenerationId(run1, 1)
 
     /** Host that records every call kind and answers Open/Generate. */
     private fun recordingHost(
@@ -83,7 +83,7 @@ class RuntimeP0P1FixTest {
     private fun acceptance(
         seqs: Set<Long>,
         targetEpoch: RuntimeEpochId = epoch,
-        closeId: OperationId = OperationId("close-1"),
+        closeId: OperationId = OperationId(run1, 2),
         approvalId: String = "approval-1",
     ) = RiskAcceptanceRecord.create(
         approvalId = approvalId, acceptanceId = "acceptance-1",
@@ -191,7 +191,7 @@ class RuntimeP0P1FixTest {
         val (admission, executor) = openedExecutor(trace, recordingHost(calls))
         val batch = generateAndCancelBatch(admission)
         val fabricated = RuntimeEffect.Close(
-            EffectId(AdmissionOrdinal(99), 0), epoch, OperationId("close-x"),
+            EffectId(AdmissionOrdinal(99), 0), epoch, OperationId(run1, 4),
         )
         val result = executor.executeAdmitted(
             batch.copy(effects = listOf(fabricated) + batch.effects),
@@ -360,11 +360,11 @@ class RuntimeP0P1FixTest {
     fun pending_report_bars_close_and_emergency_binds_complete_set() {
         val trace = FakeTracePort()
         val gate = DurableDispatchGate(
-            trace, RuntimeHostBoundary { null }, RuntimeRunId("run-local"),
+            trace, RuntimeHostBoundary { null }, run1,
         )
         var capturedContext: RiskAcceptanceVerificationContext? = null
         val admission = RuntimeAdmission(
-            PipelineState(),
+            PipelineState(runId = run1),
             riskAcceptanceVerifier = RiskAcceptanceVerifier { record, context ->
                 capturedContext = context
                 gate.riskAcceptanceVerifier().verify(record, context)
@@ -379,7 +379,7 @@ class RuntimeP0P1FixTest {
 
         // Normal Close cannot bypass the pending report.
         val blocked = admission.admit(
-            RuntimeIngress.CloseRequested(epoch, OperationId("close-1")),
+            RuntimeIngress.CloseRequested(epoch, OperationId(run1, 2)),
         )
         assertEquals(
             AdmissionRejection.DISPATCH_UNKNOWN_PENDING,
@@ -400,7 +400,7 @@ class RuntimeP0P1FixTest {
         assertIs<PipelineAdmission.Rejected>(
             admission.admit(
                 RuntimeIngress.EmergencyCloseRequested(
-                    epoch, OperationId("close-1"), wrongSet,
+                    epoch, OperationId(run1, 2), wrongSet,
                 ),
             ).admission,
         )
@@ -412,7 +412,7 @@ class RuntimeP0P1FixTest {
         assertEquals(TraceAppendResult.COMMITTED, gate.recordRiskAcceptance(exact))
         val emergency = admission.admit(
             RuntimeIngress.EmergencyCloseRequested(
-                epoch, OperationId("close-1"), exact,
+                epoch, OperationId(run1, 2), exact,
             ),
         )
         assertIs<PipelineAdmission.Accepted>(emergency.admission)
@@ -452,13 +452,13 @@ class RuntimeP0P1FixTest {
         )
         assertEquals(setOf(1L, 2L), mixed.snapshot().unresolvedForCloseEffectSequences)
         assertIs<PipelineAdmission.Rejected>(
-            mixed.admit(RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
+            mixed.admit(RuntimeIngress.CloseRequested(epoch, OperationId(run1, 2)))
                 .admission,
         )
         assertIs<PipelineAdmission.Rejected>(
             mixed.admit(
                 RuntimeIngress.EmergencyCloseRequested(
-                    epoch, OperationId("close-1"), acceptance(setOf(1L)),
+                    epoch, OperationId(run1, 2), acceptance(setOf(1L)),
                 ),
             ).admission,
         )
@@ -466,7 +466,7 @@ class RuntimeP0P1FixTest {
         assertIs<PipelineAdmission.Accepted>(
             mixed.admit(
                 RuntimeIngress.EmergencyCloseRequested(
-                    epoch, OperationId("close-1"),
+                    epoch, OperationId(run1, 2),
                     acceptance(setOf(1L, 2L), approvalId = "approval-3"),
                 ),
             ).admission,
@@ -482,19 +482,19 @@ class RuntimeP0P1FixTest {
         val gate = DurableDispatchGate(
             trace, RuntimeHostBoundary { executed = true; null }, run1,
         )
-        // Epoch carries no Run identity (legacy/local ID).
+        // Record belongs to a foreign Run; Gate expected Run is run1.
         val effect = RuntimeEffect.Close(
-            EffectId(AdmissionOrdinal(1), 0), epoch, OperationId("close-1"),
+            EffectId(AdmissionOrdinal(1), 0), epoch, OperationId(run1, 2),
         )
         val wrongRun = DispatchStartedRecord(
-            DispatchTarget(RuntimeRunId("run-other"), epoch, 1, 0, 1), "Close",
+            DispatchTarget(RuntimeRunId("run-other"), RuntimeEpochId(RuntimeRunId("run-other"), epoch.localSequence), 1, 0, 1), "Close",
         )
         assertEquals(DurableDispatchResult.BindingMismatch, gate.dispatch(wrongRun, effect))
         assertEquals(false, executed)
         assertTrue(trace.started.isEmpty())
 
         val rightRun = DispatchStartedRecord(
-            DispatchTarget(run1, epoch, 1, 0, 1), "Close",
+            DispatchTarget(run1, RuntimeEpochId(run1, epoch.localSequence), 1, 0, 1), "Close",
         )
         assertIs<DurableDispatchResult.Executed>(gate.dispatch(rightRun, effect))
         assertEquals(true, executed)
@@ -502,7 +502,7 @@ class RuntimeP0P1FixTest {
         // A target whose Epoch carries a different Run cannot be built.
         assertFailsWith<IllegalArgumentException> {
             DispatchTarget(
-                run1, RuntimeEpochId(RuntimeRunId("run-other"), "epoch-1"), 1, 0, 1,
+                run1, RuntimeEpochId(RuntimeRunId("run-other"), 1), 1, 0, 1,
             )
         }
         // Executor refuses a Gate bound to a different Run than Admission.
@@ -542,8 +542,8 @@ class RuntimeP0P1FixTest {
             setOf(2L), restored.admission.snapshot().unresolvedForCloseEffectSequences,
         )
 
-        val epoch2 = RuntimeEpochId(run2, "epoch-2")
-        val open2 = OperationId(run2, "open-2")
+        val epoch2 = RuntimeEpochId(run2, 2)
+        val open2 = OperationId(run2, 3)
         val opened = restored.admitAndExecute(
             RuntimeIngress.OpenRequested(epoch2, open2, model),
         )
@@ -558,7 +558,7 @@ class RuntimeP0P1FixTest {
         )
 
         // Old-Run unresolved bars normal Close in the new Run.
-        val close2 = OperationId(run2, "close-2")
+        val close2 = OperationId(run2, 6)
         val blocked = restored.admission.admit(
             RuntimeIngress.CloseRequested(epoch2, close2),
         )
@@ -619,7 +619,7 @@ class RuntimeP0P1FixTest {
     @Test
     fun replay_global_sequence_across_runs_and_run_reversion_fails() {
         val run2 = RuntimeRunId("run-2")
-        val epoch2 = RuntimeEpochId(run2, "epoch-2")
+        val epoch2 = RuntimeEpochId(run2, 2)
         fun target(run: RuntimeRunId, ep: RuntimeEpochId, ordinal: Long, seq: Long) =
             DispatchTarget(run, ep, ordinal, 0, seq)
         val history = DispatchHistory(

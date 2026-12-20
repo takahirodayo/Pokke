@@ -38,8 +38,15 @@ SDK, model, device, and real Provider durability remain separately gated.
   (below); Resolution never auto re-dispatches. Watermark is the largest
   EffectSequence with all Dispatch reports accepted up to it; it does not
   imply execution success or resolution.
-- Structural IDs embed a Runtime Run ID generated at startup and renewed on
-  restart; previous-run callbacks are rejected as StaleRun.
+- Structural IDs are exactly `(runId, localSequence)` for Epoch, Operation,
+  and Generation (P1-1): no nullable-Run or arbitrary-String legacy form
+  exists in the production contract. `RuntimeIdAllocator` is the sole
+  allocator, sharing one monotonic local sequence across the three kinds
+  within a Run; after `Long.MAX_VALUE` it is exhausted and further
+  allocation fails closed instead of wrapping/reusing. The Run ID is
+  generated at startup and renewed on restart (sequences may then restart);
+  any foreign-Run Epoch/Operation/Generation ingress is rejected as
+  StaleRun, state-neutral.
 - Automatic Runtime tool calling is prohibited at the contract boundary.
 - `DeliveryDispatcher` invokes observer/ack/failure/discard callbacks outside
   its internal lock; reentrant and cross-thread dispatch is queued and
@@ -47,7 +54,12 @@ SDK, model, device, and real Provider durability remain separately gated.
   queued ticket is drained with an explicit `onDeliveryDiscarded` fact (never
   silently cleared), later tickets in the failed state are discarded the
   same way, and no ticket is redelivered. JVM Error drains/discards queued
-  tickets explicitly and then propagates.
+  tickets explicitly and then propagates; the ticket current at the Error
+  is neither acknowledged nor reported failed/discarded (its consumption is
+  unknown and invoking another callback during a JVM Error is unsafe) and
+  is retained explicitly as `DeliveryDispatcher.unresolvedTicket` --
+  fail-closed pending for caller reconciliation, never silently dropped or
+  redelivered (P1-2).
 
 ## Dispatch ledger vs Trace/EventStore (durability boundary)
 
@@ -73,8 +85,9 @@ only.
   ordinary port exceptions prohibit execution (no blind retry; JVM Error
   propagates). The Gate's `expectedRunId` is mandatory: every
   DispatchStarted record must belong to that Run, so a direct Gate caller
-  cannot pair a null-Run (legacy/local) Epoch Effect with another Run's
-  record, and the Executor requires the Gate Run to equal the Admission
+  cannot pair an Epoch Effect from another Run with that Run's record
+  (Epoch IDs always carry their Run), and the Executor requires the Gate
+  Run to equal the Admission
   Run. The Executor then appends the Outcome and reports it back to
   Admission; host exceptions record UNKNOWN, never FAILED.
 - Executor halt / reconciliation (P0-1): Gate NotCommitted / CommitUnknown /
@@ -208,7 +221,11 @@ canonicalHash) — not a free-form string.
   the state transition: a verification that straddles the expiry (clock
   at or after `expiresAtMillis` when the verifier confirms; exactly at
   expiry is already expired) is rejected `RISK_ACCEPTANCE_INVALID` with
-  no Close effect and no one-shot Approval consumption. It also requires
+  no Close effect and no one-shot Approval consumption. The re-check uses
+  both clocks: wall time must remain in the epoch-millis window and
+  monotonic elapsed time since the pre-check must stay below the TTL
+  remaining at the pre-check, so a wall-clock rollback during
+  verification cannot extend the Approval. It also requires
   a `RiskAcceptanceVerifier` whose result binds approvalId,
   canonicalHash, and actorId exactly. The Trace-backed adapter
   (`DurableDispatchGate.riskAcceptanceVerifier()`) confirms the exact record
@@ -229,7 +246,11 @@ re-query after subscribing, wake on notification for the same OperationId
 (monitor wait when no sleep is injected), re-query at the finite poll
 interval if a notification is lost, and a final query at timeout. Terminal
 determination is by re-query only. Unsubscribe happens on exit. Listener
-exceptions are isolated in Admission and never affect state.
+exceptions are isolated in Admission and never affect state. Elapsed time
+uses a monotonic ticker (`System.nanoTime` by default), never the wall
+clock; no deadline is computed by addition -- elapsed is a signed ticker
+difference compared with a saturated timeout, so ticker wraparound and
+huge timeouts cannot overflow into an expired deadline (P2-1).
 
 ## Legacy test migration mapping (old 21 -> existing 2 + new 19)
 

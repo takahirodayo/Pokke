@@ -29,10 +29,10 @@ import kotlin.test.fail
  */
 class RuntimeExecutorConcurrencyTest {
     private val model = ModelRef("tiny-model", "v1", "a".repeat(64))
-    private val epoch = RuntimeEpochId("epoch-1")
-    private val openId = OperationId("open-1")
-    private val generation = GenerationId("generation-1")
     private val run1 = RuntimeRunId("run-1")
+    private val epoch = RuntimeEpochId(run1, 1)
+    private val openId = OperationId(run1, 1)
+    private val generation = GenerationId(run1, 1)
 
     /**
      * Thread-safe Trace fake. Hooks run OUTSIDE the fake's lock, before the
@@ -786,7 +786,7 @@ class RuntimeExecutorConcurrencyTest {
             )
         }
         val gate = DurableDispatchGate(trace, host, run1)
-        val target = DispatchTarget(run1, epoch, 1, 0, 1)
+        val target = DispatchTarget(run1, RuntimeEpochId(run1, epoch.localSequence), 1, 0, 1)
         val record = DispatchStartedRecord(target, "Generate")
         val effect = RuntimeEffect.Generate(
             EffectId(AdmissionOrdinal(1), 0), epoch, generation,

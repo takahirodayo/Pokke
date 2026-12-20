@@ -6,9 +6,9 @@ import kotlin.test.assertIs
 
 class RuntimePipelineReducerTest {
     private val model = ModelRef("tiny-model", "v1", "a".repeat(64))
-    private val epoch = RuntimeEpochId("epoch-1")
-    private val generation = GenerationId("generation-1")
-    private val openId = OperationId("open-1")
+    private val epoch = RuntimeEpochId(RuntimeRunId("run-local"), 1)
+    private val generation = GenerationId(RuntimeRunId("run-local"), 1)
+    private val openId = OperationId(RuntimeRunId("run-local"), 1)
 
     private fun opened(): PipelineState {
         var state = PipelineState()
@@ -144,7 +144,7 @@ class RuntimePipelineReducerTest {
         )
         assertEquals(PipelinePhase.RESET_REQUIRED, state.phase)
 
-        val nextEpoch = RuntimeEpochId("epoch-2")
+        val nextEpoch = RuntimeEpochId(RuntimeRunId("run-local"), 2)
         state = accepted(
             state,
             RuntimeIngress.ConversationResetSucceeded(epoch, generation, nextEpoch),
@@ -159,7 +159,7 @@ class RuntimePipelineReducerTest {
         val state = opened()
         val result = RuntimePipelineReducer.reduce(
             state,
-            RuntimeIngress.GenerationRequested(RuntimeEpochId("old-epoch"), generation, GenerationRequest("prompt", 128)),
+            RuntimeIngress.GenerationRequested(RuntimeEpochId(RuntimeRunId("run-local"), 8), generation, GenerationRequest("prompt", 128)),
         )
         assertIs<PipelineAdmission.StaleEpoch>(result)
         assertEquals(state, result.state)
@@ -210,7 +210,7 @@ class RuntimePipelineReducerTest {
         val state = reportPendingDispatches(opened())
         val closing = accepted(
             state,
-            RuntimeIngress.CloseRequested(epoch, OperationId("close-1")),
+            RuntimeIngress.CloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2)),
         )
         assertEquals(PipelinePhase.CLOSING, closing.phase)
         assertEquals(null, closing.epoch)
@@ -225,7 +225,7 @@ class RuntimePipelineReducerTest {
 
         val closed = accepted(
             closing,
-            RuntimeIngress.CloseSucceeded(OperationId("close-1")),
+            RuntimeIngress.CloseSucceeded(OperationId(RuntimeRunId("run-local"), 2)),
         )
         assertEquals(PipelinePhase.CLOSED, closed.phase)
         assertEquals(epoch, closed.invalidatedEpoch)
@@ -314,32 +314,32 @@ class RuntimePipelineReducerTest {
     @Test
     fun operation_generation_and_epoch_ids_cannot_be_reused_after_close_and_reopen() {
         var state = reportPendingDispatches(opened())
-        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-unique")))
-        state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId("close-unique")))
+        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 7)))
+        state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId(RuntimeRunId("run-local"), 7)))
 
         val reusedOpen = RuntimePipelineReducer.reduce(
             state,
-            RuntimeIngress.OpenRequested(RuntimeEpochId("epoch-2"), openId, model),
+            RuntimeIngress.OpenRequested(RuntimeEpochId(RuntimeRunId("run-local"), 2), openId, model),
         )
         assertIs<PipelineAdmission.Rejected>(reusedOpen)
         assertEquals(AdmissionRejection.IDENTIFIER_REUSED, reusedOpen.reason)
 
         val freshOpen = accepted(
             state,
-            RuntimeIngress.OpenRequested(RuntimeEpochId("epoch-2"), OperationId("open-2"), model),
+            RuntimeIngress.OpenRequested(RuntimeEpochId(RuntimeRunId("run-local"), 2), OperationId(RuntimeRunId("run-local"), 3), model),
         )
         val ready = accepted(
             freshOpen,
-            RuntimeIngress.OpenSucceeded(RuntimeEpochId("epoch-2"), OperationId("open-2")),
+            RuntimeIngress.OpenSucceeded(RuntimeEpochId(RuntimeRunId("run-local"), 2), OperationId(RuntimeRunId("run-local"), 3)),
         )
         val closing = accepted(
             reportPendingDispatches(ready),
-            RuntimeIngress.CloseRequested(RuntimeEpochId("epoch-2"), OperationId("close-2")),
+            RuntimeIngress.CloseRequested(RuntimeEpochId(RuntimeRunId("run-local"), 2), OperationId(RuntimeRunId("run-local"), 6)),
         )
-        val closed = accepted(closing, RuntimeIngress.CloseSucceeded(OperationId("close-2")))
+        val closed = accepted(closing, RuntimeIngress.CloseSucceeded(OperationId(RuntimeRunId("run-local"), 6)))
         val epochReuse = RuntimePipelineReducer.reduce(
             closed,
-            RuntimeIngress.OpenRequested(epoch, OperationId("open-3"), model),
+            RuntimeIngress.OpenRequested(epoch, OperationId(RuntimeRunId("run-local"), 8), model),
         )
         assertIs<PipelineAdmission.Rejected>(epochReuse)
         assertEquals(AdmissionRejection.IDENTIFIER_REUSED, epochReuse.reason)
@@ -368,7 +368,7 @@ class RuntimePipelineReducerTest {
 
         val nextGeneration = accepted(
             state,
-            RuntimeIngress.GenerationRequested(epoch, GenerationId("generation-2"), GenerationRequest("prompt", 128)),
+            RuntimeIngress.GenerationRequested(epoch, GenerationId(RuntimeRunId("run-local"), 2), GenerationRequest("prompt", 128)),
         )
         // DeliveryIds are minted by the reducer from the AdmissionOrdinal, so a
         // later generation structurally receives a fresh ID; callers cannot
@@ -378,7 +378,7 @@ class RuntimePipelineReducerTest {
                 nextGeneration,
                 RuntimeIngress.SdkEventObserved(
                     epoch,
-                    GenerationEvent.Started(GenerationId("generation-2")),
+                    GenerationEvent.Started(GenerationId(RuntimeRunId("run-local"), 2)),
                 ),
             )
         )
@@ -391,11 +391,11 @@ class RuntimePipelineReducerTest {
     @Test
     fun failed_close_can_be_retried_without_reviving_invalidated_epoch() {
         var state = reportPendingDispatches(opened())
-        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-first")))
+        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 9)))
         state = accepted(
             state,
             RuntimeIngress.CloseFailed(
-                OperationId("close-first"),
+                OperationId(RuntimeRunId("run-local"), 9),
                 RuntimeFailure(RuntimeErrorCode.CLOSE_FAILED),
             ),
         )
@@ -407,7 +407,7 @@ class RuntimePipelineReducerTest {
         // its PENDING_REPORT record is unresolved-for-close.
         val retry = accepted(
             reportPendingDispatches(state),
-            RuntimeIngress.CloseRequested(epoch, OperationId("close-retry")),
+            RuntimeIngress.CloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 10)),
         )
         assertEquals(PipelinePhase.CLOSING, retry.phase)
         assertEquals(null, retry.epoch)
@@ -420,7 +420,7 @@ class RuntimePipelineReducerTest {
         assertIs<PipelineAdmission.StaleEpoch>(stale)
         assertEquals(retry, stale.state)
 
-        val closed = accepted(retry, RuntimeIngress.CloseSucceeded(OperationId("close-retry")))
+        val closed = accepted(retry, RuntimeIngress.CloseSucceeded(OperationId(RuntimeRunId("run-local"), 10)))
         assertEquals(PipelinePhase.CLOSED, closed.phase)
         assertEquals(epoch, closed.invalidatedEpoch)
     }
@@ -441,12 +441,12 @@ class RuntimePipelineReducerTest {
         state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id))
         state = accepted(state, RuntimeIngress.DeliveryAcknowledged(epoch, state.pendingDeliveries.first().id))
 
-        val epoch2 = RuntimeEpochId("epoch-2")
+        val epoch2 = RuntimeEpochId(RuntimeRunId("run-local"), 2)
         state = accepted(
             state,
             RuntimeIngress.ConversationResetSucceeded(epoch, generation, epoch2),
         )
-        val generation2 = GenerationId("generation-2")
+        val generation2 = GenerationId(RuntimeRunId("run-local"), 2)
         state = accepted(state, RuntimeIngress.GenerationRequested(epoch2, generation2, GenerationRequest("prompt", 128)))
         state = accepted(
             state,

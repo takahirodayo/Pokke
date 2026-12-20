@@ -248,8 +248,8 @@ object DispatchLedgerReplay {
                         "Conflicting RiskAcceptance ApprovalId reuse ${record.approvalId}."
                     }
                     riskApprovals[record.approvalId] = record
-                    record.targetEpoch.runId?.let { historyRunIds += it }
-                    record.closeOperationId.runId?.let { historyRunIds += it }
+                    historyRunIds += record.targetEpoch.runId
+                    historyRunIds += record.closeOperationId.runId
                 }
             }
         }
@@ -352,8 +352,8 @@ class DurableDispatchGate(
     /**
      * Mandatory expected Run identity (P1-4). Every DispatchStarted record
      * must belong to this Run, so even a direct Gate caller cannot pair an
-     * Effect whose Epoch carries no Run identity (legacy/local ID) with a
-     * record from another Run. RuntimeEffectExecutor additionally requires
+     * Effect from another Run with a record from this Run (Epoch IDs
+     * always carry their Run identity). RuntimeEffectExecutor additionally requires
      * this to equal its Admission's Run.
      */
     val expectedRunId: RuntimeRunId,
@@ -423,7 +423,7 @@ class DurableDispatchGate(
             record.target.effectId == effectId &&
             record.target.epoch == epoch &&
             record.target.runId == expectedRunId &&
-            (epoch.runId == null || epoch.runId == expectedRunId)
+            epoch.runId == expectedRunId
     }
 
     /**

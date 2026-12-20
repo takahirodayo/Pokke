@@ -143,12 +143,18 @@ fun interface RiskAcceptanceVerifier {
  * RiskAcceptance TTL window [issuedAtMillis, expiresAtMillis) is checked
  * before verification and re-checked after the verifier returns, under
  * the admission lock atomically with the transition, so a verification
- * that straddles the expiry cannot authorise the close.
+ * that straddles the expiry cannot authorise the close. The post-verifier
+ * re-check uses both clocks: the wall clock must still be inside the
+ * epoch-millis window, and monotonic elapsed time since the pre-check
+ * must be below the TTL remaining at the pre-check -- so a wall-clock
+ * rollback during verification cannot extend the Approval, and a
+ * wall-clock jump forward still expires it.
  */
 class RuntimeAdmission(
     initialState: PipelineState = PipelineState(runId = RuntimeRunId.generate()),
     private val riskAcceptanceVerifier: RiskAcceptanceVerifier? = null,
     private val nowMillis: () -> Long = { System.currentTimeMillis() },
+    private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private var currentState: PipelineState = initialState
     private val listeners = mutableSetOf<(RuntimeOperationNotification) -> Unit>()
@@ -177,6 +183,7 @@ class RuntimeAdmission(
         if (ingress is RuntimeIngress.EmergencyCloseRequested) {
             val record = ingress.riskAcceptance
             val now = nowMillis()
+            val monotonicStart = monotonicMillis()
             val context = RiskAcceptanceVerificationContext(
                 targetEpoch = ingress.epoch,
                 closeOperationId = ingress.operationId,
@@ -211,14 +218,19 @@ class RuntimeAdmission(
                 )
             }
             // Post-verifier TTL re-check, atomic with the state
-            // transition under the admission lock: if the clock reached
-            // expiresAtMillis while the verifier was confirming the
-            // record (exactly at expiry is already expired), the
-            // RiskAcceptance is expired and EmergencyClose must not
-            // execute or consume the one-shot Approval.
+            // transition under the admission lock: if either clock reached
+            // expiry while the verifier was confirming the record (exactly
+            // at expiry is already expired), the RiskAcceptance is expired
+            // and EmergencyClose must not execute or consume the one-shot
+            // Approval. Monotonic elapsed is compared with the TTL that
+            // remained at the pre-check, so wall-clock rollback during
+            // verification cannot extend validity.
             val result = synchronized(this) {
+                val remainingAtStart = record.expiresAtMillis - now
+                val monotonicElapsed = monotonicMillis() - monotonicStart
                 if (nowMillis() !in
-                    record.issuedAtMillis until record.expiresAtMillis
+                    record.issuedAtMillis until record.expiresAtMillis ||
+                    monotonicElapsed < 0 || monotonicElapsed >= remainingAtStart
                 ) {
                     return RuntimeAdmissionResult(
                         PipelineAdmission.Rejected(
@@ -306,13 +318,21 @@ class RuntimeAdmission(
  * affecting correctness because polling remains as fallback. Ending a wait
  * while Pending never changes the Operation to Failed. Interval/timeout
  * values are injected; no concrete values are fixed here.
+ *
+ * Time source (P2-1): elapsed time is measured with a monotonic ticker
+ * ([tickerNanos], default [System.nanoTime]), never the wall clock, so
+ * clock adjustments cannot shorten or extend a wait. No deadline instant
+ * is computed by addition; elapsed time is a signed ticker difference
+ * (overflow-safe for any wait far below 2^63 ns) compared against a
+ * saturated timeout, so huge [maxWaitMillis] values cannot wrap into an
+ * already-expired deadline.
  */
 class OperationWaiter(
     private val admission: RuntimeAdmission,
     private val pollIntervalMillis: Long,
     private val maxWaitMillis: Long,
     private val sleep: ((Long) -> Unit)? = null,
-    private val nowMillis: () -> Long = { System.currentTimeMillis() },
+    private val tickerNanos: () -> Long = System::nanoTime,
 ) {
     init {
         require(pollIntervalMillis > 0)
@@ -336,16 +356,25 @@ class OperationWaiter(
             if (notifiedId == operationId) wake.signal()
         }
         try {
-            val deadline = nowMillis() + maxWaitMillis
+            val startNanos = tickerNanos()
+            // Saturate instead of overflowing: a timeout beyond the
+            // representable nanosecond range simply never expires here.
+            val timeoutNanos =
+                if (maxWaitMillis > Long.MAX_VALUE / NANOS_PER_MILLI) Long.MAX_VALUE
+                else maxWaitMillis * NANOS_PER_MILLI
             while (true) {
                 // Re-query after subscribing, on notification, and each poll.
                 val state = admission.operationState(operationId)
                 if (state != null && state != OperationState.PENDING) return state
-                if (nowMillis() >= deadline) {
+                val elapsedNanos = tickerNanos() - startNanos
+                if (elapsedNanos >= timeoutNanos) {
                     // Final query at timeout; Pending stays Pending.
                     return admission.operationState(operationId)
                 }
-                val waitMillis = minOf(pollIntervalMillis, maxOf(1L, deadline - nowMillis()))
+                val remainingNanos = timeoutNanos - elapsedNanos
+                val remainingMillis =
+                    (remainingNanos + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI
+                val waitMillis = minOf(pollIntervalMillis, maxOf(1L, remainingMillis))
                 if (sleep != null) wake.awaitClearing(waitMillis, sleep) else wake.await(waitMillis)
             }
         } finally {
@@ -357,9 +386,9 @@ class OperationWaiter(
      * Notification wake-up: with no injected sleep, [await] blocks on a
      * monitor and a notification wakes it immediately for re-query; the poll
      * interval bounds the wait if a notification is lost. An injected sleep
-     * (tests/fake clock) is used instead and notifications are re-checked on
-     * the next loop iteration. Either way the signal never substitutes for
-     * re-querying authoritative state.
+     * (tests/fake ticker) is used instead and notifications are re-checked
+     * on the next loop iteration. Either way the signal never substitutes
+     * for re-querying authoritative state.
      */
     private class WakeSignal {
         private var signalled = false
@@ -380,5 +409,9 @@ class OperationWaiter(
             if (!already) sleep(millis)
             synchronized(this) { signalled = false }
         }
+    }
+
+    private companion object {
+        const val NANOS_PER_MILLI: Long = 1_000_000L
     }
 }

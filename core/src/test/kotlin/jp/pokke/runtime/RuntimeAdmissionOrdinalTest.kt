@@ -14,9 +14,9 @@ import kotlin.test.assertNull
  */
 class RuntimeAdmissionOrdinalTest {
     private val model = ModelRef("tiny-model", "v1")
-    private val epoch = RuntimeEpochId("epoch-1")
-    private val generation = GenerationId("generation-1")
-    private val openId = OperationId("open-1")
+    private val epoch = RuntimeEpochId(RuntimeRunId("run-local"), 1)
+    private val generation = GenerationId(RuntimeRunId("run-local"), 1)
+    private val openId = OperationId(RuntimeRunId("run-local"), 1)
 
     private fun accepted(state: PipelineState, ingress: RuntimeIngress): PipelineState =
         assertIs<PipelineAdmission.Accepted>(
@@ -104,18 +104,18 @@ class RuntimeAdmissionOrdinalTest {
     @Test
     fun ordinal_is_not_reset_by_close_and_reopen() {
         var state = reportPendingDispatches(opened())
-        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId("close-1")))
-        state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId("close-1")))
+        state = accepted(state, RuntimeIngress.CloseRequested(epoch, OperationId(RuntimeRunId("run-local"), 2)))
+        state = accepted(state, RuntimeIngress.CloseSucceeded(OperationId(RuntimeRunId("run-local"), 2)))
         assertEquals(PipelinePhase.CLOSED, state.phase)
         // OpenRequested, OpenSucceeded, EffectDispatchReported,
         // CloseRequested, CloseSucceeded consumed 1..5.
         assertEquals(AdmissionOrdinal(6), state.nextAdmissionOrdinal)
 
-        val epoch2 = RuntimeEpochId("epoch-2")
+        val epoch2 = RuntimeEpochId(RuntimeRunId("run-local"), 2)
         val reopened = assertIs<PipelineAdmission.Accepted>(
             RuntimePipelineReducer.reduce(
                 state,
-                RuntimeIngress.OpenRequested(epoch2, OperationId("open-2"), model),
+                RuntimeIngress.OpenRequested(epoch2, OperationId(RuntimeRunId("run-local"), 3), model),
             )
         )
         assertEquals(AdmissionOrdinal(6), reopened.admissionOrdinal)
@@ -124,7 +124,7 @@ class RuntimeAdmissionOrdinalTest {
 
     @Test
     fun effect_ids_are_unique_across_transitions_and_within_one_transition() {
-        val admission = RuntimeAdmission()
+        val admission = RuntimeAdmission(PipelineState())
         val open = admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
         admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId))
         val generate = admission.admit(

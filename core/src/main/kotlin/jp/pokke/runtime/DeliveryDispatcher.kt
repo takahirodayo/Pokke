@@ -18,6 +18,17 @@ package jp.pokke.runtime
  * cleared and none is redelivered. Ordinary exceptions are reported this
  * way; JVM Error still drains/discards queued tickets explicitly and then
  * propagates to the caller.
+ *
+ * JVM Error current-ticket contract (P1-2): the ticket being delivered when
+ * an Error escapes the observer/ack callback is neither acknowledged nor
+ * reported failed/discarded -- invoking another callback while handling a
+ * JVM Error (e.g. OutOfMemoryError) is not safe, and whether the observer
+ * actually consumed the event is unknown. That ticket is therefore kept
+ * explicitly as [unresolvedTicket] (fail-closed pending, never silently
+ * dropped, never redelivered) for the caller/reconciliation to resolve
+ * after catching the Error. Queued and later tickets are still discarded
+ * explicitly as above, and [unresolvedTicket] is retained for the
+ * dispatcher's lifetime.
  */
 class DeliveryDispatcher(
     private val observer: (GenerationEvent) -> Unit,
@@ -29,6 +40,15 @@ class DeliveryDispatcher(
     private val queue = ArrayDeque<DeliveryTicket>()
     private var delivering = false
     private var failed = false
+    private var unresolved: DeliveryTicket? = null
+
+    /**
+     * Ticket whose delivery outcome is unknown because a JVM Error escaped
+     * while it was current; see the class contract. Null unless that
+     * happened. It receives no Ack/Failed/Discarded callback.
+     */
+    val unresolvedTicket: DeliveryTicket?
+        get() = synchronized(lock) { unresolved }
 
     fun dispatch(ticket: DeliveryTicket) {
         val discardImmediately = synchronized(lock) {
@@ -61,6 +81,9 @@ class DeliveryDispatcher(
                 // Drain queued tickets for explicit discard; never clear silently.
                 val queued = synchronized(lock) {
                     failed = true
+                    // Error path: current ticket stays explicitly unresolved
+                    // (no Ack/Failed/Discarded callback; see class contract).
+                    if (failure is Error && unresolved == null) unresolved = next
                     val drained = queue.toList()
                     queue.clear()
                     drained
