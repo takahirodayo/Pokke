@@ -501,7 +501,7 @@ class DurableDispatchGate(
                 record.targetEpoch == context.targetEpoch &&
                 record.closeOperationId == context.closeOperationId &&
                 record.unresolvedEffectSequences == context.unresolvedEffectSequences &&
-                context.nowMillis in record.deadline.issuedAtEpochMillis until record.deadline.expiresAtEpochMillis
+                record.deadline.runId == expectedRunId && context.monotonicMillis in record.deadline
             RiskAcceptanceVerification(
                 verified = ok,
                 approvalId = record.approvalId,
@@ -1139,7 +1139,7 @@ class RuntimeEffectExecutor(
             trace: RuntimeTracePort,
             host: RuntimeHostBoundary,
             newRunId: RuntimeRunId = RuntimeRunId.generate(),
-            nowMillis: () -> Long = { System.currentTimeMillis() },
+            monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000L },
         ): RuntimeEffectExecutor {
             val gate = DurableDispatchGate(trace, host, newRunId)
             val replayed = gate.restoreLedger()
@@ -1157,7 +1157,7 @@ class RuntimeEffectExecutor(
                     consumedRiskApprovalIds = replayed.consumedRiskApprovalIds,
                 ),
                 riskAcceptanceVerifier = gate.riskAcceptanceVerifier(),
-                nowMillis = nowMillis,
+                monotonicMillis = monotonicMillis,
             )
             return RuntimeEffectExecutor(admission, gate)
         }

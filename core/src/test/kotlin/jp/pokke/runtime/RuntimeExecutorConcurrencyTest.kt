@@ -138,7 +138,7 @@ class RuntimeExecutorConcurrencyTest {
         val admission = RuntimeAdmission(
             PipelineState(runId = run1),
             riskAcceptanceVerifier = gate.riskAcceptanceVerifier(),
-            nowMillis = { 1_000L },
+            monotonicMillis = { 1_000L },
         )
         val executor = RuntimeEffectExecutor(admission, gate)
         val result = executor.admitAndExecute(
@@ -861,7 +861,7 @@ class RuntimeExecutorConcurrencyTest {
         val admission = RuntimeAdmission(
             PipelineState(runId = run1),
             riskAcceptanceVerifier = gate.riskAcceptanceVerifier(),
-            nowMillis = { 1_000L },
+            monotonicMillis = { 1_000L },
         )
         val executor = RuntimeEffectExecutor(admission, gate)
         val error = SimulatedJvmError()

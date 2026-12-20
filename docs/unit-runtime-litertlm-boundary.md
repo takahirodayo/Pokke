@@ -206,7 +206,7 @@ only.
 `EmergencyCloseRequested` carries a typed `RiskAcceptanceRecord`
 (approvalId, acceptanceId, resolutionId, actorId, targetEpoch,
 closeOperationId, unresolvedEffectSequences, reason, evidenceRefs,
-typed `RiskAcceptanceDeadline` with a fixed five-minute TTL (expiry derived from issuance, never caller-extended), reauthenticationRef, construction-verified
+typed `RiskAcceptanceDeadline` (ProcessRun-bound, fixed five-minute monotonic TTL; expiry derived from monotonic issuance, never caller-extended, wall clock irrelevant), reauthenticationRef, construction-verified
 canonicalHash) — not a free-form string.
 
 - Reducer binding check: targetEpoch and closeOperationId must match the
@@ -218,17 +218,16 @@ canonicalHash) — not a free-form string.
   unconsumed (consumed ids are recorded in state); otherwise
   `RISK_ACCEPTANCE_INVALID` with state unchanged. The Admission verifier
   context binds the same complete set.
-- Independent verification: `RuntimeAdmission` checks the TTL window
-  `[deadline.issuedAtEpochMillis, deadline.expiresAtEpochMillis)` (fixed five minutes) before verification and re-checks
+- Independent verification: `RuntimeAdmission` checks the typed deadline
+  (this Run, `[issuedMonotonicMillis, expiresMonotonicMillis)`, fixed five
+  minutes) before verification and re-checks
   it after the verifier returns, under the admission lock atomically with
   the state transition: a verification that straddles the expiry (clock
   at or after `expiresAtMillis` when the verifier confirms; exactly at
   expiry is already expired) is rejected `RISK_ACCEPTANCE_INVALID` with
   no Close effect and no one-shot Approval consumption. The re-check uses
-  both clocks: wall time must remain in the epoch-millis window and
-  monotonic elapsed time since the pre-check must stay below the TTL
-  remaining at the pre-check, so a wall-clock rollback during
-  verification cannot extend the Approval. It also requires
+  monotonic time only: wall-clock changes cannot extend or shorten
+  validity, and a previous Run's deadline is never valid in a new Run. It also requires
   a `RiskAcceptanceVerifier` whose result binds approvalId,
   canonicalHash, and actorId exactly. The Trace-backed adapter
   (`DurableDispatchGate.riskAcceptanceVerifier()`) confirms the exact record

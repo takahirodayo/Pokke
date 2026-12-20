@@ -140,15 +140,15 @@ class RuntimeAuditP1P2Test {
     // derived from issuance and cannot be caller-extended.
     @Test
     fun risk_acceptance_deadline_is_typed_and_fixed_five_minutes() {
-        val deadline = RiskAcceptanceDeadline(issuedAtEpochMillis = 1_000L)
+        val deadline = RiskAcceptanceDeadline(run, issuedMonotonicMillis = 1_000L)
         assertEquals(300_000L, RiskAcceptanceDeadline.TTL_MILLIS)
-        assertEquals(301_000L, deadline.expiresAtEpochMillis)
+        assertEquals(301_000L, deadline.expiresMonotonicMillis)
         assertTrue(1_000L in deadline)
         assertTrue(300_999L in deadline)
         assertTrue(301_000L !in deadline)
         assertTrue(999L !in deadline)
         assertFailsWith<IllegalArgumentException> {
-            RiskAcceptanceDeadline(Long.MAX_VALUE)
+            RiskAcceptanceDeadline(run, Long.MAX_VALUE)
         }
     }
 

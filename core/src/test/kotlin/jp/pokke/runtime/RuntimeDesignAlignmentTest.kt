@@ -24,7 +24,9 @@ class RuntimeDesignAlignmentTest {
             unresolvedEffectSequences = setOf(seq),
             reason = "accept unknown dispatch risk",
             evidenceRefs = listOf("evidence-1"),
-            deadline = RiskAcceptanceDeadline(System.currentTimeMillis()),
+            deadline = RiskAcceptanceDeadline(
+                RuntimeRunId("run-local"), System.nanoTime() / 1_000_000L,
+            ),
             reauthenticationRef = "reauth-1",
         )
 

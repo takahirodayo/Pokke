@@ -97,7 +97,7 @@ data class RiskAcceptanceVerificationContext(
     val targetEpoch: RuntimeEpochId,
     val closeOperationId: OperationId,
     val unresolvedEffectSequences: Set<Long>,
-    val nowMillis: Long,
+    val monotonicMillis: Long,
 )
 
 /**
@@ -140,20 +140,17 @@ fun interface RiskAcceptanceVerifier {
  * (e.g. DurableDispatchGate.verifyRiskAcceptance). With no verifier, or a
  * false/throwing verifier, EmergencyClose is rejected fail-closed; a
  * self-asserted record alone is never sufficient at this boundary. The
- * RiskAcceptance TTL window [deadline.issuedAtEpochMillis, deadline.expiresAtEpochMillis) is checked
+ * RiskAcceptance TTL is the typed [RiskAcceptanceDeadline]: fixed five
+ * minutes of ProcessRun-monotonic time, bound to this Run. It is checked
  * before verification and re-checked after the verifier returns, under
  * the admission lock atomically with the transition, so a verification
- * that straddles the expiry cannot authorise the close. The post-verifier
- * re-check uses both clocks: the wall clock must still be inside the
- * epoch-millis window, and monotonic elapsed time since the pre-check
- * must be below the TTL remaining at the pre-check -- so a wall-clock
- * rollback during verification cannot extend the Approval, and a
- * wall-clock jump forward still expires it.
+ * that straddles the expiry cannot authorise the close. Wall-clock time
+ * plays no part, so clock changes cannot extend or shorten validity, and
+ * a previous Run's deadline is never valid here.
  */
 class RuntimeAdmission(
     initialState: PipelineState = PipelineState(runId = RuntimeRunId.generate()),
     private val riskAcceptanceVerifier: RiskAcceptanceVerifier? = null,
-    private val nowMillis: () -> Long = { System.currentTimeMillis() },
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private var currentState: PipelineState = initialState
@@ -182,8 +179,7 @@ class RuntimeAdmission(
     fun admit(ingress: RuntimeIngress): RuntimeAdmissionResult {
         if (ingress is RuntimeIngress.EmergencyCloseRequested) {
             val record = ingress.riskAcceptance
-            val now = nowMillis()
-            val monotonicStart = monotonicMillis()
+            val monotonicNow = monotonicMillis()
             val context = RiskAcceptanceVerificationContext(
                 targetEpoch = ingress.epoch,
                 closeOperationId = ingress.operationId,
@@ -191,16 +187,18 @@ class RuntimeAdmission(
                 // unresolved-for-close set the Reducer checks
                 // (PENDING_REPORT + UNKNOWN_UNRESOLVED).
                 unresolvedEffectSequences = snapshot().unresolvedForCloseEffectSequences,
-                nowMillis = now,
+                monotonicMillis = monotonicNow,
             )
             val verified = try {
-                // TTL window [deadline.issuedAtEpochMillis, deadline.expiresAtEpochMillis) is checked
-                // here before verification; one-shot consumption in the
-                // Reducer state; recording/authority/reauth by the verifier.
-                // This pre-check alone is not sufficient: verification can
-                // straddle the expiry, so the TTL is re-checked after the
-                // verifier returns, under the admission lock below.
-                now in record.deadline &&
+                // Typed fixed-five-minute monotonic deadline, bound to
+                // this Run, checked here before verification; one-shot
+                // consumption in the Reducer state; recording/authority/
+                // reauth by the verifier. This pre-check alone is not
+                // sufficient: verification can straddle the expiry, so the
+                // deadline is re-checked after the verifier returns, under
+                // the admission lock below.
+                record.deadline.runId == snapshot().runId &&
+                    monotonicNow in record.deadline &&
                     riskAcceptanceVerifier?.verify(record, context)?.let { result ->
                         result.verified &&
                             result.approvalId == record.approvalId &&
@@ -217,20 +215,15 @@ class RuntimeAdmission(
                     )
                 )
             }
-            // Post-verifier TTL re-check, atomic with the state
-            // transition under the admission lock: if either clock reached
-            // expiry while the verifier was confirming the record (exactly
-            // at expiry is already expired), the RiskAcceptance is expired
-            // and EmergencyClose must not execute or consume the one-shot
-            // Approval. Monotonic elapsed is compared with the TTL that
-            // remained at the pre-check, so wall-clock rollback during
-            // verification cannot extend validity.
+            // Post-verifier deadline re-check, atomic with the state
+            // transition under the admission lock: if monotonic time
+            // reached expiry while the verifier was confirming the record
+            // (exactly at expiry is already expired), the RiskAcceptance
+            // is expired and EmergencyClose must not execute or consume
+            // the one-shot Approval.
             val result = synchronized(this) {
-                val remainingAtStart = record.deadline.expiresAtEpochMillis - now
-                val monotonicElapsed = monotonicMillis() - monotonicStart
-                if (nowMillis() !in
-                    record.deadline.issuedAtEpochMillis until record.deadline.expiresAtEpochMillis ||
-                    monotonicElapsed < 0 || monotonicElapsed >= remainingAtStart
+                if (record.deadline.runId != currentState.runId ||
+                    monotonicMillis() !in record.deadline
                 ) {
                     return RuntimeAdmissionResult(
                         PipelineAdmission.Rejected(
@@ -372,8 +365,9 @@ class OperationWaiter(
                     return admission.operationState(operationId)
                 }
                 val remainingNanos = timeoutNanos - elapsedNanos
-                val remainingMillis =
-                    (remainingNanos + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI
+                // Overflow-safe ceil: never add to a near-MAX remaining.
+                val remainingMillis = remainingNanos / NANOS_PER_MILLI +
+                    if (remainingNanos % NANOS_PER_MILLI == 0L) 0L else 1L
                 val waitMillis = minOf(pollIntervalMillis, maxOf(1L, remainingMillis))
                 if (sleep != null) wake.awaitClearing(waitMillis, sleep) else wake.await(waitMillis)
             }

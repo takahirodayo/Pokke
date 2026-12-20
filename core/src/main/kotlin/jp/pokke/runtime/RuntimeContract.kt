@@ -29,12 +29,25 @@ value class RuntimeRunId(val value: String) {
  * monotonic sequence minted by [RuntimeIdAllocator], never a caller-chosen
  * string that could be reused after restart.
  */
-data class OperationId(val runId: RuntimeRunId, val localSequence: Long) {
+/**
+ * Constructors are internal: outside this module IDs can only be minted by
+ * [RuntimeIdAllocator], so the sole-allocator contract cannot be bypassed
+ * by pairing an arbitrary Run with a chosen sequence.
+ */
+class OperationId internal constructor(val runId: RuntimeRunId, val localSequence: Long) {
     init { require(localSequence > 0) { "localSequence must be positive." } }
+    override fun equals(other: Any?): Boolean =
+        other is OperationId && runId == other.runId && localSequence == other.localSequence
+    override fun hashCode(): Int = 31 * runId.hashCode() + localSequence.hashCode()
+    override fun toString(): String = "OperationId(runId=$runId, localSequence=$localSequence)"
 }
 
-data class GenerationId(val runId: RuntimeRunId, val localSequence: Long) {
+class GenerationId internal constructor(val runId: RuntimeRunId, val localSequence: Long) {
     init { require(localSequence > 0) { "localSequence must be positive." } }
+    override fun equals(other: Any?): Boolean =
+        other is GenerationId && runId == other.runId && localSequence == other.localSequence
+    override fun hashCode(): Int = 31 * runId.hashCode() + localSequence.hashCode()
+    override fun toString(): String = "GenerationId(runId=$runId, localSequence=$localSequence)"
 }
 
 /**

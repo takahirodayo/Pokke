@@ -49,7 +49,7 @@ class RuntimeP0P1FixTest {
         val admission = RuntimeAdmission(
             PipelineState(runId = run1),
             riskAcceptanceVerifier = gate.riskAcceptanceVerifier(),
-            nowMillis = { 1_000L },
+            monotonicMillis = { 1_000L },
         )
         val executor = RuntimeEffectExecutor(admission, gate)
         val result = executor.admitAndExecute(
@@ -92,7 +92,7 @@ class RuntimeP0P1FixTest {
         unresolvedEffectSequences = seqs,
         reason = "accept unresolved dispatch risk",
         evidenceRefs = listOf("evidence-1"),
-        deadline = RiskAcceptanceDeadline(0),
+        deadline = RiskAcceptanceDeadline(targetEpoch.runId, 0),
         reauthenticationRef = "reauth-1",
     )
 
@@ -369,7 +369,7 @@ class RuntimeP0P1FixTest {
                 capturedContext = context
                 gate.riskAcceptanceVerifier().verify(record, context)
             },
-            nowMillis = { 1_000L },
+            monotonicMillis = { 1_000L },
         )
         admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
         admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId))
@@ -448,7 +448,7 @@ class RuntimeP0P1FixTest {
                     true, record.approvalId, record.canonicalHash, record.actorId,
                 )
             },
-            nowMillis = { 1_000L },
+            monotonicMillis = { 1_000L },
         )
         assertEquals(setOf(1L, 2L), mixed.snapshot().unresolvedForCloseEffectSequences)
         assertIs<PipelineAdmission.Rejected>(
@@ -535,7 +535,7 @@ class RuntimeP0P1FixTest {
         val run2 = RuntimeRunId("run-2")
         val restoredCalls = mutableListOf<String>()
         val restored = RuntimeEffectExecutor.restore(
-            trace, recordingHost(restoredCalls), run2, nowMillis = { 1_000L },
+            trace, recordingHost(restoredCalls), run2, monotonicMillis = { 1_000L },
         )
         assertEquals(3L, restored.admission.snapshot().nextEffectSequence)
         assertEquals(

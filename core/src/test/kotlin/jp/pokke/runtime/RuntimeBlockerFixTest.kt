@@ -19,12 +19,11 @@ class RuntimeBlockerFixTest {
 
     private fun openedAdmission(
         verifier: RiskAcceptanceVerifier? = null,
-        nowMillis: () -> Long = { 1_000L },
-        monotonicMillis: () -> Long = nowMillis,
+        monotonicMillis: () -> Long = { 1_000L },
     ): RuntimeAdmission {
         val admission = RuntimeAdmission(
             PipelineState(), riskAcceptanceVerifier = verifier,
-            nowMillis = nowMillis, monotonicMillis = monotonicMillis,
+            monotonicMillis = monotonicMillis,
         )
         admission.admit(RuntimeIngress.OpenRequested(epoch, openId, model))
         admission.admit(RuntimeIngress.OpenSucceeded(epoch, openId))
@@ -59,7 +58,10 @@ class RuntimeBlockerFixTest {
         targetEpoch = epoch, closeOperationId = OperationId(RuntimeRunId("run-local"), 2),
         unresolvedEffectSequences = setOf(seq),
         reason = "accept unknown dispatch risk", evidenceRefs = evidenceRefs,
-        deadline = RiskAcceptanceDeadline(expiresAtMillis - RiskAcceptanceDeadline.TTL_MILLIS),
+        deadline = RiskAcceptanceDeadline(
+            RuntimeRunId("run-local"),
+            expiresAtMillis - RiskAcceptanceDeadline.TTL_MILLIS,
+        ),
         reauthenticationRef = "reauth-1",
     )
 
@@ -198,7 +200,7 @@ class RuntimeBlockerFixTest {
             verifier = RiskAcceptanceVerifier { rec, _ ->
                 RiskAcceptanceVerification(true, rec.approvalId, rec.canonicalHash, rec.actorId)
             },
-            nowMillis = { 20_000L },
+            monotonicMillis = { 20_000L },
         )
         val expiredTarget = unknownTarget(expiredAdmission)
         assertIs<PipelineAdmission.Rejected>(
@@ -246,13 +248,13 @@ class RuntimeBlockerFixTest {
             var verifierContextNow: Long? = null
             val admission = openedAdmission(
                 verifier = RiskAcceptanceVerifier { rec, context ->
-                    verifierContextNow = context.nowMillis
+                    verifierContextNow = context.monotonicMillis
                     now = advanceTo
                     RiskAcceptanceVerification(
                         true, rec.approvalId, rec.canonicalHash, rec.actorId,
                     )
                 },
-                nowMillis = { now },
+                monotonicMillis = { now },
             )
             val target = unknownTarget(admission)
             val result = admission.admit(
@@ -302,20 +304,17 @@ class RuntimeBlockerFixTest {
             assertTrue(admission.snapshot().hasUnresolvedForClose)
         }
 
-        // Wall-clock rollback during verification must not extend the
-        // TTL: wall time returns inside the window, but monotonic elapsed
-        // reaches the remaining TTL, so the Approval is expired.
-        var wall = 9_000L
+        // Monotonic expiry during verification: monotonic time reaches
+        // the deadline while the verifier runs, so the Approval is
+        // expired (wall-clock time plays no part in the TTL).
         var monotonic = 9_000L
         val rollbackAdmission = openedAdmission(
             verifier = RiskAcceptanceVerifier { rec, _ ->
-                wall = 1_000L // rollback: wall clock back inside the window
-                monotonic = 10_000L // 1_000 ms elapsed = remaining TTL
+                monotonic = 10_000L // exactly at expiry
                 RiskAcceptanceVerification(
                     true, rec.approvalId, rec.canonicalHash, rec.actorId,
                 )
             },
-            nowMillis = { wall },
             monotonicMillis = { monotonic },
         )
         val rollbackTarget = unknownTarget(rollbackAdmission)
@@ -328,7 +327,7 @@ class RuntimeBlockerFixTest {
         assertEquals(
             AdmissionRejection.RISK_ACCEPTANCE_INVALID,
             assertIs<PipelineAdmission.Rejected>(rollback.admission).reason,
-            "wall rollback must not extend RiskAcceptance TTL",
+            "monotonic expiry during verification must reject",
         )
         assertTrue(rollback.effects.isEmpty())
         assertTrue(rollbackAdmission.snapshot().consumedRiskApprovalIds.isEmpty())

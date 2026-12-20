@@ -7,9 +7,17 @@ package jp.pokke.runtime
  * ingress/delivery dispatchers are separate orchestration concerns and must not be
  * implemented by calling SDK APIs or observers from this reducer.
  */
-/** Structural Epoch ID: exactly `(runId, localSequence)`; see [RuntimeIdAllocator]. */
-data class RuntimeEpochId(val runId: RuntimeRunId, val localSequence: Long) {
+/**
+ * Structural Epoch ID: exactly `(runId, localSequence)`; see
+ * [RuntimeIdAllocator]. Internal constructor: outside this module only the
+ * allocator can mint one.
+ */
+class RuntimeEpochId internal constructor(val runId: RuntimeRunId, val localSequence: Long) {
     init { require(localSequence > 0) { "localSequence must be positive." } }
+    override fun equals(other: Any?): Boolean =
+        other is RuntimeEpochId && runId == other.runId && localSequence == other.localSequence
+    override fun hashCode(): Int = 31 * runId.hashCode() + localSequence.hashCode()
+    override fun toString(): String = "RuntimeEpochId(runId=$runId, localSequence=$localSequence)"
 }
 
 /**
@@ -213,22 +221,30 @@ data class DispatchRecord(
 
 /**
  * Typed one-shot Approval deadline (DR-01): validity is fixed at exactly
- * five minutes from issuance. Callers supply only the issuance instant;
- * expiry is derived, so no caller can mint a longer (or shorter) TTL by
- * pairing arbitrary issued/expires values. The window is
- * [issuedAtEpochMillis, expiresAtEpochMillis); exactly at expiry is expired.
+ * five minutes of ProcessRun-monotonic time from issuance, bound to the
+ * issuing Run. Callers supply only the Run and the monotonic issuance
+ * instant; expiry is derived, so no caller can mint a longer (or shorter)
+ * TTL, and wall-clock changes cannot extend or shorten validity. A
+ * deadline from a previous Run is never valid in a new Run (monotonic
+ * readings are not comparable across processes). The window is
+ * [issuedMonotonicMillis, expiresMonotonicMillis); exactly at expiry is
+ * expired.
  */
-data class RiskAcceptanceDeadline(val issuedAtEpochMillis: Long) {
+data class RiskAcceptanceDeadline(
+    val runId: RuntimeRunId,
+    val issuedMonotonicMillis: Long,
+) {
     init {
-        require(issuedAtEpochMillis <= Long.MAX_VALUE - TTL_MILLIS) {
+        require(issuedMonotonicMillis <= Long.MAX_VALUE - TTL_MILLIS) {
             "RiskAcceptance issuance is too large to add the fixed TTL."
         }
     }
 
-    val expiresAtEpochMillis: Long get() = issuedAtEpochMillis + TTL_MILLIS
+    val expiresMonotonicMillis: Long get() = issuedMonotonicMillis + TTL_MILLIS
 
-    operator fun contains(epochMillis: Long): Boolean =
-        epochMillis >= issuedAtEpochMillis && epochMillis < expiresAtEpochMillis
+    operator fun contains(monotonicMillis: Long): Boolean =
+        monotonicMillis >= issuedMonotonicMillis &&
+            monotonicMillis < expiresMonotonicMillis
 
     companion object {
         /** Fixed RiskAcceptance TTL: five minutes, not caller-configurable. */
@@ -324,7 +340,8 @@ data class RiskAcceptanceRecord(
                 closeOperationId.runId.value, closeOperationId.localSequence.toString(),
                 unresolvedEffectSequences.sorted().joinToString(","),
                 reason, evidenceRefs.joinToString(","),
-                deadline.issuedAtEpochMillis.toString(), deadline.expiresAtEpochMillis.toString(),
+                deadline.runId.value, deadline.issuedMonotonicMillis.toString(),
+                deadline.expiresMonotonicMillis.toString(),
                 RiskAcceptanceDeadline.TTL_MILLIS.toString(), reauthenticationRef,
             ).joinToString("|")
         )
