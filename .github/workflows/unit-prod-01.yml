@@ -1,6 +1,8 @@
 name: UNIT-PROD-01 Domain Contract
 
 on:
+  push:
+    branches: [phase-go1/m3-envelope-contract]
   pull_request:
     branches: [main]
   workflow_dispatch:
