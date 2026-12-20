@@ -808,10 +808,25 @@ class RuntimeEffectExecutor(
                 halted = true
                 break
             }
+            if (boundaryInProgress) {
+                // Same-thread re-entry while this (or another) Effect's
+                // boundary is still running: the outer boundary owns any
+                // in-flight claim and will record/report the real
+                // outcome, so refuse without Host call, append, or a new
+                // unresolved hold. Converting the in-flight claim to
+                // EXECUTION_ERROR_UNKNOWN here would leave a hold behind
+                // even after the outer boundary completes normally.
+                dispatchResults += DurableDispatchResult.BlockedOutOfOrder(
+                    target, nextStartedSequence,
+                )
+                halted = true
+                break
+            }
             if (target in claimedTargets) {
                 // Claimed by an earlier attempt whose boundary outcome was
                 // never proven safe to retry (e.g. an Error escaped after
-                // the claim). Never dispatch it again.
+                // the claim) and no boundary is currently running.
+                // Never dispatch it again.
                 val entry = UnresolvedDispatch(
                     target, UnresolvedDispatchKind.EXECUTION_ERROR_UNKNOWN,
                 )
@@ -821,13 +836,13 @@ class RuntimeEffectExecutor(
                 halted = true
                 break
             }
-            if (boundaryInProgress || startedOrderAmbiguous ||
+            if (startedOrderAmbiguous ||
                 target.effectSequence != nextStartedSequence
             ) {
-                // Re-entrant callback, ambiguous Started order, or an
-                // earlier Effect has not been dispatched yet: refuse
-                // without Host call or append so Started records can
-                // never land out of EffectSequence order.
+                // Ambiguous Started order, or an earlier Effect has not
+                // been dispatched yet: refuse without Host call or append
+                // so Started records can never land out of EffectSequence
+                // order.
                 dispatchResults += DurableDispatchResult.BlockedOutOfOrder(
                     target, nextStartedSequence,
                 )

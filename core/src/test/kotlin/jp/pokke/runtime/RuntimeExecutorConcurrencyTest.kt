@@ -510,8 +510,12 @@ class RuntimeExecutorConcurrencyTest {
 
     // Re-entrancy: a Host callback that re-enters the Executor with the
     // same batch while its own dispatch is in flight must not dispatch
-    // the Effect a second time. (Other threads block on the execution
-    // lock; the same thread is stopped by the in-flight claim.)
+    // the Effect a second time, and must not convert the in-flight
+    // claim into an unresolved hold: after the outer boundary completes
+    // normally, Admission DISPATCHED and an empty unresolved set must
+    // agree. (Other threads block on the execution lock; the same
+    // thread is refused by the in-progress boundary check, before the
+    // claimed-target hold conversion.)
     @Test
     fun host_reentering_executor_with_same_batch_does_not_redispatch() {
         val trace = ConcurrentTracePort()
@@ -537,6 +541,22 @@ class RuntimeExecutorConcurrencyTest {
         assertEquals(false, result.halted)
         assertEquals(1, host.count("Generate"), "Host must run at most once")
         assertTrue(nestedResult.get()?.halted == true, "nested execution halts")
+        assertIs<DurableDispatchResult.BlockedOutOfOrder>(
+            nestedResult.get()!!.dispatchResults.single(),
+            "nested re-entry is refused by the in-progress boundary",
+        )
+        assertTrue(
+            nestedResult.get()!!.unresolvedDispatches.isEmpty(),
+            "nested re-entry must not create an unresolved hold",
+        )
+        assertTrue(
+            executor.unresolvedDispatches.isEmpty(),
+            "no hold may remain after normal outer completion",
+        )
+        assertEquals(
+            DispatchRecordStatus.DISPATCHED,
+            admission.snapshot().dispatchLedger[1].status,
+        )
         assertEquals(listOf(1L, 2L), trace.startedSequences())
         assertEquals(listOf(1L, 2L), trace.outcomeSequences())
         val replayed = DispatchLedgerReplay.replay(trace.loadDispatchHistory())
