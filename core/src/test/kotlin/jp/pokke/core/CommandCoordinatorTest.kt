@@ -72,11 +72,13 @@ class CommandCoordinatorTest {
         var executeResult: CommandExecutionResult = CommandExecutionResult.Rejected("UNSET"),
         var reconciliation: CommandReconciliation = CommandReconciliation.RemainsUnknown("unknown"),
         var throwOnExecute: Boolean = false,
+        var throwOnRead: Boolean = false,
         var readPage: EventPage = EventPage(emptyList(), 0L),
         var returnReadPageDirectly: Boolean = false
     ) : TransactionalEventStore {
         var executeCalls = 0
         var reconcileCalls = 0
+        var readCalls = 0
         var observedEvents: List<PendingEvent> = emptyList()
 
         override fun execute(request: CommandRequest, events: List<PendingEvent>): CommandExecutionResult {
@@ -95,6 +97,8 @@ class CommandCoordinatorTest {
         }
 
         override fun readEvents(afterSequence: Long, limit: Int): EventPage {
+            readCalls++
+            if (throwOnRead) throw IllegalStateException("simulated unavailable Event readback")
             if (returnReadPageDirectly) return readPage
             val page = readPage.events.filter { it.sequence > afterSequence }.take(limit)
             return EventPage(page, page.lastOrNull()?.sequence ?: afterSequence)
@@ -195,11 +199,12 @@ class CommandCoordinatorTest {
                 callerOwnedBatch.add(replacement)
             }
         }
-        val store = StubEventStore(executeResult = CommandExecutionResult.Rejected("STOP_AFTER_CAPTURE"))
+        val store = StubEventStore(executeResult = CommandExecutionResult.CommitUnknown("capture"))
         val result = CommandCoordinator(authority, store).execute(request(), claim(), callerOwnedBatch)
+        val unknown = assertIs<CoordinatedCommandResult.CommitUnknown>(result)
 
-        assertEquals(CoordinatedCommandResult.Rejected("STOP_AFTER_CAPTURE"), result)
         assertEquals(listOf(original), store.observedEvents)
+        assertEquals(EventBatchHasher.hashPending(listOf(original)), unknown.expectation.eventBatchHash)
         assertEquals(listOf(replacement), callerOwnedBatch)
     }
 
@@ -250,6 +255,51 @@ class CommandCoordinatorTest {
         assertEquals("store-exception:command-1", unknown.reference)
         assertEquals(1, unknown.expectation.eventCount)
         assertEquals(1, store.executeCalls)
+    }
+
+    @Test
+    fun unavailablePostCommitReadbackReturnsUnknownWithOriginalExpectation() {
+        val req = request()
+        val authority = InMemoryWriterAuthority()
+        val acquired = authority.acquire(workspace, run)
+        val store = StubEventStore(
+            executeResult = CommandExecutionResult.Committed(receipt(req)),
+            reconciliation = CommandReconciliation.ReceiptCandidate(receipt(req)),
+            throwOnRead = true,
+            readPage = eventPage()
+        )
+        val coordinator = CommandCoordinator(authority, store)
+
+        val unknown = assertIs<CoordinatedCommandResult.CommitUnknown>(
+            coordinator.execute(req, acquired, events())
+        )
+        assertEquals(1, unknown.expectation.eventCount)
+
+        store.throwOnRead = false
+        assertIs<CoordinatedReconciliationResult.ConfirmedCommitted>(
+            coordinator.reconcile(req, unknown.expectation)
+        )
+        assertEquals(1, store.executeCalls)
+        assertEquals(1, store.reconcileCalls)
+    }
+
+    @Test
+    fun reconciliationRejectsReceiptRangeCountDifferentFromExpectation() {
+        val req = request()
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ReceiptCandidate(
+                receipt(req, first = 1L, last = 2L)
+            ),
+            readPage = eventPage()
+        )
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store)
+            .reconcile(req, expectation(req))
+
+        assertEquals(
+            CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_RECEIPT_MISMATCH"),
+            result
+        )
+        assertEquals(0, store.readCalls)
     }
 
     @Test
