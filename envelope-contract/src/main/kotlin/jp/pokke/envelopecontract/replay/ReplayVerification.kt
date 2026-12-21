@@ -90,7 +90,6 @@ object ReplayVerifier {
         records: List<RecordedEvent>,
         expectedStreamIdentity: StreamIdentity,
         policy: ReplayPolicy,
-        expectedFirstSequence: Long = 1L,
         storedPayloadBytesPort: StoredPayloadBytesPort? = null,
     ): ReplayResult {
         fun stop(reason: String, kind: RejectionKind, atSequence: Long?): ReplayResult =
@@ -106,9 +105,10 @@ object ReplayVerifier {
                 null,
             )
         }
-        var expectedSequence = expectedFirstSequence
+        // M6: Replay は常に Sequence=1 から検証する。途中開始は部分 Replay であり禁止。
+        var expectedSequence = 1L
         val seenEventIds = HashSet<String>()
-        for (record in records) {
+        for ((index, record) in records.withIndex()) {
             val envelope = record.envelope
             if (record.streamIdentity != expectedStreamIdentity) {
                 return stop(
@@ -192,7 +192,16 @@ object ReplayVerifier {
                     )
                 }
             }
-            expectedSequence += 1
+            if (index < records.lastIndex) {
+                if (expectedSequence == Long.MAX_VALUE) {
+                    return stop(
+                        "sequence overflow: next sequence would exceed Long.MAX_VALUE",
+                        RejectionKind.FORMAT_VIOLATION,
+                        record.sequence,
+                    )
+                }
+                expectedSequence += 1
+            }
         }
         return if (storedPayloadBytesPort != null) {
             ReplayResult.Verified(
