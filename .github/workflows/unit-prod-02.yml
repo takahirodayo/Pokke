@@ -6,7 +6,7 @@ on:
       - unit-prod-02-eventstore-foundation
   pull_request:
     branches:
-      - unit-prod-01-domain-contract
+      - main
 
 permissions:
   contents: read
