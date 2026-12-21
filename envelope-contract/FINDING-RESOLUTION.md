@@ -30,21 +30,18 @@ PR #1／#4／#7接続、Production SQLite Provider、DDL変更、Runtime接続�
   canonical projection再生成・入力bytes完全一致・payloadHash再計算を
   照合する（`CanonicalDecoder`）。
 
-### 判断が必要な設計差分: payloadHash対象bytes
+### payloadHash対象bytes（Candidate A Design Fix済み）
 
-- 候補A: typed canonical payload bytes（現行実装の計算対象）
-- 候補B: 物理保存bytesそのもの
+- **Candidate Aを採用**: payloadHashはtyped canonical payload bytesから算出する。
+- Candidate B（物理保存bytesそのものをpayloadHash対象とする案）は採用しない。
+- 物理保存形式（canonical bytesをそのまま保存するか、圧縮・別形式にするか）は
+  本Design Fixの対象外であり、未確定のまま維持する。
+- 物理保存bytesの完全性はstoredBytesDigestで別途束縛する。二つのHashの責務を分離する。
+- 物理保存形式がcanonical bytesでない接続では、保存bytesからtyped payload
+  projectionを復元する同等検証を接続Unitが供給する必要がある。
 
-未確定のため本作業では採否を決めていない。推奨は候補Aである。
-理由: 物理保存形式（圧縮・配置・付随字段）の変更で意味内容のHashが
-変わらず、物理bytesの同一性はstoredBytesDigestが別途束縛するため、
-二つのHashの責務が分離できる。候補Bを採る場合はpayloadHashと
-storedBytesDigestの重複・包含関係の再設計が必要になる。
-物理保存形式がcanonical bytesでない接続では、保存bytesからtyped
-payload projectionを復元する同等検証を接続Unitが供給する必要がある。
-
-残存: 候補A／Bの設計判断、Production StoreがstageStoredのbytesを
-そのまま保存することの実証（接続Unit）。
+残存: Production StoreがstageStoredに渡されたbytesをそのまま保存することの
+実証（接続Unit）、および物理保存形式の接続Unit側設計。
 
 ## 2. R-02 不変性とAPI互換性
 
