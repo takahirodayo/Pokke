@@ -95,7 +95,7 @@ data class PendingEvent(
 
 /**
  * Opaque, in-process evidence tying the exact immutable batch submitted by one
- * Coordinator.execute call to that call's logical command identity.
+ * Coordinator.execute call to the complete stable CommandRequest identity.
  *
  * This value is not a durable Intent and must not be reconstructed from a Receipt
  * or Event readback. After restart, callers that cannot recover the original
@@ -104,15 +104,30 @@ data class PendingEvent(
  * immutable business intent.
  */
 class CommandBatchExpectation private constructor(
+    val workspaceId: WorkspaceId,
     val commandId: CommandId,
     val requestHash: CanonicalRequestHash,
+    val expectedLastSequence: Long,
+    val writerEpoch: WriterEpoch,
+    val processRunId: ProcessRunId,
+    val canonicalizationVersion: Int,
     val eventCount: Int,
     val eventBatchHash: CanonicalRequestHash
 ) {
-    init { require(eventCount > 0) }
+    init {
+        require(expectedLastSequence >= 0)
+        require(canonicalizationVersion >= 1)
+        require(eventCount > 0)
+    }
 
     internal fun isBoundTo(request: CommandRequest): Boolean =
-        commandId == request.commandId && requestHash == request.requestHash
+        workspaceId == request.workspaceId &&
+            commandId == request.commandId &&
+            requestHash == request.requestHash &&
+            expectedLastSequence == request.expectedLastSequence &&
+            writerEpoch == request.writerEpoch &&
+            processRunId == request.processRunId &&
+            canonicalizationVersion == request.canonicalizationVersion
 
     companion object {
         /** Production construction is called only by CommandCoordinator after snapshotting. */
@@ -122,8 +137,13 @@ class CommandBatchExpectation private constructor(
         ): CommandBatchExpectation {
             require(immutableBatch.isNotEmpty())
             return CommandBatchExpectation(
+                workspaceId = request.workspaceId,
                 commandId = request.commandId,
                 requestHash = request.requestHash,
+                expectedLastSequence = request.expectedLastSequence,
+                writerEpoch = request.writerEpoch,
+                processRunId = request.processRunId,
+                canonicalizationVersion = request.canonicalizationVersion,
                 eventCount = immutableBatch.size,
                 eventBatchHash = EventBatchHasher.hashPending(immutableBatch)
             )

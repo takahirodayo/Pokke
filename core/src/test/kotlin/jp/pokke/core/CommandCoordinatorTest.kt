@@ -407,7 +407,7 @@ class CommandCoordinatorTest {
     }
 
     @Test
-    fun reconciliationHonorsCallerExpectedBatchHash() {
+    fun reconciliationRejectsExpectationForDifferentBatch() {
         val req = request()
         val store = StubEventStore(
             reconciliation = CommandReconciliation.ReceiptCandidate(receipt(req)),
@@ -546,6 +546,34 @@ class CommandCoordinatorTest {
             result
         )
         assertEquals(0, store.reconcileCalls)
+    }
+
+    @Test
+    fun expectationCannotBeReusedWithDifferentStableRequestBinding() {
+        val original = request()
+        val originalExpectation = expectation(original)
+        val alteredRequests = listOf(
+            original.copy(workspaceId = WorkspaceId("other-workspace")),
+            original.copy(expectedLastSequence = 1L),
+            original.copy(writerEpoch = WriterEpoch(2L)),
+            original.copy(processRunId = ProcessRunId("other-run")),
+            original.copy(canonicalizationVersion = original.canonicalizationVersion + 1)
+        )
+
+        alteredRequests.forEach { altered ->
+            val store = StubEventStore(
+                reconciliation = CommandReconciliation.ReceiptCandidate(receipt(altered)),
+                readPage = eventPage()
+            )
+            val result = CommandCoordinator(InMemoryWriterAuthority(), store)
+                .reconcile(altered, originalExpectation)
+
+            assertEquals(
+                CoordinatedReconciliationResult.RecoveryRequired("EXPECTATION_COMMAND_BINDING_MISMATCH"),
+                result
+            )
+            assertEquals(0, store.reconcileCalls)
+        }
     }
 
     @Test

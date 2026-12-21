@@ -188,3 +188,7 @@ Negative controls:
 Separate Receipt/Event reads require Provider conformance proof of atomic Event +
 Receipt commit, append-only immutability, complete range reads, and fail-closed
 behavior. No Provider durability claim is made by the in-memory oracle.
+
+
+Additional negative control:
+- NC-PR4-15: expectation reuse with a different WorkspaceId, ExpectedLastSequence, WriterEpoch, ProcessRunId, or canonicalizationVersion is rejected before Provider lookup, even when CommandId and RequestHash are unchanged.

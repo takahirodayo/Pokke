@@ -318,3 +318,13 @@ module contract; consumers must not expose it as an Application ingress.
 - Provider/SQLite implementation and Attempt-bound NoCommit/NoLateCommit proof,
   durable Intent persistence, three Streams, ActiveSnapshot integration and
   UNIT-PROD-02 full Acceptance remain later gates.
+
+
+### Full CommandRequest binding for CommandBatchExpectation (2026-12-21)
+
+The opaque expectation binds not only CommandId and RequestHash, but the complete
+stable CommandRequest identity: WorkspaceId, CommandId, RequestHash,
+ExpectedLastSequence, WriterEpoch, ProcessRunId and canonicalizationVersion.
+A changed value in any of these fields is rejected before Provider reconciliation.
+This prevents reusing an expectation across Workspace or across a changed retry
+fence even when the logical CommandId/RequestHash pair is unchanged.
