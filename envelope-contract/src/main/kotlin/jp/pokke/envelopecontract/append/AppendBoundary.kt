@@ -113,6 +113,15 @@ sealed interface AppendResult {
  */
 class AppendBoundary(private val store: AppendStorePort) {
 
+    private fun requireDigestFormat(digest: String) {
+        if (!Regex("[0-9a-f]{64}").matches(digest)) {
+            throw CanonicalRejection(
+                RejectionKind.FORMAT_VIOLATION,
+                "storedBytesDigest must be 64 lowercase hex characters",
+            )
+        }
+    }
+
     fun appendBatch(
         streamIdentity: StreamIdentity,
         envelopes: List<EventEnvelope>,
@@ -130,6 +139,7 @@ class AppendBoundary(private val store: AppendStorePort) {
                 "storedBytesDigests must correspond one-to-one with envelopes",
             )
         }
+        storedBytesDigests.forEach { requireDigestFormat(it) }
         // 重複 Event ID は採番・Hash 確定の前に batch 全体を拒否する。
         val seen = HashSet<String>()
         for (envelope in envelopes) {
@@ -157,6 +167,14 @@ class AppendBoundary(private val store: AppendStorePort) {
         return when (
             val outcome = store.inTransaction(streamIdentity) { transaction ->
                 val firstSequence = transaction.nextSequence()
+                if (firstSequence < 1 ||
+                    firstSequence > Long.MAX_VALUE - (envelopes.size - 1)
+                ) {
+                    throw CanonicalRejection(
+                        RejectionKind.APPEND_ACCEPTANCE_VIOLATION,
+                        "sequence range overflow or invalid firstSequence $firstSequence",
+                    )
+                }
                 val records = envelopes.mapIndexed { index, envelope ->
                 val sequence = firstSequence + index
                 val storedHash = EnvelopeHashes.storedEnvelopeHash(
@@ -202,10 +220,17 @@ class AppendBoundary(private val store: AppendStorePort) {
                 "appendSingle requires appendPathClass=SINGLE_APPEND",
             )
         }
+        requireDigestFormat(storedBytesDigest)
         val preAppendHash = envelope.preAppendEnvelopeHash()
         return when (
             val outcome = store.inTransaction(streamIdentity) { transaction ->
                 val sequence = transaction.nextSequence()
+                if (sequence < 1) {
+                    throw CanonicalRejection(
+                        RejectionKind.APPEND_ACCEPTANCE_VIOLATION,
+                        "invalid sequence $sequence",
+                    )
+                }
             val storedHash = EnvelopeHashes.storedEnvelopeHash(
                 workspaceId = streamIdentity.workspaceId,
                 streamKind = streamIdentity.streamKind,
