@@ -45,9 +45,10 @@ class StoredBytesSnapshot private constructor(ownedBytes: ByteArray) {
  * typed payloadのcanonical bytesとpayloadHashを同一snapshotに束縛する型。
  *
  * canonical bytesを1回だけ生成し、payloadHashはそのbytesから計算する。
- * payloadHash対象bytes候補A（typed canonical bytes）／候補B（物理保存
- * bytes）の採否は未確定であり、本型は候補Aの計算を既存実装どおり
- * 束縛するもので、候補Bを棄却する設計判断ではない。
+ * payloadHashはDesign Fix済みのCandidate A（typed canonical payload bytes）
+ * から算出する。Candidate B（物理保存bytes）は採用しない。
+ * 物理保存形式そのもの（canonical bytesをそのまま保存するか、別形式か）は
+ * このDesign Fixの対象外であり、接続Unit側で別途決定する。
  */
 class PayloadSnapshot private constructor(
     val eventType: String,
