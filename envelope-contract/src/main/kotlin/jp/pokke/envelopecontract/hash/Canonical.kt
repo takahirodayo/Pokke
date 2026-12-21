@@ -63,18 +63,42 @@ sealed interface CanonicalValue {
     /** 契約スロット自体が適用対象でないこと `["x"]`。 */
     data object NotApplicable : CanonicalValue
 
-    /** 順序を持つリスト。並べ替えない。 */
-    data class ListVal(val elements: List<CanonicalValue>) : CanonicalValue
+    /** 順序を持つリスト。並べ替えない。構築時に深くコピーし、呼出側の変更を受けない（R-02）。 */
+    class ListVal(elements: List<CanonicalValue>) : CanonicalValue {
+        val elements: List<CanonicalValue> = elements.map { it.deepCopy() }
+        override fun equals(other: Any?) = other is ListVal && elements == other.elements
+        override fun hashCode() = elements.hashCode()
+        override fun toString() = "ListVal($elements)"
+    }
 
     /**
      * マップ。キーと値の組の列（エントリ列）として保持する。
      * 重複キーは Map 構築で畳まれる前に、エントリ列のまま検出して拒否する
      * 必要があるため、構築済み Map では受け取らない。
      */
-    data class MapVal(val entries: List<Pair<String, CanonicalValue>>) : CanonicalValue
+    class MapVal(entries: List<Pair<String, CanonicalValue>>) : CanonicalValue {
+        val entries: List<Pair<String, CanonicalValue>> =
+            entries.map { (k, v) -> k to v.deepCopy() }
+        override fun equals(other: Any?) = other is MapVal && entries == other.entries
+        override fun hashCode() = entries.hashCode()
+        override fun toString() = "MapVal($entries)"
+    }
 
-    /** 固定字段の構造体。要素数はスロットごとに固定する。 */
-    data class TupleVal(val elements: List<CanonicalValue>) : CanonicalValue
+    /** 固定字段の構造体。要素数はスロットごとに固定する。構築時に深くコピーする（R-02）。 */
+    class TupleVal(elements: List<CanonicalValue>) : CanonicalValue {
+        val elements: List<CanonicalValue> = elements.map { it.deepCopy() }
+        override fun equals(other: Any?) = other is TupleVal && elements == other.elements
+        override fun hashCode() = elements.hashCode()
+        override fun toString() = "TupleVal($elements)"
+    }
+}
+
+/** 値の深いコピー。mutable alias を断つ（R-02）。 */
+fun CanonicalValue.deepCopy(): CanonicalValue = when (this) {
+    is CanonicalValue.ListVal -> CanonicalValue.ListVal(elements)
+    is CanonicalValue.MapVal -> CanonicalValue.MapVal(entries)
+    is CanonicalValue.TupleVal -> CanonicalValue.TupleVal(elements)
+    else -> this
 }
 
 /**
@@ -93,9 +117,11 @@ data class ResourceLimits(
 
 /** canonical text と、その UTF-8 バイト列。Golden Vector 三点照合の対象。 */
 class CanonicalBytes(val text: String) {
-    val bytes: ByteArray = text.toByteArray(Charsets.UTF_8)
-    val hex: String = bytes.joinToString("") { "%02x".format(it) }
-    val sha256Hex: String = sha256Hex(bytes)
+    private val ownedBytes: ByteArray = text.toByteArray(Charsets.UTF_8)
+    /** 毎回コピーを返す。内部配列を変更できない（R-02）。 */
+    val bytes: ByteArray get() = ownedBytes.copyOf()
+    val hex: String = ownedBytes.joinToString("") { "%02x".format(it) }
+    val sha256Hex: String = sha256Hex(ownedBytes)
 
     override fun equals(other: Any?): Boolean = other is CanonicalBytes && text == other.text
     override fun hashCode(): Int = text.hashCode()
@@ -169,6 +195,8 @@ class CanonicalEncoder(private val limits: ResourceLimits = ResourceLimits()) {
 
     /** 用途分離文字列を第1要素とする最上位配列を符号化する。 */
     fun encodeTopLevel(domain: String, values: List<CanonicalValue>): CanonicalBytes {
+        // R-08: 符号化・確保の前に要素数と文字列長を検査する。
+        preflight(values)
         elementCount = 0
         val sb = StringBuilder()
         sb.append('[').append(escapeJsonString(domain, "domain"))
@@ -185,6 +213,40 @@ class CanonicalEncoder(private val limits: ResourceLimits = ResourceLimits()) {
             )
         }
         return result
+    }
+
+    private fun preflight(values: List<CanonicalValue>) {
+        var count = 0
+        var chars = 0L
+        fun visit(v: CanonicalValue, depth: Int) {
+            if (depth > MAX_DEPTH) formatError("nesting depth exceeds $MAX_DEPTH")
+            count += 1
+            if (count > limits.maxElements) {
+                throw CanonicalRejection(
+                    RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+                    "element count exceeds limit ${limits.maxElements}",
+                )
+            }
+            when (v) {
+                is CanonicalValue.Str -> chars += v.value.length
+                is CanonicalValue.EnumVal -> chars += v.value.length
+                is CanonicalValue.Digest -> chars += v.hex.length
+                is CanonicalValue.BytesHex -> chars += v.hex.length
+                is CanonicalValue.ListVal -> v.elements.forEach { visit(it, depth + 1) }
+                is CanonicalValue.TupleVal -> v.elements.forEach { visit(it, depth + 1) }
+                is CanonicalValue.MapVal -> v.entries.forEach { (k, e) ->
+                    chars += k.length; visit(e, depth + 1)
+                }
+                else -> {}
+            }
+            if (chars > limits.maxCanonicalBytes) {
+                throw CanonicalRejection(
+                    RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+                    "canonical input size exceeds limit ${limits.maxCanonicalBytes}",
+                )
+            }
+        }
+        values.forEach { visit(it, 2) }
     }
 
     private fun countElement() {
