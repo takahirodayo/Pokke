@@ -65,7 +65,8 @@ sealed interface CanonicalValue {
 
     /** 順序を持つリスト。並べ替えない。構築時に深くコピーし、呼出側の変更を受けない（R-02）。 */
     class ListVal(elements: List<CanonicalValue>) : CanonicalValue {
-        val elements: List<CanonicalValue> = elements.map { it.deepCopy() }
+        val elements: List<CanonicalValue> =
+            java.util.Collections.unmodifiableList(elements.map { it.deepCopy() })
         override fun equals(other: Any?) = other is ListVal && elements == other.elements
         override fun hashCode() = elements.hashCode()
         override fun toString() = "ListVal($elements)"
@@ -78,7 +79,7 @@ sealed interface CanonicalValue {
      */
     class MapVal(entries: List<Pair<String, CanonicalValue>>) : CanonicalValue {
         val entries: List<Pair<String, CanonicalValue>> =
-            entries.map { (k, v) -> k to v.deepCopy() }
+            java.util.Collections.unmodifiableList(entries.map { (k, v) -> k to v.deepCopy() })
         override fun equals(other: Any?) = other is MapVal && entries == other.entries
         override fun hashCode() = entries.hashCode()
         override fun toString() = "MapVal($entries)"
@@ -86,7 +87,8 @@ sealed interface CanonicalValue {
 
     /** 固定字段の構造体。要素数はスロットごとに固定する。構築時に深くコピーする（R-02）。 */
     class TupleVal(elements: List<CanonicalValue>) : CanonicalValue {
-        val elements: List<CanonicalValue> = elements.map { it.deepCopy() }
+        val elements: List<CanonicalValue> =
+            java.util.Collections.unmodifiableList(elements.map { it.deepCopy() })
         override fun equals(other: Any?) = other is TupleVal && elements == other.elements
         override fun hashCode() = elements.hashCode()
         override fun toString() = "TupleVal($elements)"
@@ -239,7 +241,7 @@ class CanonicalEncoder(private val limits: ResourceLimits = ResourceLimits()) {
                 }
                 else -> {}
             }
-            if (chars > limits.maxCanonicalBytes) {
+            if (chars * 6 > limits.maxCanonicalBytes) {
                 throw CanonicalRejection(
                     RejectionKind.RESOURCE_LIMIT_EXCEEDED,
                     "canonical input size exceeds limit ${limits.maxCanonicalBytes}",

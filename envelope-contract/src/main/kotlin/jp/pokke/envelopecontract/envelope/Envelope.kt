@@ -204,16 +204,24 @@ data class RecordedEvent(
  * SINGLE_APPEND では Receipt／eventBatchHash 自体を作らない。
  * storedEnvelopeHash で Receipt 照合を代替しない。
  */
-data class BatchReceipt(
-    val eventIds: List<String>,
+class BatchReceipt(
+    eventIds: List<String>,
     val eventBatchHash: String,
 ) {
+    val eventIds: List<String> =
+        java.util.Collections.unmodifiableList(ArrayList(eventIds))
+
     init {
-        if (eventIds.isEmpty()) {
+        if (this.eventIds.isEmpty()) {
             throw CanonicalRejection(
                 RejectionKind.FORMAT_VIOLATION,
                 "COMMAND_BATCH receipt must contain at least one event",
             )
         }
     }
+    override fun equals(other: Any?) =
+        other is BatchReceipt && eventIds == other.eventIds &&
+            eventBatchHash == other.eventBatchHash
+    override fun hashCode() = 31 * eventIds.hashCode() + eventBatchHash.hashCode()
+    override fun toString() = "BatchReceipt(eventIds=$eventIds, eventBatchHash=$eventBatchHash)"
 }
