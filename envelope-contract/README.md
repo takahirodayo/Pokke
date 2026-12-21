@@ -11,6 +11,8 @@
 - `replay`: Replay Fail-closed検証（部分Replay禁止、全体安全停止）
 - `legacy`: 旧v1検証専用経路（新規作成APIなし）
 - `artifact`: Artifact検証4項目とPromotionゲート分離（自動Promotion禁止）
+- snapshot束縛（StoredBytesSnapshot／PayloadSnapshot／PreparedAppendEvent）と
+  Receipt-inclusive Replay、残存Findingの整理は `FINDING-RESOLUTION.md` を参照
 
 ruleVersionの型（A-13）とsourceKindの値集合（A-17）は未確定であり、
 本モジュールはどちらも先取りして確定しない。preAppend入力全体を固定する

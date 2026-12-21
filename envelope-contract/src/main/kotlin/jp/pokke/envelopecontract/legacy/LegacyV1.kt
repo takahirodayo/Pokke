@@ -2,6 +2,7 @@ package jp.pokke.envelopecontract.legacy
 
 import jp.pokke.envelopecontract.hash.CanonicalRejection
 import jp.pokke.envelopecontract.hash.RejectionKind
+import jp.pokke.envelopecontract.hash.ResourceLimits
 import jp.pokke.envelopecontract.hash.escapeJsonString
 import jp.pokke.envelopecontract.hash.sha256Hex
 
@@ -28,7 +29,32 @@ object LegacyV1Verifier {
         commandType: String,
         targetId: String?,
         arguments: List<Pair<String, String>>,
+        limits: ResourceLimits = ResourceLimits(),
     ): ByteArray {
+        // R-08: sort・escape・確保の前に正確な上限検査を行う。
+        // escape後長は最大で元文字列長の6倍＋引用符2として見積もる。
+        var estimated = 128L
+        fun addString(value: String) {
+            estimated += value.length.toLong() * 6 + 2
+            if (estimated > limits.maxCanonicalBytes) {
+                throw CanonicalRejection(
+                    RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+                    "legacy canonical bytes exceeds limit ${limits.maxCanonicalBytes}",
+                )
+            }
+        }
+        if (arguments.size > limits.maxElements) {
+            throw CanonicalRejection(
+                RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+                "legacy argument count exceeds limit ${limits.maxElements}",
+            )
+        }
+        addString(commandType)
+        targetId?.let { addString(it) }
+        for ((key, value) in arguments) {
+            addString(key)
+            addString(value)
+        }
         // 重複キーは Map 化前に検出する。後勝ちで畳む経路を使わない。
         val seen = HashSet<String>()
         for ((key, _) in arguments) {
@@ -61,7 +87,10 @@ object LegacyV1Verifier {
         commandType: String,
         targetId: String?,
         arguments: List<Pair<String, String>>,
-    ): String = sha256Hex(canonicalRequestBytes(commandType, targetId, arguments))
+        limits: ResourceLimits = ResourceLimits(),
+    ): String = sha256Hex(
+        canonicalRequestBytes(commandType, targetId, arguments, limits),
+    )
 
     /**
      * 旧記録の Hash 照合。保存値を書き換えず、一致／不一致だけを返す。
@@ -72,5 +101,7 @@ object LegacyV1Verifier {
         targetId: String?,
         arguments: List<Pair<String, String>>,
         storedHash: String,
-    ): Boolean = canonicalRequestHash(commandType, targetId, arguments) == storedHash
+        limits: ResourceLimits = ResourceLimits(),
+    ): Boolean =
+        canonicalRequestHash(commandType, targetId, arguments, limits) == storedHash
 }

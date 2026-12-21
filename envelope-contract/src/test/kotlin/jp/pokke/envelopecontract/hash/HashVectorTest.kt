@@ -42,6 +42,10 @@ class HashVectorTest {
         )
         assertEquals(182, canonical.bytes.size)
         assertEquals(
+            "5b22706f6b6b653a6d333a6576656e742d7061796c6f61643a7632222c5b2273222c2254657374466978747572654576656e74225d2c5b2269222c2231225d2c5b2269222c2232225d2c5b226d222c5b5b22636f756e74222c5b2269222c2231225d5d2c5b226c6162656c222c5b2273222c22e38182225d5d2c5b226e6f7465222c5b226e225d5d2c5b226f7074696f6e616c222c5b2261225d5d2c5b227374617465222c5b2265222c225245414459225d5d5d5d5d",
+            canonical.hex,
+        )
+        assertEquals(
             "f80095d8bca013953157abdf60b7bc13518d8c58af7535e4eed539ba0bf02ee4",
             canonical.sha256Hex,
         )
@@ -51,16 +55,76 @@ class HashVectorTest {
 
     @Test
     fun gv1_batch_and_stored_with_opaque_preappend_digest() {
+        // 三点セット: 入力字段・canonical bytes（text/hex）・期待Hash。
+        // 期待値はKotlin実装とは独立したPython計算で算出した。
+        val batch = EnvelopeHashes.eventBatchCanonicalBytes(listOf(d1))
+        assertEquals(
+            """["pokke:m3:event-batch:v2",["i","2"],["l",[["d","${"a".repeat(64)}"]]]]""",
+            batch.text,
+        )
+        assertEquals(
+            "5b22706f6b6b653a6d333a6576656e742d62617463683a7632222c5b2269222c2232225d2c5b226c222c5b5b2264222c2261616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161225d5d5d5d",
+            batch.hex,
+        )
         assertEquals(
             "bfa36fcf6ed3fe8958698f13dd2c0192d18ea7af3f070e600067fcf2e53cce90",
-            EnvelopeHashes.eventBatchHash(listOf(d1)),
+            batch.sha256Hex,
+        )
+        val stored = EnvelopeHashes.storedCanonicalBytes(
+            "test-workspace", "TEST_STREAM", 1, "test-event-1",
+            "TestFixtureEvent", 1, d1, storedDigest,
+        )
+        assertEquals(
+            """["pokke:m3:event-stored-envelope:v2",["i","2"],["t",[["s","test-workspace"],["e","TEST_STREAM"]]],["i","1"],["s","test-event-1"],["s","TestFixtureEvent"],["i","1"],["d","${"a".repeat(64)}"],["d","${"d".repeat(64)}"]]""",
+            stored.text,
+        )
+        assertEquals(
+            "5b22706f6b6b653a6d333a6576656e742d73746f7265642d656e76656c6f70653a7632222c5b2269222c2232225d2c5b2274222c5b5b2273222c22746573742d776f726b7370616365225d2c5b2265222c22544553545f53545245414d225d5d5d2c5b2269222c2231225d2c5b2273222c22746573742d6576656e742d31225d2c5b2273222c2254657374466978747572654576656e74225d2c5b2269222c2231225d2c5b2264222c2261616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161225d2c5b2264222c2264646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464225d5d",
+            stored.hex,
         )
         assertEquals(
             "5ffd49c30843c02ad097599823cc90d1c59f26445d081ecbf9c664b1f8b02041",
-            EnvelopeHashes.storedEnvelopeHash(
-                "test-workspace", "TEST_STREAM", 1, "test-event-1",
-                "TestFixtureEvent", 1, d1, storedDigest,
+            stored.sha256Hex,
+        )
+    }
+
+    @Test
+    fun preappend_fixture_three_point_held_not_golden_pass() {
+        // PreAppend三点セットのfixture照合。ruleVersion型（A-13）と
+        // sourceKind値集合（A-17）が未確定のため、これはGolden Vector
+        // 合格ではなく、入力字段・canonical bytes・hex・期待Hashの
+        // 三点が独立計算（Python）と一致することの確認に留める。
+        // 旧v1 Vector（GV-13）とは混同しない。
+        val payloadHash = "3bdb9636e0b6fd622b4f8aebd80c06bd11ae958a7732c96e8105f85b81a53aca"
+        val canonical = EnvelopeHashes.preAppendCanonicalBytes(
+            EnvelopeHashes.PreAppendInput(
+                eventId = "test-event-1",
+                eventType = "TestFixtureEvent",
+                schemaVersion = 1,
+                ruleSetId = "test-rule-set",
+                ruleVersion = CanonicalValue.Str("test-rule-version"),
+                ruleDigest = "e".repeat(64),
+                ruleBundleCanonicalizationVersion = 1,
+                appendReducerProvenance = CanonicalValue.NotApplicable,
+                replayReducerProvenance = CanonicalValue.NotApplicable,
+                detectorProvenance = CanonicalValue.NotApplicable,
+                sourceKind = CanonicalValue.EnumVal("SYSTEM"),
+                sourceId = "test-source",
+                appendPathClass = "COMMAND_BATCH",
+                payloadHash = payloadHash,
             ),
+        )
+        assertEquals(
+            """["pokke:m3:event-envelope-pre-append:v2",["i","2"],["s","test-event-1"],["s","TestFixtureEvent"],["i","1"],["s","test-rule-set"],["s","test-rule-version"],["d","${"e".repeat(64)}"],["i","1"],["x"],["x"],["x"],["e","SYSTEM"],["s","test-source"],["e","COMMAND_BATCH"],["d","$payloadHash"]]""",
+            canonical.text,
+        )
+        assertEquals(
+            "5b22706f6b6b653a6d333a6576656e742d656e76656c6f70652d7072652d617070656e643a7632222c5b2269222c2232225d2c5b2273222c22746573742d6576656e742d31225d2c5b2273222c2254657374466978747572654576656e74225d2c5b2269222c2231225d2c5b2273222c22746573742d72756c652d736574225d2c5b2273222c22746573742d72756c652d76657273696f6e225d2c5b2264222c2265656565656565656565656565656565656565656565656565656565656565656565656565656565656565656565656565656565656565656565656565656565225d2c5b2269222c2231225d2c5b2278225d2c5b2278225d2c5b2278225d2c5b2265222c2253595354454d225d2c5b2273222c22746573742d736f75726365225d2c5b2265222c22434f4d4d414e445f4241544348225d2c5b2264222c2233626462393633366530623666643632326234663861656264383063303662643131616539353861373733326339366538313035663835623831613533616361225d5d",
+            canonical.hex,
+        )
+        assertEquals(
+            "3cb5ebbe4192f199b51c82b6e36f4de55eed8458dbac1800cf33c359ceaa7716",
+            canonical.sha256Hex,
         )
     }
 

@@ -183,6 +183,20 @@ data class RecordedEvent(
         if (sequence < 1) {
             throw CanonicalRejection(RejectionKind.FORMAT_VIOLATION, "sequence must be at least 1")
         }
+        for ((field, digest) in listOf(
+            "preAppendEnvelopeHash" to preAppendEnvelopeHash,
+            "storedBytesDigest" to storedBytesDigest,
+            "storedEnvelopeHash" to storedEnvelopeHash,
+        )) {
+            if (digest.length != 64 ||
+                digest.any { it !in '0'..'9' && it !in 'a'..'f' }
+            ) {
+                throw CanonicalRejection(
+                    RejectionKind.FORMAT_VIOLATION,
+                    "$field must be 64 lowercase hex characters",
+                )
+            }
+        }
     }
 
     /** storedEnvelopeHash を再計算する。保存値の書き換えはしない。 */
@@ -218,7 +232,33 @@ class BatchReceipt(
                 "COMMAND_BATCH receipt must contain at least one event",
             )
         }
+        if (this.eventIds.any { it.isEmpty() } ||
+            this.eventIds.size != this.eventIds.toSet().size
+        ) {
+            throw CanonicalRejection(
+                RejectionKind.FORMAT_VIOLATION,
+                "COMMAND_BATCH receipt eventIds must be non-empty and unique",
+            )
+        }
+        if (eventBatchHash.length != 64 ||
+            eventBatchHash.any { it !in '0'..'9' && it !in 'a'..'f' }
+        ) {
+            throw CanonicalRejection(
+                RejectionKind.FORMAT_VIOLATION,
+                "eventBatchHash must be 64 lowercase hex characters",
+            )
+        }
     }
+
+    /**
+     * data classから通常classへの変更に伴う互換性（R-02）:
+     * copyは明示提供し差し替え時も所有コピー・検証を通す。
+     * componentN／destructuringは提供しない（呼出側は字段名で参照する）。
+     */
+    fun copy(
+        eventIds: List<String> = this.eventIds,
+        eventBatchHash: String = this.eventBatchHash,
+    ): BatchReceipt = BatchReceipt(eventIds, eventBatchHash)
     override fun equals(other: Any?) =
         other is BatchReceipt && eventIds == other.eventIds &&
             eventBatchHash == other.eventBatchHash

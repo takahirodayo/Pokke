@@ -4,6 +4,8 @@ import jp.pokke.envelopecontract.envelope.AppendPathClass
 import jp.pokke.envelopecontract.envelope.BatchReceipt
 import jp.pokke.envelopecontract.envelope.EventEnvelope
 import jp.pokke.envelopecontract.envelope.RecordedEvent
+import jp.pokke.envelopecontract.envelope.PreparedAppendEvent
+import jp.pokke.envelopecontract.envelope.StoredBytesSnapshot
 import jp.pokke.envelopecontract.envelope.StreamIdentity
 import jp.pokke.envelopecontract.hash.CanonicalRejection
 import jp.pokke.envelopecontract.hash.EnvelopeHashes
@@ -46,6 +48,32 @@ interface AppendTransaction {
      * 例外時は全体が rollback される。部分書き込みを残してはならない。
      */
     fun stage(records: List<RecordedEvent>, receipt: BatchReceipt?)
+
+    /**
+     * 実保存bytes snapshot付きstage（R-01）。
+     *
+     * [storedBytes]は[records]と同順・同数であり、各Recordの
+     * storedBytesDigestは対応snapshotから計算済みである。実装はsnapshotの
+     * bytesをそのまま保存し、別bytesへ差し替えてはならない。既定実装は
+     * bytesを黙って捨てないようFail-closedに拒否する。保存bytesを受け取る
+     * Store実装は本メソッドをoverrideする責務を持つ。
+     *
+     * EventId全履歴一意性: stageは同一stream／Workspaceの全履歴に対して
+     * EventId重複を同一transaction内で原子的に拒否しなければならない
+     * （一意制約等）。batch内重複検査だけでは全履歴一意性の証明にならない。
+     * 本契約のProduction Providerでの実証は接続Unitの証拠であり、
+     * FakeStoreの挙動はその証明ではない。
+     */
+    fun stageStored(
+        records: List<RecordedEvent>,
+        receipt: BatchReceipt?,
+        storedBytes: List<StoredBytesSnapshot>,
+    ) {
+        throw CanonicalRejection(
+            RejectionKind.APPEND_ACCEPTANCE_VIOLATION,
+            "store does not accept stored bytes snapshots; refusing to drop bytes",
+        )
+    }
 }
 
 /**
@@ -91,20 +119,57 @@ interface AppendStorePort {
  * 結果不明を成功と誤認できない形にする。確定失敗は例外として伝播する。
  */
 sealed interface AppendResult {
-    /** commit 成功。SINGLE_APPEND では receipt は常に null（Hash 自体を作らない）。 */
-    data class Committed(
-        val records: List<RecordedEvent>,
+    /**
+     * commit 成功。SINGLE_APPEND では receipt は常に null（Hash 自体を作らない）。
+     * recordsは構築時に所有コピーし、呼出側listの変更を受けない（R-02）。
+     * data classではないためcomponentN／destructuringは提供しない。
+     * copyは互換のため明示提供し、差し替え時も所有コピーを通す。
+     */
+    class Committed(
+        records: List<RecordedEvent>,
         val receipt: BatchReceipt?,
-    ) : AppendResult
+    ) : AppendResult {
+        val records: List<RecordedEvent> =
+            java.util.Collections.unmodifiableList(ArrayList(records))
+
+        fun copy(
+            records: List<RecordedEvent> = this.records,
+            receipt: BatchReceipt? = this.receipt,
+        ): Committed = Committed(records, receipt)
+
+        override fun equals(other: Any?): Boolean =
+            other is Committed && records == other.records && receipt == other.receipt
+
+        override fun hashCode(): Int = 31 * records.hashCode() + (receipt?.hashCode() ?: 0)
+
+        override fun toString(): String =
+            "Committed(records=$records, receipt=$receipt)"
+    }
 
     /**
      * commit 結果不明。記録が保存されたかどうかは不明であり、
      * 自動再試行してはならない。回復は既存履歴照合を経て判断する。
      */
-    data class CommitUnknown(
-        val eventIds: List<String>,
+    class CommitUnknown(
+        eventIds: List<String>,
         val reason: String,
-    ) : AppendResult
+    ) : AppendResult {
+        val eventIds: List<String> =
+            java.util.Collections.unmodifiableList(ArrayList(eventIds))
+
+        fun copy(
+            eventIds: List<String> = this.eventIds,
+            reason: String = this.reason,
+        ): CommitUnknown = CommitUnknown(eventIds, reason)
+
+        override fun equals(other: Any?): Boolean =
+            other is CommitUnknown && eventIds == other.eventIds && reason == other.reason
+
+        override fun hashCode(): Int = 31 * eventIds.hashCode() + reason.hashCode()
+
+        override fun toString(): String =
+            "CommitUnknown(eventIds=$eventIds, reason=$reason)"
+    }
 }
 
 /**
@@ -122,11 +187,48 @@ class AppendBoundary(private val store: AppendStorePort) {
         }
     }
 
+    /**
+     * Digest文字列だけを渡す従来経路。Digest計算対象bytesと実保存bytesの
+     * 同一性は型で保証されないため、新規接続ではsnapshot経路を使うこと。
+     */
     fun appendBatch(
         streamIdentity: StreamIdentity,
         envelopes: List<EventEnvelope>,
         storedBytesDigests: List<String>,
+    ): AppendResult = appendBatchInternal(
+        streamIdentity, envelopes, storedBytesDigests, storedBytes = null,
+    )
+
+    /**
+     * Prepared＋実保存bytes snapshot経路（R-01）。
+     * payloadHashはPreparedAppendEvent構築時にtyped payloadと照合済みであり、
+     * storedBytesDigestは対応snapshotの同一bytesから計算する。
+     * snapshot自体もstageへ渡し、Storeが別bytesへ差し替える余地を断つ。
+     */
+    fun appendBatchPrepared(
+        streamIdentity: StreamIdentity,
+        prepared: List<PreparedAppendEvent>,
+        storedBytes: List<StoredBytesSnapshot>,
     ): AppendResult {
+        val preparedSnapshot = ArrayList(prepared)
+        val storedSnapshot = ArrayList(storedBytes)
+        return appendBatchInternal(
+            streamIdentity,
+            preparedSnapshot.map { it.envelope },
+            storedSnapshot.map { it.digest },
+            storedBytes = storedSnapshot,
+        )
+    }
+
+    private fun appendBatchInternal(
+        streamIdentity: StreamIdentity,
+        envelopesInput: List<EventEnvelope>,
+        storedBytesDigestsInput: List<String>,
+        storedBytes: List<StoredBytesSnapshot>?,
+    ): AppendResult {
+        // 呼出側listの後続変更を受けないよう入口で所有する（R-02）。
+        val envelopes = ArrayList(envelopesInput)
+        val storedBytesDigests = ArrayList(storedBytesDigestsInput)
         if (envelopes.isEmpty()) {
             throw CanonicalRejection(
                 RejectionKind.APPEND_ACCEPTANCE_VIOLATION,
@@ -197,7 +299,11 @@ class AppendBoundary(private val store: AppendStorePort) {
                     storedEnvelopeHash = storedHash,
                 )
             }
-                transaction.stage(records, receipt)
+                if (storedBytes != null) {
+                    transaction.stageStored(records, receipt, ArrayList(storedBytes))
+                } else {
+                    transaction.stage(records, receipt)
+                }
                 AppendResult.Committed(records, receipt)
             }
         ) {
@@ -213,6 +319,24 @@ class AppendBoundary(private val store: AppendStorePort) {
         streamIdentity: StreamIdentity,
         envelope: EventEnvelope,
         storedBytesDigest: String,
+    ): AppendResult = appendSingleInternal(
+        streamIdentity, envelope, storedBytesDigest, storedBytes = null,
+    )
+
+    /** Prepared＋実保存bytes snapshotの単独Append経路（R-01）。 */
+    fun appendSinglePrepared(
+        streamIdentity: StreamIdentity,
+        prepared: PreparedAppendEvent,
+        storedBytes: StoredBytesSnapshot,
+    ): AppendResult = appendSingleInternal(
+        streamIdentity, prepared.envelope, storedBytes.digest, storedBytes,
+    )
+
+    private fun appendSingleInternal(
+        streamIdentity: StreamIdentity,
+        envelope: EventEnvelope,
+        storedBytesDigest: String,
+        storedBytes: StoredBytesSnapshot?,
     ): AppendResult {
         if (envelope.appendPathClass != AppendPathClass.SINGLE_APPEND) {
             throw CanonicalRejection(
@@ -251,7 +375,11 @@ class AppendBoundary(private val store: AppendStorePort) {
                 storedEnvelopeHash = storedHash,
             )
                 // SINGLE_APPEND では eventBatchHash を計算せず、Receipt も作らない。
-                transaction.stage(listOf(record), null)
+                if (storedBytes != null) {
+                    transaction.stageStored(listOf(record), null, listOf(storedBytes))
+                } else {
+                    transaction.stage(listOf(record), null)
+                }
                 AppendResult.Committed(listOf(record), null)
             }
         ) {

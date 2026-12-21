@@ -1,8 +1,11 @@
 package jp.pokke.envelopecontract.replay
 
+import jp.pokke.envelopecontract.envelope.AppendPathClass
+import jp.pokke.envelopecontract.envelope.BatchReceipt
 import jp.pokke.envelopecontract.envelope.DetectorProvenance
 import jp.pokke.envelopecontract.envelope.RecordedEvent
 import jp.pokke.envelopecontract.envelope.StreamIdentity
+import jp.pokke.envelopecontract.hash.CanonicalDecoder
 import jp.pokke.envelopecontract.hash.CanonicalRejection
 import jp.pokke.envelopecontract.hash.EnvelopeHashes
 import jp.pokke.envelopecontract.hash.RejectionKind
@@ -45,8 +48,29 @@ sealed interface ReplayResult {
         val lastSequence: Long?,
     ) : ReplayResult
 
+    /**
+     * 入力されたrecords／receipts自体の整合は検証できたが、それらが
+     * Storeの同一snapshot読取であること（Store-origin）は未証明。
+     * 呼出側・テストFakeが組み立てた入力の検証成功をProduction Storeの
+     * 読取証拠として扱ってはならない。
+     */
+    data class OriginUnverified(
+        val eventCount: Int,
+        val lastSequence: Long?,
+        val digestVerified: Boolean,
+        val receiptVerified: Boolean,
+    ) : ReplayResult
+
     data class SafeStop(val diagnostic: ReplayDiagnostic) : ReplayResult
 }
+
+/**
+ * Replay入力の出所区分。STORE_SNAPSHOTは接続Unitが「recordsとreceiptsを
+ * 同一Store snapshot／transactionで読んだ」ことを主張する区分であり、
+ * 本モジュールがその主張自体を証明するものではない。Production接続では
+ * Providerのsnapshot読取契約とconformance証拠が別途必要である。
+ */
+enum class ReplayInputOrigin { STORE_SNAPSHOT, CALLER_SUPPLIED, TEST_FAKE }
 
 /**
  * 実保存 payload bytes の供給ポート（Major 3 の接続契約）。
@@ -70,13 +94,48 @@ fun interface StoredPayloadBytesPort {
  * 検証条件。allowlist は呼び出し側が明示する。
  * 製品 EventType の確定は本モジュールの責務ではない。
  */
-data class ReplayPolicy(
-    val allowedEventTypes: Set<String>,
-    val allowedSchemaVersions: Set<Long>,
+class ReplayPolicy(
+    allowedEventTypes: Set<String>,
+    allowedSchemaVersions: Set<Long>,
     /** 処理可能な最大 Event 数。超過時は全体安全停止（読み飛ばし禁止）。 */
     val maxEvents: Int = Int.MAX_VALUE,
     val detectorProvenance: DetectorProvenance? = null,
-)
+) {
+    // 呼出側setの後続変更を受けないよう所有コピーする（R-02）。
+    val allowedEventTypes: Set<String> =
+        java.util.Collections.unmodifiableSet(LinkedHashSet(allowedEventTypes))
+    val allowedSchemaVersions: Set<Long> =
+        java.util.Collections.unmodifiableSet(LinkedHashSet(allowedSchemaVersions))
+
+    /** 互換のため明示提供する。差し替え時も所有コピーを通す。 */
+    fun copy(
+        allowedEventTypes: Set<String> = this.allowedEventTypes,
+        allowedSchemaVersions: Set<Long> = this.allowedSchemaVersions,
+        maxEvents: Int = this.maxEvents,
+        detectorProvenance: DetectorProvenance? = this.detectorProvenance,
+    ): ReplayPolicy = ReplayPolicy(
+        allowedEventTypes, allowedSchemaVersions, maxEvents, detectorProvenance,
+    )
+
+    override fun equals(other: Any?): Boolean =
+        other is ReplayPolicy &&
+            allowedEventTypes == other.allowedEventTypes &&
+            allowedSchemaVersions == other.allowedSchemaVersions &&
+            maxEvents == other.maxEvents &&
+            detectorProvenance == other.detectorProvenance
+
+    override fun hashCode(): Int {
+        var result = allowedEventTypes.hashCode()
+        result = 31 * result + allowedSchemaVersions.hashCode()
+        result = 31 * result + maxEvents
+        result = 31 * result + (detectorProvenance?.hashCode() ?: 0)
+        return result
+    }
+
+    override fun toString(): String =
+        "ReplayPolicy(allowedEventTypes=$allowedEventTypes, " +
+            "allowedSchemaVersions=$allowedSchemaVersions, maxEvents=$maxEvents)"
+}
 
 object ReplayVerifier {
 
@@ -87,11 +146,13 @@ object ReplayVerifier {
      * storedBytesDigest の照合まで実施する。
      */
     fun verify(
-        records: List<RecordedEvent>,
+        recordsInput: List<RecordedEvent>,
         expectedStreamIdentity: StreamIdentity,
         policy: ReplayPolicy,
         storedPayloadBytesPort: StoredPayloadBytesPort? = null,
+        verifyPayloadProjection: Boolean = false,
     ): ReplayResult {
+        val records = ArrayList(recordsInput)
         fun stop(reason: String, kind: RejectionKind, atSequence: Long?): ReplayResult =
             ReplayResult.SafeStop(
                 ReplayDiagnostic(reason, kind, atSequence, policy.detectorProvenance),
@@ -177,12 +238,14 @@ object ReplayVerifier {
                 return stop(e.message ?: "canonical rejection", e.kind, record.sequence)
             }
             if (storedPayloadBytesPort != null) {
-                val actualBytes = storedPayloadBytesPort.storedPayloadBytes(record)
+                val suppliedBytes = storedPayloadBytesPort.storedPayloadBytes(record)
                     ?: return stop(
                         "stored payload bytes unavailable; digest cannot be verified",
                         RejectionKind.FORMAT_VIOLATION,
                         record.sequence,
                     )
+                // 供給側配列の後続変更と競合しないよう所有snapshotで照合する。
+                val actualBytes = suppliedBytes.copyOf()
                 if (sha256Hex(actualBytes) != record.storedBytesDigest) {
                     return stop(
                         "storedBytesDigest does not match actual stored payload bytes " +
@@ -190,6 +253,33 @@ object ReplayVerifier {
                         RejectionKind.FORMAT_VIOLATION,
                         record.sequence,
                     )
+                }
+                if (verifyPayloadProjection) {
+                    // 保存bytesからtyped payloadをdecodeし、canonical projection
+                    // 再生成とpayloadHash再計算まで照合する（R-01）。
+                    // 物理保存形式がcanonical bytesでない接続では本optionを
+                    // 使わず、同等projection検証を接続Unitが供給する。
+                    try {
+                        val decoded = CanonicalDecoder.decodePayload(
+                            actualBytes,
+                            expectedEventType = envelope.eventType,
+                            expectedSchemaVersion = envelope.schemaVersion,
+                            expectedEncodingVersion =
+                                envelope.eventHashEncodingVersion,
+                        )
+                        if (decoded.payloadHash != envelope.payloadHash) {
+                            return stop(
+                                "payloadHash does not match decoded stored payload",
+                                RejectionKind.FORMAT_VIOLATION,
+                                record.sequence,
+                            )
+                        }
+                    } catch (e: CanonicalRejection) {
+                        return stop(
+                            e.message ?: "payload projection verification failed",
+                            e.kind, record.sequence,
+                        )
+                    }
                 }
             }
             if (index < records.lastIndex) {
@@ -213,6 +303,142 @@ object ReplayVerifier {
                 eventCount = records.size,
                 lastSequence = records.lastOrNull()?.sequence,
             )
+        }
+    }
+
+    /**
+     * Receipt-inclusive Replay検証（M3-R-03）。
+     *
+     * COMMAND_BATCH記録は、出現順にReceiptのeventIdsとordered exact-cover
+     * （欠落・重複・余分・順序変更なし）で一致し、各Receiptの
+     * eventBatchHashが対象記録のpreAppendEnvelopeHash列から再計算した値と
+     * 一致しなければならない。SINGLE_APPEND記録はどのReceiptにも含まれて
+     * はならない。Receiptが余る・足りない場合も全体安全停止とする。
+     *
+     * [origin]がSTORE_SNAPSHOTでない場合、入力整合が検証できても結果は
+     * [ReplayResult.OriginUnverified]とし、Store読取証拠とは扱わない。
+     * STORE_SNAPSHOT主張自体の証明はProvider snapshot読取契約と
+     * conformance証拠に依存し、本関数は主張を検証しない。
+     */
+    fun verifyWithReceipts(
+        recordsInput: List<RecordedEvent>,
+        receiptsInput: List<BatchReceipt>,
+        expectedStreamIdentity: StreamIdentity,
+        policy: ReplayPolicy,
+        origin: ReplayInputOrigin = ReplayInputOrigin.CALLER_SUPPLIED,
+        storedPayloadBytesPort: StoredPayloadBytesPort? = null,
+        verifyPayloadProjection: Boolean = false,
+    ): ReplayResult {
+        // 呼出側listの後続変更を受けないよう入口で所有する（R-02）。
+        val records = ArrayList(recordsInput)
+        val receipts = ArrayList(receiptsInput)
+        fun stop(reason: String, atSequence: Long?): ReplayResult =
+            ReplayResult.SafeStop(
+                ReplayDiagnostic(
+                    reason, RejectionKind.FORMAT_VIOLATION, atSequence,
+                    policy.detectorProvenance,
+                ),
+            )
+
+        if (records.size > policy.maxEvents) {
+            return ReplayResult.SafeStop(
+                ReplayDiagnostic(
+                    "resource limit exceeded: ${records.size} events exceeds " +
+                        "${policy.maxEvents}; whole replay stops",
+                    RejectionKind.RESOURCE_LIMIT_EXCEEDED, null,
+                    policy.detectorProvenance,
+                ),
+            )
+        }
+        var receiptIndex = 0
+        var index = 0
+        while (index < records.size) {
+            val record = records[index]
+            when (record.envelope.appendPathClass) {
+                AppendPathClass.SINGLE_APPEND -> index += 1
+                AppendPathClass.COMMAND_BATCH -> {
+                    if (receiptIndex >= receipts.size) {
+                        return stop(
+                            "COMMAND_BATCH record has no corresponding receipt",
+                            record.sequence,
+                        )
+                    }
+                    val receipt = receipts[receiptIndex]
+                    val batchSize = receipt.eventIds.size
+                    if (index + batchSize > records.size) {
+                        return stop(
+                            "receipt membership exceeds available records",
+                            record.sequence,
+                        )
+                    }
+                    val batch = records.subList(index, index + batchSize)
+                    if (batch.any {
+                            it.envelope.appendPathClass != AppendPathClass.COMMAND_BATCH
+                        }
+                    ) {
+                        return stop(
+                            "receipt membership covers a SINGLE_APPEND record",
+                            record.sequence,
+                        )
+                    }
+                    if (batch.map { it.envelope.eventId } != receipt.eventIds) {
+                        return stop(
+                            "receipt membership is not an ordered exact cover " +
+                                "(missing, extra, duplicate or reordered event)",
+                            record.sequence,
+                        )
+                    }
+                    val recomputed = try {
+                        EnvelopeHashes.eventBatchHash(
+                            batch.map { it.preAppendEnvelopeHash },
+                        )
+                    } catch (e: CanonicalRejection) {
+                        return ReplayResult.SafeStop(
+                            ReplayDiagnostic(
+                                e.message ?: "canonical rejection", e.kind,
+                                record.sequence, policy.detectorProvenance,
+                            ),
+                        )
+                    }
+                    if (recomputed != receipt.eventBatchHash) {
+                        return stop(
+                            "eventBatchHash mismatch (possible tampering)",
+                            record.sequence,
+                        )
+                    }
+                    receiptIndex += 1
+                    index += batchSize
+                }
+            }
+        }
+        if (receiptIndex != receipts.size) {
+            return stop(
+                "extra receipt without corresponding COMMAND_BATCH records",
+                records.lastOrNull()?.sequence,
+            )
+        }
+
+        val base = verify(
+            records, expectedStreamIdentity, policy,
+            storedPayloadBytesPort, verifyPayloadProjection,
+        )
+        return when (base) {
+            is ReplayResult.SafeStop -> base
+            is ReplayResult.Verified ->
+                if (origin == ReplayInputOrigin.STORE_SNAPSHOT) {
+                    base
+                } else {
+                    ReplayResult.OriginUnverified(
+                        base.eventCount, base.lastSequence,
+                        digestVerified = true, receiptVerified = true,
+                    )
+                }
+            is ReplayResult.DigestUnverified ->
+                ReplayResult.OriginUnverified(
+                    base.eventCount, base.lastSequence,
+                    digestVerified = false, receiptVerified = true,
+                )
+            is ReplayResult.OriginUnverified -> base
         }
     }
 }

@@ -13,6 +13,7 @@ import jp.pokke.envelopecontract.envelope.AppendPathClass
 import jp.pokke.envelopecontract.envelope.BatchReceipt
 import jp.pokke.envelopecontract.envelope.EventEnvelope
 import jp.pokke.envelopecontract.envelope.RecordedEvent
+import jp.pokke.envelopecontract.envelope.StoredBytesSnapshot
 import jp.pokke.envelopecontract.envelope.StreamIdentity
 import jp.pokke.envelopecontract.hash.CanonicalRejection
 import jp.pokke.envelopecontract.hash.CanonicalValue
@@ -84,6 +85,8 @@ class ContractBoundaryTest {
         var failOnStage = false
         var commitUnknown = false
         var transactionAttempts = 0
+        var stageCalls = 0
+        val committedStoredBytes = mutableListOf<StoredBytesSnapshot>()
 
         override fun <T> inTransaction(
             streamIdentity: StreamIdentity,
@@ -91,13 +94,38 @@ class ContractBoundaryTest {
         ): CommitOutcome<T> {
             transactionAttempts += 1
             val staged = mutableListOf<RecordedEvent>()
+            val stagedStoredBytes = mutableListOf<StoredBytesSnapshot>()
             var stagedReceipt: BatchReceipt? = null
             val transaction = object : AppendTransaction {
                 override fun nextSequence(): Long = nextSeq
                 override fun stage(records: List<RecordedEvent>, receipt: BatchReceipt?) {
+                    stageCalls += 1
                     if (failOnStage) throw IllegalStateException("simulated definite failure during stage")
+                    // EventId全履歴一意性のFake実装。Production Providerの
+                    // 実動作証明ではない（conformance証拠は接続Unit）。
+                    val historyIds = committed.map { it.envelope.eventId }.toSet()
+                    val duplicate = records.firstOrNull {
+                        it.envelope.eventId in historyIds
+                    }
+                    if (duplicate != null) {
+                        throw CanonicalRejection(
+                            RejectionKind.APPEND_ACCEPTANCE_VIOLATION,
+                            "duplicate eventId '${duplicate.envelope.eventId}' in history",
+                        )
+                    }
                     staged.addAll(records)
                     stagedReceipt = receipt
+                }
+
+                override fun stageStored(
+                    records: List<RecordedEvent>,
+                    receipt: BatchReceipt?,
+                    storedBytes: List<StoredBytesSnapshot>,
+                ) {
+                    // snapshot bytesをそのまま保持するFake。Digest照合は
+                    // AppendBoundary側で同一snapshotから計算済みである。
+                    stage(records, receipt)
+                    stagedStoredBytes.addAll(storedBytes)
                 }
             }
             val result = block(transaction)
@@ -108,6 +136,7 @@ class ContractBoundaryTest {
             }
             commitCalls += 1
             committed.addAll(staged)
+            committedStoredBytes.addAll(stagedStoredBytes)
             receipt = stagedReceipt
             nextSeq += staged.size
             return CommitOutcome.Committed(result)
@@ -420,11 +449,13 @@ class ContractBoundaryTest {
     @Test
     fun append_rejects_bad_digest_without_stage() {
         val store = FakeStore()
-        assertThrows(Exception::class.java) {
+        val rejection = assertThrows(CanonicalRejection::class.java) {
             AppendBoundary(store).appendBatch(
                 stream, listOf(envelope("test-event-1")), listOf("BAD"),
             )
         }
+        assertEquals(RejectionKind.FORMAT_VIOLATION, rejection.kind)
+        assertEquals(0, store.stageCalls)
         assertEquals(0, store.committed.size)
         assertEquals(0, store.commitCalls)
     }
@@ -433,13 +464,15 @@ class ContractBoundaryTest {
     fun append_rejects_sequence_overflow_without_commit() {
         val store = FakeStore()
         store.nextSeq = Long.MAX_VALUE
-        assertThrows(Exception::class.java) {
+        val rejection = assertThrows(CanonicalRejection::class.java) {
             AppendBoundary(store).appendBatch(
                 stream,
                 listOf(envelope("test-event-1"), envelope("test-event-2")),
                 listOf(storedDigest, storedDigest),
             )
         }
+        assertEquals(RejectionKind.APPEND_ACCEPTANCE_VIOLATION, rejection.kind)
+        assertEquals(0, store.stageCalls)
         assertEquals(0, store.committed.size)
         assertEquals(0, store.commitCalls)
     }
