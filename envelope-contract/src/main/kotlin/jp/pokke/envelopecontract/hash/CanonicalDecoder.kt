@@ -12,8 +12,9 @@ import java.nio.charset.CodingErrorAction
  * そのまま保存するか、別形式か）は未確定であり、本decoderの存在は
  * 物理形式の確定ではない。別形式を採用する接続Unitは、保存bytesから
  * typed payload projectionを復元する同等の検証を供給する責務を持つ。
- * payloadHashの対象bytes候補A（typed canonical bytes）／候補B
- * （物理保存bytes）の採否は設計判断待ちであり、ここでは決めない。
+ * payloadHashはDesign Fix済みのCandidate A（typed canonical payload bytes）
+ * を対象とし、Candidate B（物理保存bytes）は採用しない。
+ * 物理保存形式そのものは未確定であり、このDesign Fixでは決めない。
  */
 object CanonicalDecoder {
 
