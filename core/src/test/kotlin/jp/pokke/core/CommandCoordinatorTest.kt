@@ -554,6 +554,7 @@ class CommandCoordinatorTest {
         val originalExpectation = expectation(original)
         val alteredRequests = listOf(
             original.copy(workspaceId = WorkspaceId("other-workspace")),
+            original.copy(requestHash = CanonicalRequestHash("b".repeat(64))),
             original.copy(expectedLastSequence = 1L),
             original.copy(writerEpoch = WriterEpoch(2L)),
             original.copy(processRunId = ProcessRunId("other-run")),

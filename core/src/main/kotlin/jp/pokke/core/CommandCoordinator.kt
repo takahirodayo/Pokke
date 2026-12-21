@@ -15,7 +15,8 @@ import java.util.LinkedHashSet
  * appends Events and the Receipt; this class does not claim to provide fencing.
  *
  * The expectation proves that reconciliation is bound to the exact batch snapshot
- * submitted in this execute invocation and its CommandId/RequestHash. It does not
+ * submitted in this execute invocation and the complete stable CommandRequest
+ * identity. It does
  * independently prove that an upstream caller derived request and events from the
  * same business intent; the Application Owner must provide that binding.
  */
