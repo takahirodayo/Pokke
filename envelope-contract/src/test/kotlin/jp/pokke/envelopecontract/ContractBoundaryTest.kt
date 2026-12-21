@@ -416,4 +416,31 @@ class ContractBoundaryTest {
         // 自動再試行されていない（transaction試行は1回だけ）。
         assertEquals(1, store.transactionAttempts)
     }
+
+    @Test
+    fun append_rejects_bad_digest_without_stage() {
+        val store = FakeStore()
+        assertThrows(Exception::class.java) {
+            AppendBoundary(store).appendBatch(
+                stream, listOf(envelope("test-event-1")), listOf("BAD"),
+            )
+        }
+        assertEquals(0, store.committed.size)
+        assertEquals(0, store.commitCalls)
+    }
+
+    @Test
+    fun append_rejects_sequence_overflow_without_commit() {
+        val store = FakeStore()
+        store.nextSeq = Long.MAX_VALUE
+        assertThrows(Exception::class.java) {
+            AppendBoundary(store).appendBatch(
+                stream,
+                listOf(envelope("test-event-1"), envelope("test-event-2")),
+                listOf(storedDigest, storedDigest),
+            )
+        }
+        assertEquals(0, store.committed.size)
+        assertEquals(0, store.commitCalls)
+    }
 }
