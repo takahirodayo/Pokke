@@ -274,4 +274,26 @@ class HashVectorTest {
             )
         }
     }
+
+    @Test
+    fun r02_mutable_alias_does_not_change_canonical_value() {
+        val inner = mutableListOf<CanonicalValue>(CanonicalValue.IntVal(1))
+        val list = CanonicalValue.ListVal(inner)
+        inner.add(CanonicalValue.IntVal(2))
+        assertEquals(1, list.elements.size)
+        val bytes = CanonicalBytes("abc")
+        bytes.bytes[0] = 0
+        assertEquals("abc", String(bytes.bytes, Charsets.UTF_8))
+    }
+
+    @Test
+    fun r08_preflight_rejects_before_encoding() {
+        val encoder = CanonicalEncoder(ResourceLimits(maxElements = 1))
+        assertThrows(CanonicalRejection::class.java) {
+            encoder.encodeTopLevel(
+                "test",
+                listOf(CanonicalValue.ListVal(listOf(CanonicalValue.IntVal(1)))),
+            )
+        }
+    }
 }
