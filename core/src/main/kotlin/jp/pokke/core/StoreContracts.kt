@@ -3,6 +3,9 @@ package jp.pokke.core
 /**
  * Storage-neutral contracts for UNIT-PROD-02A/02B.
  *
+ * PR #4 scope is workspace-core only; this contract does not claim three-Stream
+ * integration or a Workspace-global sequence.
+ *
  * This file deliberately contains no SQLite/Room/provider assumptions. A concrete
  * provider must implement the atomicity and durability guarantees documented by
  * the EventStore port; these value types alone do not claim persistence.
@@ -90,6 +93,44 @@ data class PendingEvent(
     init { require(sourceId.isNotBlank()) }
 }
 
+/**
+ * Opaque, in-process evidence tying the exact immutable batch submitted by one
+ * Coordinator.execute call to that call's logical command identity.
+ *
+ * This value is not a durable Intent and must not be reconstructed from a Receipt
+ * or Event readback. After restart, callers that cannot recover the original
+ * Intent-bound value must remain Unknown. The upstream Application Owner remains
+ * responsible for deriving the CommandRequest and Event batch from the same
+ * immutable business intent.
+ */
+class CommandBatchExpectation private constructor(
+    val commandId: CommandId,
+    val requestHash: CanonicalRequestHash,
+    val eventCount: Int,
+    val eventBatchHash: CanonicalRequestHash
+) {
+    init { require(eventCount > 0) }
+
+    internal fun isBoundTo(request: CommandRequest): Boolean =
+        commandId == request.commandId && requestHash == request.requestHash
+
+    companion object {
+        /** Production construction is called only by CommandCoordinator after snapshotting. */
+        internal fun fromCoordinatorSnapshot(
+            request: CommandRequest,
+            immutableBatch: List<PendingEvent>
+        ): CommandBatchExpectation {
+            require(immutableBatch.isNotEmpty())
+            return CommandBatchExpectation(
+                commandId = request.commandId,
+                requestHash = request.requestHash,
+                eventCount = immutableBatch.size,
+                eventBatchHash = EventBatchHasher.hashPending(immutableBatch)
+            )
+        }
+    }
+}
+
 data class CommandReceipt(
     val commandId: CommandId,
     val requestHash: CanonicalRequestHash,
@@ -124,13 +165,14 @@ sealed interface CommandReconciliation {
     /**
      * Provider-returned Receipt candidate found by CommandId + RequestHash.
      * This is untrusted evidence, not a committed-success assertion. The
-     * CommandCoordinator must validate the Receipt binding and persisted Event
-     * range/hash before it may report ConfirmedCommitted.
+     * Coordinator must validate it against the original CommandBatchExpectation.
      */
     data class ReceiptCandidate(val receipt: CommandReceipt) : CommandReconciliation
-    data class ConfirmedNotCommitted(val evidenceRef: String) : CommandReconciliation {
-        init { require(evidenceRef.isNotBlank()) }
-    }
+    /**
+     * Observation only: this lookup found no Receipt. It is not proof that no
+     * transaction committed or can still commit. Coordinator maps it to Unknown.
+     */
+    data object NoReceiptCandidate : CommandReconciliation
     /** The CommandId exists in durable history but is bound to a different RequestHash. */
     data object CommandHashConflict : CommandReconciliation
     data class RemainsUnknown(val incidentRef: String) : CommandReconciliation {
@@ -157,8 +199,9 @@ data class EventPage(val events: List<RecordedEvent>, val lastSequence: Long) {
  *
  * reconcile is a read-only identity lookup. ReceiptCandidate is deliberately not
  * named ConfirmedCommitted: it is a provider-supplied candidate that the
- * CommandCoordinator must independently verify against the request and persisted
- * Event range/hash before reporting a confirmed commit to its caller.
+ * CommandCoordinator must independently verify against the request, original
+ * CommandBatchExpectation and persisted Event range/hash. NoReceiptCandidate is
+ * only an observation and never proves NotCommitted.
  */
 interface TransactionalEventStore {
     fun execute(request: CommandRequest, events: List<PendingEvent>): CommandExecutionResult

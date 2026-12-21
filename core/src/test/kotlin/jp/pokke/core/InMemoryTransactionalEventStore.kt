@@ -93,7 +93,7 @@ internal class InMemoryTransactionalEventStore(
         requestHash: CanonicalRequestHash
     ): CommandReconciliation {
         val receipt = receipts[commandId]
-            ?: return CommandReconciliation.ConfirmedNotCommitted("test-oracle:no-receipt:" + commandId.value)
+            ?: return CommandReconciliation.NoReceiptCandidate
         if (hashes[commandId] != requestHash) {
             return CommandReconciliation.CommandHashConflict
         }

@@ -79,15 +79,19 @@ ProcessRun and WriterEpoch inside the atomic Event + Receipt transaction.
 
 A store exception is conservatively surfaced as CommitUnknown because the caller
 cannot infer whether the provider committed before acknowledgement failed.
-No automatic retry is performed. Reconciliation is read-only and preserves
-ReceiptCandidate, ConfirmedNotCommitted and RemainsUnknown as distinct facts.
-A ReceiptCandidate is only untrusted provider evidence: the Coordinator must
-validate the Receipt against the request and read back the exact persisted Event
-range/hash before it can return CoordinatedReconciliationResult.ConfirmedCommitted.
+No automatic retry is performed. Reconciliation is read-only. ReceiptCandidate is
+untrusted provider evidence; NoReceiptCandidate is only an observation and maps
+to Unknown. PR #4 never emits ConfirmedNotCommitted and never treats Receipt/Event
+absence as proof of rollback. A ReceiptCandidate can become ConfirmedCommitted
+only when the Coordinator has the opaque CommandBatchExpectation from the original
+execute invocation and the Receipt plus exact persisted Event range/count/hash
+all match that expectation.
 
 A returned Receipt is checked against CommandId, RequestHash,
-canonicalizationVersion, and (when known) the expected event count. Any mismatch
-becomes RecoveryRequired; it is never reported as Committed. WriterEpoch and
+canonicalizationVersion, the mandatory expected event count, and the mandatory
+expected eventBatchHash from CommandBatchExpectation. Missing original expectation
+returns Unknown without Store lookup. Any mismatch becomes RecoveryRequired; it
+is never reported as Committed. WriterEpoch and
 ProcessRunId remain immutable provenance on the Receipt and are not required to
 equal the reconciling request: an existing Receipt may have been committed by a
 different ProcessRun or epoch. Current Writer ownership is checked separately
@@ -196,9 +200,10 @@ Before reporting a fresh command execution Committed, CommandCoordinator validat
 
 Historical reconciliation is intentionally different: a valid historical Receipt may carry an older WriterEpoch or ProcessRunId than the current caller. Reconciliation verifies the original CommandId/RequestHash and immutable Receipt/Event evidence, but must not compare historical provenance to the current WriterClaim. A fresh execute response with mismatched WriterEpoch or ProcessRunId is contradictory evidence and returns RecoveryRequired, never Committed.
 
-Read-only reconciliation repeats the Receipt/Event range check. Missing,
-truncated, shifted, reordered, source-mutated or payload-mutated Event rows are
-not reported as Committed. Provider read failure remains unverified/unknown.
+Read-only reconciliation repeats the Receipt/Event range check against the
+mandatory original CommandBatchExpectation. Missing, truncated, shifted,
+reordered, source-mutated or payload-mutated Event rows are not reported as
+Committed. Provider read failure remains unverified/unknown.
 The DDL proposal stores the aggregate as command_receipts.event_batch_sha256.
 
 
@@ -224,7 +229,10 @@ provider. An in-memory PASS is not SQLite/Android durability evidence.
 | FI-EVENT-02 | Store changes both Receipt hash and persisted Events | Changed batch hash + matching tampered page; `receiptAndPersistedEventsCannotAgreeOnAChangedBatch` | Receipt hash differs from original submitted batch; RecoveryRequired | Verified with negative-control stub |
 | FI-EVENT-03 | EventPage contains duplicate, skipped, reordered or non-contiguous per-row Sequence values while count/first/last/hash metadata are self-consistent | Fake EventPage with sequences `[1,1,3]` and matching recomputed batch hash; `reconciliationRejectsDuplicateAndSkippedSequencesEvenWhenBatchHashMatches`; contiguous positive control | RecoveryRequired for malformed range; valid `[1,2,3]` remains accepted | Verified with negative-control stub |
 | FI-EVENT-03 | Reconciliation returns a different persisted Event batch | Tampered EventPage; `reconciliationRejectsPersistedEventBatchHashMismatch` | Reconciliation cannot confirm committed | Verified with negative-control stub |
-| FI-EVENT-04 | Caller expected Event batch hash differs | Wrong expected hash; `reconciliationHonorsCallerExpectedBatchHash` | Reconciliation returns RecoveryRequired | Verified with negative-control stub |
+| FI-EVENT-04 | Intent-bound expectation differs from Receipt/Event batch | Expectation generated from a different immutable batch; `reconciliationHonorsCallerExpectedBatchHash` | Reconciliation returns RecoveryRequired before commit confirmation | Verified with negative-control stub |
+| FI-RECON-01 | Receipt lookup returns no row | `NoReceiptCandidate`; `receiptAbsenceIsOnlyAnObservationAndMapsToUnknown` | Unknown; no retry permission or NotCommitted result | Verified with negative-control stub |
+| FI-RECON-02 | Original expectation is unavailable after restart | Call reconcile without expectation; `missingOriginalExpectationReturnsUnknownWithoutStoreLookup` | Unknown; Store is not queried | Verified with negative-control stub |
+| FI-RECON-03 | Expectation is bound to another CommandId | Reuse expectation from another command; `expectationFromAnotherCommandCannotConfirmReceipt` | RecoveryRequired; Store is not queried | Verified with negative-control stub
 | FI-RECOVERY-01 | Weak non-execution evidence only | Timeout/process exit/cancellation/log gap/user recollection tests | Rejected; incident remains OPEN; append not called | Verified with negative controls |
 | FI-RECOVERY-02 | Owner Human reauthentication denied | Owner verifier false; `ownerReauthenticationIsMandatory` | Rejected; no decision append | Verified with test verifier |
 | FI-RECOVERY-03 | Recovery decision fails before atomic publication | `failBeforeCommit`; `preCommitFailureLeavesIncidentOpenAndNoDecision` | Incident remains OPEN; no decision record | Verified in-memory oracle |
@@ -261,3 +269,52 @@ provider. An in-memory PASS is not SQLite/Android durability evidence.
 - Provider/Runtime/security/dispatch/artifact cells remain NotVerified until their
   separately gated implementation and fault injection exist. No unrun cell is
   inferred from a neighboring passing test.
+
+
+## PR #4 Design Fix scope (2026-12-21)
+
+This PR is a **workspace-core-only, storage-neutral EventStore foundation**.
+Its sequence/API/DDL do not claim support for runtime or supervisor-audit Streams
+and do not define a Workspace-global sequence. Three-Stream integration belongs
+to a later Unit.
+
+WorkspaceApplicationService remains the sole Application-level Command Owner
+and ActiveSnapshot publisher. CommandCoordinator is a subordinate
+transaction/Receipt/Event verifier only; it is not a second Application command
+entrypoint and does not publish ActiveSnapshot. It remains public for the current
+module contract; consumers must not expose it as an Application ingress.
+
+### Reconciliation proof boundary
+
+- PR #4 has no ConfirmedNotCommitted result at either Provider or Coordinator
+  reconciliation boundary. NoReceiptCandidate means only that one lookup found
+  no Receipt; Coordinator maps it to Unknown. It is not proof of transaction
+  rollback, absence of Events, or inability of an old writer to commit later.
+- CommandCoordinator.execute snapshots the actual submitted Event batch and
+  creates an opaque CommandBatchExpectation bound to that invocation's
+  CommandId and RequestHash, with positive event count and ordered batch hash.
+  On CommitUnknown (including ambiguous Store exception or unavailable
+  post-commit readback), this expectation is returned to the caller for
+  read-only reconciliation.
+- reconcile(request, expectation) requires that opaque value. It validates
+  CommandId/RequestHash binding, Receipt command/hash/canonicalization/result,
+  expected count and batch hash, exact contiguous Event range, unique EventIds,
+  and readback batch hash. Only full agreement yields ConfirmedCommitted.
+- reconcile(request) without the original expectation returns Unknown without
+  querying the Store. An expectation from another CommandId/RequestHash is
+  rejected before Store lookup.
+- The opaque expectation proves that the expected batch came from the exact
+  immutable batch snapshot submitted in the original Coordinator invocation and
+  is associated with that invocation's CommandId/RequestHash. It does not
+  independently prove that an upstream caller derived the request and batch
+  from the same business Intent. The Application Owner must bind both from one
+  immutable intent. PR #4 adds no durable Intent/PlanPrepared storage; after
+  restart, if that provenance cannot be recovered, the result remains Unknown.
+  RequestHash and EventBatchHash are separate hash domains.
+- Receipt and Event reads may remain separate only where a Provider contract
+  guarantees atomic Event+Receipt commit, immutable append-only rows, complete
+  range reads, and fail-closed behavior on missing/mutated data. A Provider
+  unable to establish these guarantees cannot yield ConfirmedCommitted.
+- Provider/SQLite implementation and Attempt-bound NoCommit/NoLateCommit proof,
+  durable Intent persistence, three Streams, ActiveSnapshot integration and
+  UNIT-PROD-02 full Acceptance remain later gates.

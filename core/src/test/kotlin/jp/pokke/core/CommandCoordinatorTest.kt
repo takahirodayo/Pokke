@@ -33,6 +33,19 @@ class CommandCoordinatorTest {
         )
     )
 
+    private fun expectation(
+        request: CommandRequest,
+        batch: List<PendingEvent> = events()
+    ): CommandBatchExpectation {
+        val authority = InMemoryWriterAuthority()
+        val acquired = authority.acquire(workspace, run)
+        val store = StubEventStore(
+            executeResult = CommandExecutionResult.CommitUnknown("capture-expectation")
+        )
+        val result = CommandCoordinator(authority, store).execute(request, acquired, batch)
+        return assertIs<CoordinatedCommandResult.CommitUnknown>(result).expectation
+    }
+
     private fun receipt(
         request: CommandRequest,
         commandId: CommandId = request.commandId,
@@ -233,10 +246,9 @@ class CommandCoordinatorTest {
 
         val result = coordinator.execute(request(), acquired, events())
 
-        assertEquals(
-            CoordinatedCommandResult.CommitUnknown("store-exception:command-1"),
-            result
-        )
+        val unknown = assertIs<CoordinatedCommandResult.CommitUnknown>(result)
+        assertEquals("store-exception:command-1", unknown.reference)
+        assertEquals(1, unknown.expectation.eventCount)
         assertEquals(1, store.executeCalls)
     }
 
@@ -249,7 +261,7 @@ class CommandCoordinatorTest {
         )
         val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
 
-        val result = coordinator.reconcile(req, expectedEventCount = 1)
+        val result = coordinator.reconcile(req, expectation(req))
 
         assertIs<CoordinatedReconciliationResult.ConfirmedCommitted>(result)
         assertEquals(1, store.reconcileCalls)
@@ -262,7 +274,7 @@ class CommandCoordinatorTest {
             readPage = EventPage(emptyList(), 0L)
         )
 
-        val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req)
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req, expectation(req))
 
         assertEquals(
             CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_EVENT_RANGE_MISMATCH"),
@@ -275,7 +287,7 @@ class CommandCoordinatorTest {
     fun reconciliationSurfacesCommandIdHashConflictExplicitly() {
         val req = request()
         val store = StubEventStore(reconciliation = CommandReconciliation.CommandHashConflict)
-        val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req)
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req, expectation(req))
 
         assertEquals(
             CoordinatedReconciliationResult.Conflict("COMMAND_ID_HASH_MISMATCH"),
@@ -295,7 +307,7 @@ class CommandCoordinatorTest {
         )
         val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
 
-        val result = coordinator.reconcile(req, expectedEventCount = 1)
+        val result = coordinator.reconcile(req, expectation(req))
 
         assertIs<CoordinatedReconciliationResult.ConfirmedCommitted>(result)
     }
@@ -351,10 +363,14 @@ class CommandCoordinatorTest {
             reconciliation = CommandReconciliation.ReceiptCandidate(receipt(req)),
             readPage = eventPage()
         )
+        val changedBatch = listOf(PendingEvent(
+            WorkCreated(EventId("event-other"), workId = WorkId("other-work")),
+            EventSourceKind.HUMAN,
+            "human-1"
+        ))
         val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(
             req,
-            expectedEventCount = 1,
-            expectedEventBatchHash = CanonicalRequestHash("c".repeat(64))
+            expectation(req, changedBatch)
         )
         assertEquals(CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_RECEIPT_MISMATCH"), result)
     }
@@ -367,7 +383,7 @@ class CommandCoordinatorTest {
             reconciliation = CommandReconciliation.ReceiptCandidate(receipt(req)),
             readPage = eventPage(event = tampered)
         )
-        val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req, expectedEventCount = 1)
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req, expectation(req))
         assertEquals(CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_EVENT_RANGE_MISMATCH"), result)
     }
     @Test
@@ -387,7 +403,7 @@ class CommandCoordinatorTest {
         )
 
         val result = CommandCoordinator(InMemoryWriterAuthority(), store)
-            .reconcile(req, expectedEventCount = 3)
+            .reconcile(req, expectation(req, recorded.map { PendingEvent(it.event, it.sourceKind, it.sourceId) }))
 
         assertEquals(
             CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_EVENT_RANGE_MISMATCH"),
@@ -412,7 +428,7 @@ class CommandCoordinatorTest {
         )
 
         val result = CommandCoordinator(InMemoryWriterAuthority(), store)
-            .reconcile(req, expectedEventCount = 3)
+            .reconcile(req, expectation(req, recorded.map { PendingEvent(it.event, it.sourceKind, it.sourceId) }))
 
         assertIs<CoordinatedReconciliationResult.ConfirmedCommitted>(result)
     }
@@ -428,7 +444,7 @@ class CommandCoordinatorTest {
         )
         val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
 
-        val result = coordinator.reconcile(req, expectedEventCount = 1)
+        val result = coordinator.reconcile(req, expectation(req))
 
         assertEquals(
             CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_RECEIPT_MISMATCH"),
@@ -437,23 +453,49 @@ class CommandCoordinatorTest {
     }
 
     @Test
-    fun reconciliationPreservesUnknownAndNotCommittedAsDistinctFacts() {
+    fun receiptAbsenceIsOnlyAnObservationAndMapsToUnknown() {
         val req = request()
-        val unknownStore = StubEventStore(
-            reconciliation = CommandReconciliation.RemainsUnknown("provider-unavailable")
+        val store = StubEventStore(reconciliation = CommandReconciliation.NoReceiptCandidate)
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store)
+            .reconcile(req, expectation(req))
+
+        assertEquals(CoordinatedReconciliationResult.Unknown("no-receipt-candidate:command-1"), result)
+        assertEquals(1, store.reconcileCalls)
+        assertEquals(0, store.executeCalls)
+    }
+
+    @Test
+    fun missingOriginalExpectationReturnsUnknownWithoutStoreLookup() {
+        val req = request()
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ReceiptCandidate(receipt(req)),
+            readPage = eventPage()
         )
-        val notCommittedStore = StubEventStore(
-            reconciliation = CommandReconciliation.ConfirmedNotCommitted("no-receipt-and-no-event-evidence")
-        )
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store).reconcile(req)
 
         assertEquals(
-            CoordinatedReconciliationResult.Unknown("provider-unavailable"),
-            CommandCoordinator(InMemoryWriterAuthority(), unknownStore).reconcile(req)
+            CoordinatedReconciliationResult.Unknown("original-intent-expectation-unavailable:command-1"),
+            result
         )
+        assertEquals(0, store.reconcileCalls)
+    }
+
+    @Test
+    fun expectationFromAnotherCommandCannotConfirmReceipt() {
+        val originalRequest = request(commandId = "command-original")
+        val otherRequest = request(commandId = "command-other")
+        val store = StubEventStore(
+            reconciliation = CommandReconciliation.ReceiptCandidate(receipt(otherRequest)),
+            readPage = eventPage()
+        )
+        val result = CommandCoordinator(InMemoryWriterAuthority(), store)
+            .reconcile(otherRequest, expectation(originalRequest))
+
         assertEquals(
-            CoordinatedReconciliationResult.ConfirmedNotCommitted("no-receipt-and-no-event-evidence"),
-            CommandCoordinator(InMemoryWriterAuthority(), notCommittedStore).reconcile(req)
+            CoordinatedReconciliationResult.RecoveryRequired("EXPECTATION_COMMAND_BINDING_MISMATCH"),
+            result
         )
+        assertEquals(0, store.reconcileCalls)
     }
 
     @Test
@@ -514,16 +556,20 @@ class CommandCoordinatorTest {
             RecordedEvent(1L, WorkCreated(EventId("event-dup"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
             RecordedEvent(2L, WorkCompleted(EventId("event-dup"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1")
         )
+        val validBatch = listOf(
+            PendingEvent(WorkCreated(EventId("event-1"), workId = WorkId("work-1")), EventSourceKind.HUMAN, "human-1"),
+            PendingEvent(WorkCompleted(EventId("event-2"), workId = WorkId("work-2")), EventSourceKind.HUMAN, "human-1")
+        )
         val matchingReceipt = receipt(
             req, first = 1L, last = 2L,
-            batchHash = EventBatchHasher.hashRecorded(duplicatePage)
+            batchHash = EventBatchHasher.hashPending(validBatch)
         )
         val store = StubEventStore(
             reconciliation = CommandReconciliation.ReceiptCandidate(matchingReceipt),
             readPage = EventPage(duplicatePage, 2L)
         )
         val coordinator = CommandCoordinator(InMemoryWriterAuthority(), store)
-        val result = coordinator.reconcile(req, expectedEventCount = 2)
+        val result = coordinator.reconcile(req, expectation(req, validBatch))
         assertIs<CoordinatedReconciliationResult.RecoveryRequired>(result)
         assertEquals("RECONCILED_EVENT_RANGE_MISMATCH", result.reasonCode)
     }

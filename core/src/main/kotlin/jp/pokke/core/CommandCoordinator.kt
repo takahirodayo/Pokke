@@ -6,9 +6,18 @@ import java.util.LinkedHashSet
 /**
  * Coordinates the storage-neutral command boundary.
  *
+ * This is a storage transaction/Receipt/Event verifier, not an Application-level
+ * command owner or ActiveSnapshot publisher. WorkspaceApplicationService remains
+ * the sole Application-level owner.
+ *
  * WriterAuthority is a fast preflight only. TransactionalEventStore MUST re-check
  * WorkspaceId, ProcessRunId and WriterEpoch inside the same transaction that
  * appends Events and the Receipt; this class does not claim to provide fencing.
+ *
+ * The expectation proves that reconciliation is bound to the exact batch snapshot
+ * submitted in this execute invocation and its CommandId/RequestHash. It does not
+ * independently prove that an upstream caller derived request and events from the
+ * same business intent; the Application Owner must provide that binding.
  */
 class CommandCoordinator(
     private val writerAuthority: WriterAuthority,
@@ -48,8 +57,8 @@ class CommandCoordinator(
             return CoordinatedCommandResult.Rejected("WRITER_AUTHORITY_UNAVAILABLE")
         }
 
-        val expectedBatchHash = try {
-            EventBatchHasher.hashPending(batch)
+        val expectation = try {
+            CommandBatchExpectation.fromCoordinatorSnapshot(request, batch)
         } catch (_: Exception) {
             return CoordinatedCommandResult.Rejected("INVALID_EVENT_ENVELOPE")
         }
@@ -58,7 +67,7 @@ class CommandCoordinator(
         } catch (_: Exception) {
             // The provider may have committed before its acknowledgement failed.
             // Never infer NotCommitted from an exception and never retry here.
-            return CoordinatedCommandResult.CommitUnknown("store-exception:${request.commandId.value}")
+            return CoordinatedCommandResult.CommitUnknown("store-exception:${request.commandId.value}", expectation)
         }
 
         return when (result) {
@@ -67,35 +76,36 @@ class CommandCoordinator(
                     result.receipt.processRunId != request.processRunId
                 ) {
                     CoordinatedCommandResult.RecoveryRequired("RECEIPT_WRITER_BINDING_MISMATCH")
-                } else if (!receiptMatches(request, result.receipt, batch.size, expectedBatchHash)) {
+                } else if (!receiptMatches(request, result.receipt, expectation.eventCount, expectation.eventBatchHash)) {
                     CoordinatedCommandResult.RecoveryRequired("RECEIPT_MISMATCH")
-                } else when (verifyEventRange(result.receipt, expectedBatchHash)) {
+                } else when (verifyEventRange(result.receipt, expectation.eventBatchHash)) {
                     EventRangeVerification.VERIFIED -> CoordinatedCommandResult.Committed(result.receipt)
                     EventRangeVerification.MISMATCH -> CoordinatedCommandResult.RecoveryRequired("EVENT_RANGE_MISMATCH")
-                    EventRangeVerification.UNAVAILABLE -> CoordinatedCommandResult.RecoveryRequired("EVENT_RANGE_UNAVAILABLE")
+                    EventRangeVerification.UNAVAILABLE -> CoordinatedCommandResult.CommitUnknown(
+                        "event-range-unavailable:${request.commandId.value}",
+                        expectation
+                    )
                 }
             is CommandExecutionResult.Rejected ->
                 CoordinatedCommandResult.Rejected(result.reasonCode)
             is CommandExecutionResult.Conflict ->
                 CoordinatedCommandResult.Conflict(result.reasonCode)
             is CommandExecutionResult.CommitUnknown ->
-                CoordinatedCommandResult.CommitUnknown(result.incidentRef)
+                CoordinatedCommandResult.CommitUnknown(result.incidentRef, expectation)
         }
     }
 
     /**
      * Read-only reconciliation. It never dispatches or retries the command.
-     * A provider ReceiptCandidate is not success: this method verifies its
-     * request binding and the persisted Event range/hash before confirming.
-     * expectedEventCount should be supplied when the original batch is available.
+     * The expectation must be the opaque value returned with CommitUnknown from
+     * the original execute invocation. It cannot be rebuilt from Store evidence.
      */
     fun reconcile(
         request: CommandRequest,
-        expectedEventCount: Int? = null,
-        expectedEventBatchHash: CanonicalRequestHash? = null
+        expectation: CommandBatchExpectation
     ): CoordinatedReconciliationResult {
-        if (expectedEventCount != null && expectedEventCount <= 0) {
-            return CoordinatedReconciliationResult.RecoveryRequired("INVALID_EXPECTED_EVENT_COUNT")
+        if (!expectation.isBoundTo(request)) {
+            return CoordinatedReconciliationResult.RecoveryRequired("EXPECTATION_COMMAND_BINDING_MISMATCH")
         }
         val result = try {
             eventStore.reconcile(request.commandId, request.requestHash)
@@ -105,27 +115,35 @@ class CommandCoordinator(
 
         return when (result) {
             is CommandReconciliation.ReceiptCandidate ->
-                if (!receiptMatches(request, result.receipt, expectedEventCount, expectedEventBatchHash)) {
+                if (!receiptMatches(request, result.receipt, expectation.eventCount, expectation.eventBatchHash)) {
                     CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_RECEIPT_MISMATCH")
-                } else when (verifyEventRange(result.receipt, expectedEventBatchHash)) {
+                } else when (verifyEventRange(result.receipt, expectation.eventBatchHash)) {
                     EventRangeVerification.VERIFIED -> CoordinatedReconciliationResult.ConfirmedCommitted(result.receipt)
                     EventRangeVerification.MISMATCH -> CoordinatedReconciliationResult.RecoveryRequired("RECONCILED_EVENT_RANGE_MISMATCH")
                     EventRangeVerification.UNAVAILABLE -> CoordinatedReconciliationResult.Unknown("event-range-unavailable:" + request.commandId.value)
                 }
-            is CommandReconciliation.ConfirmedNotCommitted ->
-                CoordinatedReconciliationResult.ConfirmedNotCommitted(result.evidenceRef)
-            is CommandReconciliation.CommandHashConflict ->
+            CommandReconciliation.NoReceiptCandidate ->
+                CoordinatedReconciliationResult.Unknown("no-receipt-candidate:" + request.commandId.value)
+            CommandReconciliation.CommandHashConflict ->
                 CoordinatedReconciliationResult.Conflict("COMMAND_ID_HASH_MISMATCH")
             is CommandReconciliation.RemainsUnknown ->
                 CoordinatedReconciliationResult.Unknown(result.incidentRef)
         }
     }
 
+    /**
+     * Restart-safe fallback when the original Intent-bound expectation is absent.
+     * No Store lookup is performed because Receipt/Event self-consistency alone
+     * cannot establish the original command batch.
+     */
+    fun reconcile(request: CommandRequest): CoordinatedReconciliationResult =
+        CoordinatedReconciliationResult.Unknown("original-intent-expectation-unavailable:" + request.commandId.value)
+
     private fun receiptMatches(
         request: CommandRequest,
         receipt: CommandReceipt,
-        expectedEventCount: Int?,
-        expectedEventBatchHash: CanonicalRequestHash?
+        expectedEventCount: Int,
+        expectedEventBatchHash: CanonicalRequestHash
     ): Boolean {
         if (request.expectedLastSequence == Long.MAX_VALUE ||
             receipt.firstSequence != request.expectedLastSequence + 1L ||
@@ -133,19 +151,17 @@ class CommandCoordinator(
             receipt.commandId != request.commandId ||
             receipt.requestHash != request.requestHash ||
             receipt.canonicalizationVersion != request.canonicalizationVersion ||
-            (expectedEventBatchHash != null && receipt.eventBatchHash != expectedEventBatchHash)
+            receipt.eventBatchHash != expectedEventBatchHash
         ) return false
 
-        if (expectedEventCount != null) {
-            val committedCount = receipt.lastSequence - receipt.firstSequence + 1L
-            if (committedCount != expectedEventCount.toLong()) return false
-        }
+        val committedCount = receipt.lastSequence - receipt.firstSequence + 1L
+        if (committedCount != expectedEventCount.toLong()) return false
         return true
     }
 
     private fun verifyEventRange(
         receipt: CommandReceipt,
-        expectedEventBatchHash: CanonicalRequestHash?
+        expectedEventBatchHash: CanonicalRequestHash
     ): EventRangeVerification {
         val count = receipt.lastSequence - receipt.firstSequence + 1L
         if (count <= 0L || count > Int.MAX_VALUE) return EventRangeVerification.MISMATCH
@@ -178,7 +194,7 @@ class CommandCoordinator(
             return EventRangeVerification.MISMATCH
         }
         return if (actualHash == receipt.eventBatchHash &&
-            (expectedEventBatchHash == null || actualHash == expectedEventBatchHash)
+            actualHash == expectedEventBatchHash
         ) EventRangeVerification.VERIFIED else EventRangeVerification.MISMATCH
     }
 
@@ -216,7 +232,10 @@ sealed interface CoordinatedCommandResult {
     data class Rejected(val reasonCode: String) : CoordinatedCommandResult
     data class Conflict(val reasonCode: String) : CoordinatedCommandResult
     /** No automatic retry is permitted; reference may be a provider incident or diagnostic reference. */
-    data class CommitUnknown(val reference: String) : CoordinatedCommandResult {
+    data class CommitUnknown(
+        val reference: String,
+        val expectation: CommandBatchExpectation
+    ) : CoordinatedCommandResult {
         init { require(reference.isNotBlank()) }
     }
     /** Returned evidence contradicts the request; stop and require human recovery. */
@@ -225,7 +244,6 @@ sealed interface CoordinatedCommandResult {
 
 sealed interface CoordinatedReconciliationResult {
     data class ConfirmedCommitted(val receipt: CommandReceipt) : CoordinatedReconciliationResult
-    data class ConfirmedNotCommitted(val evidenceRef: String) : CoordinatedReconciliationResult
     data class Conflict(val reasonCode: String) : CoordinatedReconciliationResult
     /** reference may be a provider incident or diagnostic reference. */
     data class Unknown(val reference: String) : CoordinatedReconciliationResult {

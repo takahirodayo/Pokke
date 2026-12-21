@@ -145,3 +145,46 @@ Evidence correction is append-only: preserve the original bundle and add a super
 - No Android provider/runtime, credential adapter, trusted Executor, ArtifactStore physical mode or backup/restore implementation is selected or authorized by this document.
 - The next authorized action is documentation/contract refinement and mapping only. Any actual provider, device, Keystore, external dispatch, ArtifactStore, backup/restore, or model/runtime Spike requires separate explicit user authorization.
 - Unit-02A/02B completion, THR-0007 FormalPass, and independent evaluation remain unclaimed.
+
+
+## PR #4 workspace-core reconciliation acceptance addendum (2026-12-21)
+
+PR #4 is workspace-core-only. NoReceiptCandidate is an observation only and must
+map to Unknown. ConfirmedNotCommitted is not exposed by the PR #4 EventStore or
+Coordinator reconciliation APIs.
+
+A CommandBatchExpectation is created only by CommandCoordinator from the exact
+deep immutable batch snapshot submitted to the Store, bound to that invocation's
+CommandId and RequestHash. It carries positive eventCount and eventBatchHash as
+one opaque value. CommitUnknown returns the expectation so the same in-process
+attempt can be reconciled. After restart, if the original Intent and its binding
+cannot be recovered, reconciliation returns Unknown without relying on Receipt
+and Event self-consistency.
+
+The expectation guarantees same-invocation batch identity, not semantic
+correctness of upstream Intent construction. The sole Application Owner must
+derive CommandRequest and PendingEvent batch from the same immutable Intent.
+RequestHash and EventBatchHash are distinct hash domains.
+
+ConfirmedCommitted requires exact request/expectation identity, Receipt binding,
+expected count/hash, exact contiguous Event range, unique EventIds, and readback
+batch hash equality. Missing or inconsistent evidence fails closed.
+
+Negative controls:
+- NC-PR4-01: Receipt absence maps to Unknown; no retry authorization.
+- NC-PR4-02: arbitrary evidenceRef cannot produce NotCommitted (API variant removed).
+- NC-PR4-03: no original expectation => Unknown, Store lookup skipped.
+- NC-PR4-04: expectation from another CommandId/RequestHash is rejected.
+- NC-PR4-05: Receipt/Event self-consistency cannot override a different original batch expectation.
+- NC-PR4-06: count mismatch is rejected.
+- NC-PR4-07: batch hash mismatch is rejected.
+- NC-PR4-08: expectation reuse across commands is rejected.
+- NC-PR4-09: restart without recoverable Intent provenance remains Unknown.
+- NC-PR4-10: readback unavailable/incomplete/malformed cannot confirm.
+- NC-PR4-11: historical WriterEpoch/ProcessRunId differences alone do not reject.
+- NC-PR4-12: reconciliation is read-only and never calls execute.
+- NC-PR4-13: CommandCoordinator is not an Application Owner or ActiveSnapshot publisher.
+
+Separate Receipt/Event reads require Provider conformance proof of atomic Event +
+Receipt commit, append-only immutability, complete range reads, and fail-closed
+behavior. No Provider durability claim is made by the in-memory oracle.
