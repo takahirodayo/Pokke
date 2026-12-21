@@ -16,8 +16,8 @@ import java.util.LinkedHashSet
  *
  * The expectation proves that reconciliation is bound to the exact batch snapshot
  * submitted in this execute invocation and the complete stable CommandRequest
- * identity. It does
- * independently prove that an upstream caller derived request and events from the
+ * identity. It does not independently prove that an upstream caller derived request
+ * and events from the
  * same business intent; the Application Owner must provide that binding.
  */
 class CommandCoordinator(
