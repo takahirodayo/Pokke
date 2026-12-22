@@ -210,6 +210,36 @@ object EnvelopeHashes {
         if (preAppendEnvelopeHashes.isEmpty()) {
             formatError("COMMAND_BATCH must contain at least one event; empty batch hash is undefined")
         }
+        // F-12: ListVal変換（map確保）より前に、checked arithmeticで
+        // 正確なbyte budget（45 + 73*N）とelement数（N+2）を検査し、
+        // Digest形式も変換前に検証する。domainは固定literal
+        // "pokke:m3:event-batch:v2" 前提の定数である。
+        val n = preAppendEnvelopeHashes.size.toLong()
+        val byteBudget = try {
+            Math.addExact(45L, Math.multiplyExact(73L, n))
+        } catch (e: ArithmeticException) {
+            throw CanonicalRejection(
+                RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+                "canonical bytes exceeds limit ${limits.maxCanonicalBytes}",
+            )
+        }
+        if (byteBudget > limits.maxCanonicalBytes) {
+            throw CanonicalRejection(
+                RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+                "canonical bytes exceeds limit ${limits.maxCanonicalBytes}",
+            )
+        }
+        if (n + 2 > limits.maxElements) {
+            throw CanonicalRejection(
+                RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+                "element count exceeds limit ${limits.maxElements}",
+            )
+        }
+        for (hex in preAppendEnvelopeHashes) {
+            if (hex.length != 64 || hex.any { it !in '0'..'9' && it !in 'a'..'f' }) {
+                formatError("digest must be 64 lowercase hex characters")
+            }
+        }
         return CanonicalEncoder(limits).encodeTopLevel(
             "pokke:m3:event-batch:v2",
             listOf(

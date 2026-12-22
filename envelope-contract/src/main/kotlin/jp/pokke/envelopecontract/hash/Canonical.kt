@@ -64,7 +64,14 @@ sealed interface CanonicalValue {
     data object NotApplicable : CanonicalValue
 
     /** 順序を持つリスト。並べ替えない。構築時に深くコピーし、呼出側の変更を受けない（R-02）。 */
-    class ListVal(elements: List<CanonicalValue>) : CanonicalValue {
+    class ListVal(
+        elements: List<CanonicalValue>,
+        limits: ResourceLimits = ResourceLimits(),
+    ) : CanonicalValue {
+        init {
+            // F-12: 所有コピーより前にdepth／element／exact byte上限を検査する。
+            preflightComposite(elements, limits)
+        }
         // 子要素自体が不変snapshotのため深コピーは不要。list構造だけを所有する。
         val elements: List<CanonicalValue> =
             java.util.Collections.unmodifiableList(ArrayList(elements))
@@ -79,7 +86,14 @@ sealed interface CanonicalValue {
      * 重複キーは Map 構築で畳まれる前に、エントリ列のまま検出して拒否する
      * 必要があるため、構築済み Map では受け取らない。
      */
-    class MapVal(entries: List<Pair<String, CanonicalValue>>) : CanonicalValue {
+    class MapVal(
+        entries: List<Pair<String, CanonicalValue>>,
+        limits: ResourceLimits = ResourceLimits(),
+    ) : CanonicalValue {
+        init {
+            // F-12: key／value双方をelement数へ算入し、所有コピー前に検査する。
+            preflightMap(entries, limits)
+        }
         val entries: List<Pair<String, CanonicalValue>> =
             java.util.Collections.unmodifiableList(ArrayList(entries))
         val storedNestingDepth: Int = compositeDepth(
@@ -91,7 +105,13 @@ sealed interface CanonicalValue {
     }
 
     /** 固定字段の構造体。要素数はスロットごとに固定する。構築時に深くコピーする（R-02）。 */
-    class TupleVal(elements: List<CanonicalValue>) : CanonicalValue {
+    class TupleVal(
+        elements: List<CanonicalValue>,
+        limits: ResourceLimits = ResourceLimits(),
+    ) : CanonicalValue {
+        init {
+            preflightComposite(elements, limits)
+        }
         val elements: List<CanonicalValue> =
             java.util.Collections.unmodifiableList(ArrayList(elements))
         val storedNestingDepth: Int = compositeDepth(this.elements)
@@ -238,7 +258,7 @@ private class BoundedCanonicalWriter(private val maxBytes: Int) {
 
     fun appendEscaped(value: String, field: String) {
         requireWellFormed(value, field)
-        reserve(escapedUtf8Length(value))
+        reserve(escapedJsonUtf8Length(value))
         out.append('"')
         for (c in value) {
             when {
@@ -254,8 +274,12 @@ private class BoundedCanonicalWriter(private val maxBytes: Int) {
     fun build(): String = out.toString()
 }
 
-/** escape後JSON文字列の正確なUTF-8 byte長（引用符含む）。割当なしで数える。 */
-private fun escapedUtf8Length(value: String): Long {
+/**
+ * escape後JSON文字列の正確なUTF-8 byte長（引用符含む）。割当なしで数える。
+ * LegacyV1とescape規則を共有し、計測だけのescaped Stringを作らない（F-12）。
+ */
+fun escapedJsonUtf8Length(value: String, field: String = "string"): Long {
+    requireWellFormed(value, field)
     var length = 2L // 両端の引用符
     var i = 0
     while (i < value.length) {
@@ -276,6 +300,188 @@ private fun escapedUtf8Length(value: String): Long {
         }
     }
     return length
+}
+
+
+/** Map keyをelementとして数えるためのstack node（F-12）。 */
+private class MapKeyNode(val key: String)
+
+private fun resourceLimit(message: String): Nothing =
+    throw CanonicalRejection(RejectionKind.RESOURCE_LIMIT_EXCEEDED, message)
+
+private fun checkedAdd(a: Long, b: Long, limits: ResourceLimits): Long {
+    val sum = try {
+        Math.addExact(a, b)
+    } catch (e: ArithmeticException) {
+        resourceLimit("canonical bytes exceeds limit ${limits.maxCanonicalBytes}")
+    }
+    if (sum > limits.maxCanonicalBytes) {
+        resourceLimit("canonical bytes exceeds limit ${limits.maxCanonicalBytes}")
+    }
+    return sum
+}
+
+private fun requireEnumFormatShared(value: String) {
+    if (value.isEmpty() || value[0] !in 'A'..'Z' ||
+        value.any { it !in 'A'..'Z' && it !in '0'..'9' && it != '_' }
+    ) {
+        formatError("enum value '$value' does not match [A-Z][A-Z0-9_]*")
+    }
+}
+
+private fun requireDigestFormatShared(hex: String) {
+    if (hex.length != 64 || hex.any { it !in '0'..'9' && it !in 'a'..'f' }) {
+        formatError("digest must be 64 lowercase hex characters")
+    }
+}
+
+private fun requireBytesHexFormatShared(hex: String) {
+    if (hex.length % 2 != 0 || hex.any { it !in '0'..'9' && it !in 'a'..'f' }) {
+        formatError("bytes value must be even-length lowercase hex")
+    }
+}
+
+/**
+ * 明示stackによるdepth／element／exact byte preflight（F-12）。
+ * 再帰を使わず、Map keyとvalueの双方をelement数へ算入し、key文字列も
+ * byte budgetへ含める。重複キー検出のHashSetは上限検査の完了後に行う。
+ */
+private fun preflightStack(
+    stack: ArrayDeque<Pair<Any, Int>>,
+    initialElements: Long,
+    initialBytes: Long,
+    limits: ResourceLimits,
+    maxDepth: Int,
+) {
+    var elements = initialElements
+    if (elements > limits.maxElements) {
+        resourceLimit("element count exceeds limit ${limits.maxElements}")
+    }
+    var bytes = initialBytes
+    if (bytes > limits.maxCanonicalBytes) {
+        resourceLimit("canonical bytes exceeds limit ${limits.maxCanonicalBytes}")
+    }
+    val maps = ArrayList<List<Pair<String, CanonicalValue>>>()
+    fun countElement() {
+        elements += 1
+        if (elements > limits.maxElements) {
+            resourceLimit("element count exceeds limit ${limits.maxElements}")
+        }
+    }
+    while (stack.isNotEmpty()) {
+        val (node, depth) = stack.removeLast()
+        if (depth > maxDepth) formatError("nesting depth exceeds $maxDepth")
+        countElement()
+        when (node) {
+            is MapKeyNode -> {
+                requireWellFormed(node.key, "map key")
+                // entryの "[" + escaped key + "," + value + "]" のうち
+                // value以外（3 byte + escaped key）をkey側で数える。
+                bytes = checkedAdd(bytes, 3 + escapedJsonUtf8Length(node.key), limits)
+            }
+            is CanonicalValue.Str ->
+                bytes = checkedAdd(bytes, 6 + escapedJsonUtf8Length(node.value), limits)
+            is CanonicalValue.EnumVal -> {
+                requireEnumFormatShared(node.value)
+                bytes = checkedAdd(bytes, 6 + escapedJsonUtf8Length(node.value), limits)
+            }
+            is CanonicalValue.IntVal ->
+                bytes = checkedAdd(bytes, 8L + node.value.toString().length, limits)
+            is CanonicalValue.Bool ->
+                bytes = checkedAdd(bytes, if (node.value) 10L else 11L, limits)
+            is CanonicalValue.Digest -> {
+                requireDigestFormatShared(node.hex)
+                bytes = checkedAdd(bytes, 6 + escapedJsonUtf8Length(node.hex), limits)
+            }
+            is CanonicalValue.BytesHex -> {
+                requireBytesHexFormatShared(node.hex)
+                bytes = checkedAdd(bytes, 6 + escapedJsonUtf8Length(node.hex), limits)
+            }
+            CanonicalValue.Null, CanonicalValue.Absent,
+            CanonicalValue.NotApplicable ->
+                bytes = checkedAdd(bytes, 5L, limits)
+            is CanonicalValue.ListVal -> {
+                bytes = checkedAdd(
+                    bytes,
+                    8L + maxOf(0, node.elements.size - 1),
+                    limits,
+                )
+                for (child in node.elements.asReversed()) {
+                    stack.addLast(child to depth + 1)
+                }
+            }
+            is CanonicalValue.TupleVal -> {
+                bytes = checkedAdd(
+                    bytes,
+                    8L + maxOf(0, node.elements.size - 1),
+                    limits,
+                )
+                for (child in node.elements.asReversed()) {
+                    stack.addLast(child to depth + 1)
+                }
+            }
+            is CanonicalValue.MapVal -> {
+                maps.add(node.entries)
+                bytes = checkedAdd(
+                    bytes,
+                    8L + maxOf(0, node.entries.size - 1),
+                    limits,
+                )
+                for ((key, entryValue) in node.entries.asReversed()) {
+                    stack.addLast(entryValue to depth + 1)
+                    stack.addLast(MapKeyNode(key) to depth + 1)
+                }
+            }
+            else -> formatError("unknown canonical value node")
+        }
+    }
+    // 上限検査が終わってから重複キーを検出する（HashSet確保を後にする）。
+    for (entries in maps) {
+        val seen = HashSet<String>()
+        for ((key, _) in entries) {
+            if (!seen.add(key)) formatError("duplicate map key '$key'")
+        }
+    }
+}
+
+/** ListVal／TupleVal構築時のpreflight。所有コピーより前に呼ぶ（F-12）。 */
+private fun preflightComposite(
+    elements: List<CanonicalValue>,
+    limits: ResourceLimits,
+) {
+    val stack = ArrayDeque<Pair<Any, Int>>()
+    for (child in elements.asReversed()) stack.addLast(child to 2)
+    preflightStack(
+        stack,
+        initialElements = 1,
+        initialBytes = 8L + maxOf(0, elements.size - 1),
+        limits = limits,
+        maxDepth = 31,
+    )
+}
+
+/** MapVal構築時のpreflight。所有コピーより前に呼ぶ（F-12）。 */
+private fun preflightMap(
+    entries: List<Pair<String, CanonicalValue>>,
+    limits: ResourceLimits,
+) {
+    val stack = ArrayDeque<Pair<Any, Int>>()
+    for ((key, entryValue) in entries.asReversed()) {
+        stack.addLast(entryValue to 2)
+        stack.addLast(MapKeyNode(key) to 2)
+    }
+    preflightStack(
+        stack,
+        initialElements = 1,
+        initialBytes = 8L + maxOf(0, entries.size - 1),
+        limits = limits,
+        maxDepth = 31,
+    )
+    // 構築対象自体の重複キーも上限検査後に検出する。
+    val seen = HashSet<String>()
+    for ((key, _) in entries) {
+        if (!seen.add(key)) formatError("duplicate map key '$key'")
+    }
 }
 
 /**
@@ -307,86 +513,18 @@ class CanonicalEncoder(private val limits: ResourceLimits = ResourceLimits()) {
      * sort・escape・StringBuilder確保より前に上限超過を確定させる。
      */
     private fun preflight(domain: String, values: List<CanonicalValue>) {
-        var elements = 0L
-        fun countElement() {
-            elements += 1
-            if (elements > limits.maxElements) {
-                throw CanonicalRejection(
-                    RejectionKind.RESOURCE_LIMIT_EXCEEDED,
-                    "element count exceeds limit ${limits.maxElements}",
-                )
-            }
-        }
-        fun valueLength(value: CanonicalValue, depth: Int): Long {
-            if (depth > MAX_DEPTH) formatError("nesting depth exceeds $MAX_DEPTH")
-            countElement()
-            return when (value) {
-                is CanonicalValue.Str -> {
-                    requireWellFormed(value.value, "string")
-                    6 + escapedUtf8Length(value.value)
-                }
-                is CanonicalValue.EnumVal -> {
-                    requireEnumFormat(value.value)
-                    6 + escapedUtf8Length(value.value)
-                }
-                is CanonicalValue.IntVal -> 8L + value.value.toString().length
-                is CanonicalValue.Bool -> if (value.value) 10L else 11L
-                is CanonicalValue.Digest -> {
-                    requireDigestFormat(value.hex)
-                    6 + escapedUtf8Length(value.hex)
-                }
-                is CanonicalValue.BytesHex -> {
-                    requireBytesHexFormat(value.hex)
-                    6 + escapedUtf8Length(value.hex)
-                }
-                CanonicalValue.Null, CanonicalValue.Absent,
-                CanonicalValue.NotApplicable -> 5L
-                is CanonicalValue.ListVal, is CanonicalValue.TupleVal -> {
-                    val children = if (value is CanonicalValue.ListVal) {
-                        value.elements
-                    } else {
-                        (value as CanonicalValue.TupleVal).elements
-                    }
-                    var length = 8L // prefix 6 + "]]" 2
-                    children.forEachIndexed { index, child ->
-                        if (index > 0) length += 1
-                        length += valueLength(child, depth + 1)
-                    }
-                    length
-                }
-                is CanonicalValue.MapVal -> {
-                    // 重複キーはsort・構築の前に検出する。
-                    val seen = HashSet<String>()
-                    var length = "[\"m\",[".length.toLong() + "]]".length
-                    value.entries.forEachIndexed { index, (key, entryValue) ->
-                        requireWellFormed(key, "map key")
-                        if (!seen.add(key)) formatError("duplicate map key '$key'")
-                        if (index > 0) length += 1
-                        length += 1 + escapedUtf8Length(key) + 1 +
-                            valueLength(entryValue, depth + 1) + 1
-                    }
-                    length
-                }
-            }
-        }
         requireWellFormed(domain, "domain")
-        var total = 1L + escapedUtf8Length(domain)
-        for (value in values) {
-            total += 1 + valueLength(value, depth = 2)
-            if (total > limits.maxCanonicalBytes) {
-                throw CanonicalRejection(
-                    RejectionKind.RESOURCE_LIMIT_EXCEEDED,
-                    "canonical bytes exceeds limit ${limits.maxCanonicalBytes}",
-                )
-            }
-        }
-        total += 1
-        if (total > limits.maxCanonicalBytes) {
-            throw CanonicalRejection(
-                RejectionKind.RESOURCE_LIMIT_EXCEEDED,
-                "canonical bytes exceeds limit ${limits.maxCanonicalBytes}",
-            )
-        }
+        val stack = ArrayDeque<Pair<Any, Int>>()
+        for (value in values.asReversed()) stack.addLast(value to 2)
+        // "[" + escaped domain + 値ごとの "," + "]" を初期byte数とする。
+        val initialBytes = 2L + escapedJsonUtf8Length(domain) + values.size
+        preflightStack(
+            stack,
+            initialElements = 0,
+            initialBytes = initialBytes,
+            limits = limits,
+            maxDepth = MAX_DEPTH,
+        )
     }
 
     private fun requireEnumFormat(value: String) {

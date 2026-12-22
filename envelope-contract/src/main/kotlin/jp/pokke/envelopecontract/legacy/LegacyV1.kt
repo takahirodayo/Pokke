@@ -4,6 +4,7 @@ import jp.pokke.envelopecontract.hash.CanonicalRejection
 import jp.pokke.envelopecontract.hash.RejectionKind
 import jp.pokke.envelopecontract.hash.ResourceLimits
 import jp.pokke.envelopecontract.hash.escapeJsonString
+import jp.pokke.envelopecontract.hash.escapedJsonUtf8Length
 import jp.pokke.envelopecontract.hash.sha256Hex
 
 /**
@@ -31,30 +32,60 @@ object LegacyV1Verifier {
         arguments: List<Pair<String, String>>,
         limits: ResourceLimits = ResourceLimits(),
     ): ByteArray {
-        // R-08: sort・escape・確保の前に正確な上限検査を行う。
-        // escape後長は最大で元文字列長の6倍＋引用符2として見積もる。
-        var estimated = 128L
-        fun addString(value: String) {
-            estimated += value.length.toLong() * 6 + 2
-            if (estimated > limits.maxCanonicalBytes) {
-                throw CanonicalRejection(
-                    RejectionKind.RESOURCE_LIMIT_EXCEEDED,
-                    "legacy canonical bytes exceeds limit ${limits.maxCanonicalBytes}",
-                )
-            }
-        }
+        // F-12: 固定見積りを廃止し、JSON全体の正確なcanonical byte長を
+        // sort・escape・確保より前にchecked arithmeticで計算する。
+        // 固定構文: {"arguments":{...},"canonicalizationVersion":1,
+        // "commandType":...,"targetId":...}
         if (arguments.size > limits.maxElements) {
             throw CanonicalRejection(
                 RejectionKind.RESOURCE_LIMIT_EXCEEDED,
                 "legacy argument count exceeds limit ${limits.maxElements}",
             )
         }
-        addString(commandType)
-        targetId?.let { addString(it) }
-        for ((key, value) in arguments) {
-            addString(key)
-            addString(value)
+        fun checkedAdd(a: Long, b: Long): Long {
+            val sum = try {
+                Math.addExact(a, b)
+            } catch (e: ArithmeticException) {
+                throw CanonicalRejection(
+                    RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+                    "legacy canonical bytes exceeds limit ${limits.maxCanonicalBytes}",
+                )
+            }
+            if (sum > limits.maxCanonicalBytes) {
+                throw CanonicalRejection(
+                    RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+                    "legacy canonical bytes exceeds limit ${limits.maxCanonicalBytes}",
+                )
+            }
+            return sum
         }
+        // {"arguments":{ = 14 byte
+        var exactBytes = 14L
+        arguments.forEachIndexed { index, (key, value) ->
+            if (index > 0) exactBytes = checkedAdd(exactBytes, 1)
+            exactBytes = checkedAdd(
+                exactBytes,
+                escapedJsonUtf8Length(key, "argument key"),
+            )
+            exactBytes = checkedAdd(exactBytes, 1) // ":"
+            exactBytes = checkedAdd(
+                exactBytes,
+                escapedJsonUtf8Length(value, "argument value"),
+            )
+        }
+        // },"canonicalizationVersion":1,"commandType": = 44 byte
+        exactBytes = checkedAdd(exactBytes, 44)
+        exactBytes = checkedAdd(
+            exactBytes,
+            escapedJsonUtf8Length(commandType, "commandType"),
+        )
+        // ,"targetId": = 12 byte、末尾 "}" = 1 byte
+        exactBytes = checkedAdd(exactBytes, 12)
+        exactBytes = checkedAdd(
+            exactBytes,
+            targetId?.let { escapedJsonUtf8Length(it, "targetId") } ?: 4L,
+        )
+        exactBytes = checkedAdd(exactBytes, 1)
         // 重複キーは Map 化前に検出する。後勝ちで畳む経路を使わない。
         val seen = HashSet<String>()
         for ((key, _) in arguments) {
@@ -79,7 +110,11 @@ object LegacyV1Verifier {
             .append(",\"targetId\":")
             .append(targetId?.let { escapeJsonString(it, "targetId") } ?: "null")
             .append('}')
-        return sb.toString().toByteArray(Charsets.UTF_8)
+        val bytes = sb.toString().toByteArray(Charsets.UTF_8)
+        check(bytes.size.toLong() == exactBytes) {
+            "legacy exact byte preflight mismatch"
+        }
+        return bytes
     }
 
     /** CanonicalRequestHasher v1 の Hash 再計算（検証専用）。 */
