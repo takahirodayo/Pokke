@@ -152,20 +152,38 @@ object ReplayVerifier {
         storedPayloadBytesPort: StoredPayloadBytesPort? = null,
         verifyPayloadProjection: Boolean = false,
     ): ReplayResult {
-        val records = ArrayList(recordsInput)
+        // R-08残余: コピー前に件数だけを上限と比較し、超過時は入力を
+        // 走査・コピーせず安全停止する。
+        if (recordsInput.size > policy.maxEvents) {
+            return ReplayResult.SafeStop(
+                ReplayDiagnostic(
+                    "resource limit exceeded: ${recordsInput.size} events exceeds " +
+                        "${policy.maxEvents}; whole replay stops, " +
+                        "no partial state is presented",
+                    RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+                    null,
+                    policy.detectorProvenance,
+                ),
+            )
+        }
+        return verifyOwned(
+            ArrayList(recordsInput), expectedStreamIdentity, policy,
+            storedPayloadBytesPort, verifyPayloadProjection,
+        )
+    }
+
+    /** 所有済みsnapshotに対する検証。入力コピーは呼出側で1回だけ行う。 */
+    private fun verifyOwned(
+        records: List<RecordedEvent>,
+        expectedStreamIdentity: StreamIdentity,
+        policy: ReplayPolicy,
+        storedPayloadBytesPort: StoredPayloadBytesPort?,
+        verifyPayloadProjection: Boolean,
+    ): ReplayResult {
         fun stop(reason: String, kind: RejectionKind, atSequence: Long?): ReplayResult =
             ReplayResult.SafeStop(
                 ReplayDiagnostic(reason, kind, atSequence, policy.detectorProvenance),
             )
-
-        if (records.size > policy.maxEvents) {
-            return stop(
-                "resource limit exceeded: ${records.size} events exceeds ${policy.maxEvents}; " +
-                    "whole replay stops, no partial state is presented",
-                RejectionKind.RESOURCE_LIMIT_EXCEEDED,
-                null,
-            )
-        }
         // M6: Replay は常に Sequence=1 から検証する。途中開始は部分 Replay であり禁止。
         var expectedSequence = 1L
         val seenEventIds = HashSet<String>()
@@ -329,6 +347,22 @@ object ReplayVerifier {
         storedPayloadBytesPort: StoredPayloadBytesPort? = null,
         verifyPayloadProjection: Boolean = false,
     ): ReplayResult {
+        // R-08残余: records／receipts双方の件数をコピー前に上限と比較し、
+        // 超過時は入力を走査・コピーせず安全停止する。Receiptは最低1
+        // Event必須のため、正当な入力ではreceipts件数はrecords件数以下。
+        if (recordsInput.size > policy.maxEvents ||
+            receiptsInput.size > policy.maxEvents
+        ) {
+            return ReplayResult.SafeStop(
+                ReplayDiagnostic(
+                    "resource limit exceeded: ${recordsInput.size} events / " +
+                        "${receiptsInput.size} receipts exceeds " +
+                        "${policy.maxEvents}; whole replay stops",
+                    RejectionKind.RESOURCE_LIMIT_EXCEEDED, null,
+                    policy.detectorProvenance,
+                ),
+            )
+        }
         // 呼出側listの後続変更を受けないよう入口で所有する（R-02）。
         val records = ArrayList(recordsInput)
         val receipts = ArrayList(receiptsInput)
@@ -340,16 +374,6 @@ object ReplayVerifier {
                 ),
             )
 
-        if (records.size > policy.maxEvents) {
-            return ReplayResult.SafeStop(
-                ReplayDiagnostic(
-                    "resource limit exceeded: ${records.size} events exceeds " +
-                        "${policy.maxEvents}; whole replay stops",
-                    RejectionKind.RESOURCE_LIMIT_EXCEEDED, null,
-                    policy.detectorProvenance,
-                ),
-            )
-        }
         var receiptIndex = 0
         var index = 0
         while (index < records.size) {
@@ -418,7 +442,7 @@ object ReplayVerifier {
             )
         }
 
-        val base = verify(
+        val base = verifyOwned(
             records, expectedStreamIdentity, policy,
             storedPayloadBytesPort, verifyPayloadProjection,
         )

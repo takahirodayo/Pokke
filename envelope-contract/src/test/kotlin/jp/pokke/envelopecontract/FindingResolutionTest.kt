@@ -467,4 +467,61 @@ class FindingResolutionTest {
         assertEquals(committedBefore, store.committed.size)
         assertEquals(sequenceBefore, store.nextSeq)
     }
+
+    /** 要素アクセス回数を数えるlist。コピー・走査の発生検出に使う。 */
+    private class CountingList<T>(private val backing: List<T>) :
+        AbstractList<T>() {
+        var getCount = 0
+        override val size: Int get() = backing.size
+        override fun get(index: Int): T {
+            getCount += 1
+            return backing[index]
+        }
+    }
+
+    @Test
+    fun r08_replay_input_preflight_before_copy() {
+        val store = FakeStore()
+        val result = appendPreparedBatch(store, "test-event-1", "test-event-2")
+        val receipt = result.receipt!!
+
+        // 上限ちょうどは成功する。
+        val exact = ReplayVerifier.verify(
+            result.records, stream, policy.copy(maxEvents = 2),
+        )
+        assertTrue(exact is ReplayResult.DigestUnverified)
+
+        // records 1件超過はコピー・走査なしで拒否する。
+        val countingRecords = CountingList(result.records)
+        val rejected = ReplayVerifier.verify(
+            countingRecords, stream, policy.copy(maxEvents = 1),
+        )
+        assertTrue(rejected is ReplayResult.SafeStop)
+        assertEquals(
+            RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+            (rejected as ReplayResult.SafeStop).diagnostic.kind,
+        )
+        assertEquals(0, countingRecords.getCount)
+
+        // receipts件数超過もコピー・走査なしで拒否する。
+        val countingReceipts = CountingList(listOf(receipt, receipt, receipt))
+        val receiptRejected = ReplayVerifier.verifyWithReceipts(
+            result.records, countingReceipts, stream,
+            policy.copy(maxEvents = 2),
+        )
+        assertTrue(receiptRejected is ReplayResult.SafeStop)
+        assertEquals(
+            RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+            (receiptRejected as ReplayResult.SafeStop).diagnostic.kind,
+        )
+        assertEquals(0, countingReceipts.getCount)
+
+        // 成功時はrecords入力のコピーが1回だけ（要素アクセス=件数）である。
+        val countingOk = CountingList(result.records)
+        val ok = ReplayVerifier.verifyWithReceipts(
+            countingOk, listOf(receipt), stream, policy.copy(maxEvents = 2),
+        )
+        assertTrue(ok is ReplayResult.OriginUnverified)
+        assertEquals(result.records.size, countingOk.getCount)
+    }
 }
