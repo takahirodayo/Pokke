@@ -1,0 +1,21 @@
+name: spike-build
+on:
+  push:
+    branches: ["spike/android-vertical-slice"]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.13" }
+      - name: Build debug APK
+        working-directory: spike-app
+        run: gradle assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pokke-spike-apk
+          path: spike-app/app/build/outputs/apk/debug/app-debug.apk
