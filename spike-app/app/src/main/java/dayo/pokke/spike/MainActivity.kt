@@ -40,10 +40,10 @@ class MainActivity : Activity() {
 
     companion object {
         const val EXPECTED_SHA = "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415"
-        const val REQ_PICK = 1
     }
 
-    private val modelFile get() = File(filesDir, "model.litertlm")
+    private val modelDir get() = getExternalFilesDir(null) ?: filesDir
+    private val modelFile get() = File(modelDir, "gemma-4-E2B-it.litertlm")
     private val crashReportFile get() = File(filesDir, "startup-crash.txt")
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,11 +68,21 @@ class MainActivity : Activity() {
 
         tv("Pokke Spike：下書きも批判チェックも同じモデル（Gemma 4 E2B）の役割切替です。独立した複数AIではありません。")
         status = tv("")
-        importButton = btn("1. モデルファイルを選んで取込（SHA-256照合）") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
-            }, REQ_PICK)
+        importButton = btn("モデルファイルを再確認") {
+            if (!recoveryDone || importing || runJob?.isActive == true) {
+                status.text = "実行中またはRecovery中です"
+            } else {
+                importButton.isEnabled = false
+                scope.launch {
+                    modelUsable = withContext(Dispatchers.IO) { isValidModel(modelFile) }
+                    recoveryError = if (modelUsable) null else "モデルが見つからないか、SHA-256／サイズが一致しません"
+                    runButton.isEnabled = modelUsable
+                    importButton.isEnabled = true
+                    refresh()
+                }
+            }
         }
+        tv("モデル読込先: ${modelFile.absolutePath}")
         input = EditText(this).apply { hint = "お題を入力（例: 週末のゴルフ練習計画を考えて）"; minLines = 2 }
         col.addView(input)
         runButton = btn("2. 実行（下書き→批判チェック）") { run() }
@@ -88,7 +98,7 @@ class MainActivity : Activity() {
             val msg = withContext(Dispatchers.IO) { recoverModel() }
             recoveryDone = true
             modelUsable = withContext(Dispatchers.IO) { isValidModel(modelFile) }
-            if (!modelUsable && (modelFile.exists() || File(filesDir, "model.bak").exists())) recoveryError = msg ?: "モデルが正常ではありません"
+            if (!modelUsable && (modelFile.exists() || File(modelDir, "model.bak").exists())) recoveryError = msg ?: "モデルが正常ではありません"
             if (modelUsable && File(filesDir, "model.bak").exists()) recoveryError = msg ?: "バックアップが残っています（保全中）"
             importButton.isEnabled = true
             runButton.isEnabled = modelUsable
@@ -218,60 +228,6 @@ class MainActivity : Activity() {
         }
         history.text=if(sb.isEmpty())"(なし)" else sb.toString()
         status.text = recoveryError ?: if (!recoveryDone) "Recovery確認中…" else if (modelUsable) "モデル利用可能 ${modelFile.length()} byte" else if (modelFile.exists()) "モデルはありますが正常ではありません" else "モデル未取込"
-    }
-
-    @Deprecated("spike")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_PICK || resultCode != RESULT_OK) return
-        val uri: Uri = data?.data ?: return
-        if (!recoveryDone || importing || runJob?.isActive == true) { status.text = "Recovery中・取込中・実行中は取込できません"; return }
-        importing = true; importButton.isEnabled = false; runButton.isEnabled = false
-        status.text = "取込中…（約2.48GB、数分かかる場合があります）"
-        scope.launch {
-          try {
-            val t0 = System.currentTimeMillis()
-            val result = withContext(Dispatchers.IO) {
-                val tmp = File(filesDir, "model.tmp")
-                val digest = MessageDigest.getInstance("SHA-256")
-                contentResolver.openInputStream(uri)?.use { ins ->
-                    tmp.outputStream().use { out ->
-                        val buf = ByteArray(1 shl 20)
-                        while (true) { val n = ins.read(buf); if (n < 0) break; digest.update(buf, 0, n); out.write(buf, 0, n) }
-                    }
-                } ?: return@withContext "ファイルを開けませんでした"
-                val sha = digest.digest().joinToString("") { "%02x".format(it) }
-                if (sha != EXPECTED_SHA) { tmp.delete(); return@withContext "SHA-256不一致のため中止: $sha" }
-                val backup = File(filesDir, "model.bak")
-                if (backup.exists()) return@withContext "取込中止: 前回のバックアップが残っています。状態確認が必要です"
-                if (modelFile.exists() && !modelFile.renameTo(backup)) { tmp.delete(); return@withContext "取込中止: 既存モデルのバックアップに失敗" }
-                if (!tmp.renameTo(modelFile)) {
-                    if (backup.exists() && !backup.renameTo(modelFile)) return@withContext "取込失敗: 配置失敗かつ旧モデル復元失敗。バックアップを保持しています"
-                    tmp.delete(); return@withContext "取込失敗: 配置に失敗し旧モデルを復元しました"
-                }
-                val verifySha = modelFile.inputStream().use { ins ->
-                    val d = MessageDigest.getInstance("SHA-256"); val buf = ByteArray(1 shl 20)
-                    while (true) { val n = ins.read(buf); if (n < 0) break; d.update(buf, 0, n) }
-                    d.digest().joinToString("") { "%02x".format(it) }
-                }
-                if (!modelFile.exists() || modelFile.length() != 2481831936L || verifySha != EXPECTED_SHA) {
-                    modelFile.delete()
-                    if (backup.exists() && !backup.renameTo(modelFile)) return@withContext "取込失敗: 配置後検証失敗かつ旧モデル復元失敗。バックアップを保持しています"
-                    return@withContext "取込失敗: 配置後検証に失敗し旧モデルを復元しました"
-                }
-                if (backup.exists() && !backup.delete()) return@withContext "取込完了だがバックアップ削除に失敗しました"
-                "取込完了 SHA-256一致 (${(System.currentTimeMillis() - t0) / 1000}秒)"
-            }
-            log(result)
-            modelUsable = withContext(Dispatchers.IO) { isValidModel(modelFile) }
-            recoveryError = if (modelUsable && !File(filesDir, "model.bak").exists()) null else recoveryError
-          } catch (e: Exception) {
-            log("取込エラー: ${e.message}")
-            modelUsable = withContext(Dispatchers.IO) { isValidModel(modelFile) }
-          } finally {
-            importing = false; importButton.isEnabled = recoveryDone; runButton.isEnabled = recoveryDone && modelUsable && runJob?.isActive != true; refresh()
-          }
-        }
     }
 
     private fun run() {
