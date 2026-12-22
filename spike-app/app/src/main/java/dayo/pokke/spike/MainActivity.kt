@@ -55,7 +55,9 @@ class MainActivity : Activity() {
             return
         }
         db = SQLiteDatabase.openOrCreateDatabase(File(filesDir, "spike.db"), null)
-        db.execSQL("PRAGMA journal_mode=WAL")
+        db.rawQuery("PRAGMA journal_mode=WAL", null).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0)
+        }
         db.execSQL("CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, payload TEXT, sha256 TEXT, created_at INTEGER)")
 
         val root = ScrollView(this)
