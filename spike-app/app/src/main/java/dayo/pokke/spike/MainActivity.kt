@@ -17,6 +17,10 @@ import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.security.MessageDigest
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 // Pokke Android縦切りSpike（2026-12-22）
 // 目的: 入力→生成→批判チェック→承認→kill後も履歴が壊れない、を実機で1本通す。
@@ -34,12 +38,17 @@ class MainActivity : Activity() {
     private var modelUsable = false
     private var recoveryError: String? = null
     private var importing = false
+    private var downloadJob: Job? = null
     private lateinit var runButton: Button
     private lateinit var importButton: Button
+    private lateinit var downloadButton: Button
+    private lateinit var downloadProgress: ProgressBar
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     companion object {
         const val EXPECTED_SHA = "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415"
+        const val EXPECTED_SIZE = 2481831936L
+        const val MODEL_URL = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/ee5aff3ceb300961612fa38b314dd4ff8dfabea0/gemma-4-E2B-it.litertlm"
     }
 
     private val modelDir get() = getExternalFilesDir(null) ?: filesDir
@@ -82,7 +91,14 @@ class MainActivity : Activity() {
                 }
             }
         }
+        downloadButton = btn("Gemmaモデルをダウンロード（約2.48 GB）") { startModelDownload() }
+        downloadProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progress = 0
+            visibility = android.view.View.GONE
+        }.also { col.addView(it) }
         tv("モデル読込先: ${modelFile.absolutePath}")
+        tv("配布元: Hugging Face / LiteRT Community（固定Revision）")
         input = EditText(this).apply { hint = "お題を入力（例: 週末のゴルフ練習計画を考えて）"; minLines = 2 }
         col.addView(input)
         runButton = btn("2. 実行（下書き→批判チェック）") { run() }
@@ -92,7 +108,7 @@ class MainActivity : Activity() {
         tv("履歴:")
         history = tv("")
         setContentView(root)
-        runButton.isEnabled = false; importButton.isEnabled = false
+        runButton.isEnabled = false; importButton.isEnabled = false; downloadButton.isEnabled = false
         refresh()
         scope.launch {
             val msg = withContext(Dispatchers.IO) { recoverModel() }
@@ -101,6 +117,7 @@ class MainActivity : Activity() {
             if (!modelUsable && (modelFile.exists() || File(modelDir, "model.bak").exists())) recoveryError = msg ?: "モデルが正常ではありません"
             if (modelUsable && File(filesDir, "model.bak").exists()) recoveryError = msg ?: "バックアップが残っています（保全中）"
             importButton.isEnabled = true
+            downloadButton.isEnabled = !modelUsable
             runButton.isEnabled = modelUsable
             if (msg != null) appendEvent("log", msg)
             refresh()
@@ -230,6 +247,131 @@ class MainActivity : Activity() {
         status.text = recoveryError ?: if (!recoveryDone) "Recovery確認中…" else if (modelUsable) "モデル利用可能 ${modelFile.length()} byte" else if (modelFile.exists()) "モデルはありますが正常ではありません" else "モデル未取込"
     }
 
+    private fun startModelDownload() {
+        if (!recoveryDone || importing || runJob?.isActive == true) {
+            status.text = "Recovery中または実行中です"
+            return
+        }
+        if (modelUsable) {
+            status.text = "検証済みモデルが既にあります"
+            return
+        }
+        importing = true
+        downloadButton.isEnabled = false
+        importButton.isEnabled = false
+        runButton.isEnabled = false
+        downloadProgress.visibility = android.view.View.VISIBLE
+        downloadProgress.progress = 0
+        downloadJob = scope.launch {
+            try {
+                val message = withContext(Dispatchers.IO) {
+                    downloadModelFile { downloaded ->
+                        val p = ((downloaded.toDouble() / EXPECTED_SIZE) * 1000).toInt().coerceIn(0, 1000)
+                        runOnUiThread {
+                            downloadProgress.progress = p
+                            status.text = "モデル取得中: ${downloaded / (1024 * 1024)} / ${EXPECTED_SIZE / (1024 * 1024)} MB"
+                        }
+                    }
+                }
+                modelUsable = withContext(Dispatchers.IO) { isValidModel(modelFile) }
+                recoveryError = if (modelUsable) null else "ダウンロード後の検証に失敗しました"
+                status.text = if (modelUsable) message else recoveryError
+                if (modelUsable) downloadProgress.progress = 1000
+            } catch (e: CancellationException) {
+                status.text = "ダウンロードを中断しました。次回は続きから再開します"
+                throw e
+            } catch (e: Exception) {
+                status.text = "ダウンロード失敗: ${e.message}（再試行できます）"
+            } finally {
+                importing = false
+                downloadButton.isEnabled = !modelUsable
+                importButton.isEnabled = true
+                runButton.isEnabled = modelUsable
+                refresh()
+            }
+        }
+    }
+
+    private suspend fun downloadModelFile(onProgress: (Long) -> Unit): String {
+        val part = File(modelDir, "gemma-4-E2B-it.litertlm.part")
+        if (!modelDir.exists() && !modelDir.mkdirs()) error("保存先を作成できません")
+        if (part.length() > EXPECTED_SIZE) part.delete()
+        var existing = part.length()
+        val connection = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 30000
+            readTimeout = 60000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "Pokke-Android-Spike/0.1")
+            if (existing > 0) setRequestProperty("Range", "bytes=${existing}-")
+        }
+        try {
+            val code = connection.responseCode
+            if (code == 416 && existing == EXPECTED_SIZE) {
+                if (isValidModel(part)) {
+                    installDownloadedModel(part)
+                    return "既存のダウンロードを検証して配置しました"
+                }
+                part.delete()
+                error("サーバー範囲応答が不正です。再試行してください")
+            }
+            if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
+                error("HTTP $code")
+            }
+            val append = code == HttpURLConnection.HTTP_PARTIAL
+            if (existing > 0 && !append) existing = 0L
+            if (append) {
+                val range = connection.getHeaderField("Content-Range") ?: ""
+                if (!range.startsWith("bytes $existing-")) error("再開位置が一致しません: $range")
+            }
+            val mode = if (append) true else false
+            connection.inputStream.use { input ->
+                part.outputStream().let { raw ->
+                    (if (mode) java.io.FileOutputStream(part, true) else raw).use { output ->
+                        val buffer = ByteArray(1024 * 1024)
+                        var total = if (append) existing else 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            total += count
+                            if (total > EXPECTED_SIZE) error("取得サイズが期待値を超えました")
+                            onProgress(total)
+                        }
+                        output.fd.sync()
+                    }
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
+        if (part.length() != EXPECTED_SIZE) error("サイズ不一致: ${part.length()} / $EXPECTED_SIZE byte。再試行で続きから取得できます")
+        if (fileSha(part) != EXPECTED_SHA) {
+            part.delete()
+            error("SHA-256不一致。破損ファイルを削除しました")
+        }
+        installDownloadedModel(part)
+        return "モデルを取得・検証しました（SHA-256一致）"
+    }
+
+    private fun installDownloadedModel(part: File) {
+        val backup = File(modelDir, "model.bak")
+        if (modelFile.exists()) {
+            if (backup.exists() && !backup.delete()) error("既存バックアップを整理できません")
+            if (!modelFile.renameTo(backup)) error("既存モデルを保全できません")
+        }
+        if (!part.renameTo(modelFile)) {
+            if (backup.exists()) backup.renameTo(modelFile)
+            error("検証済みモデルを配置できません")
+        }
+        if (!isValidModel(modelFile)) {
+            modelFile.delete()
+            if (backup.exists()) backup.renameTo(modelFile)
+            error("配置後の再検証に失敗しました")
+        }
+        backup.delete()
+    }
+
     private fun run() {
         if (!recoveryDone) { status.text = "Recovery完了まで実行できません"; return }
         if (!modelUsable) { status.text = "正常なモデルがありません。先に取り込んでください"; return }
@@ -278,6 +420,7 @@ class MainActivity : Activity() {
             } finally {
                 runButton.isEnabled = recoveryDone && modelUsable && !importing
                 importButton.isEnabled = recoveryDone && !importing
+                downloadButton.isEnabled = recoveryDone && !modelUsable && !importing
                 refresh()
             }
         }
@@ -288,9 +431,9 @@ class MainActivity : Activity() {
         f.inputStream().use { ins -> while (true) { val n = ins.read(buf); if (n < 0) break; d.update(buf, 0, n) } }
         d.digest().joinToString("") { "%02x".format(it) }
     } catch (e: Exception) { null }
-    private fun isValidModel(f: File) = f.exists() && f.length() == 2481831936L && fileSha(f) == EXPECTED_SHA
+    private fun isValidModel(f: File) = f.exists() && f.length() == EXPECTED_SIZE && fileSha(f) == EXPECTED_SHA
     private fun recoverModel(): String? {
-        val bak = File(filesDir, "model.bak"); val tmp = File(filesDir, "model.tmp")
+        val bak = File(modelDir, "model.bak"); val tmp = File(modelDir, "gemma-4-E2B-it.litertlm.part")
         val modelOk = isValidModel(modelFile)
         if (modelOk) { tmp.delete(); return if (bak.exists()) "モデル正常。バックアップが残っています（保全中）" else null }
         if (bak.exists() && isValidModel(bak)) {
