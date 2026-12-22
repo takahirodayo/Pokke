@@ -74,13 +74,13 @@ class MainActivity : Activity() {
 
     private fun appendEvent(type: String, payload: String) {
         db.execSQL("INSERT INTO events(type,payload,sha256,created_at) VALUES(?,?,?,?)",
-            arrayOf(type, payload, sha256(payload.toByteArray()), System.currentTimeMillis()))
+            arrayOf<Any>(type, payload, sha256(payload.toByteArray()), System.currentTimeMillis()))
     }
 
     private fun metrics(tag: String): String {
         val pssMb = Debug.getPss() / 1024
-        val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
-        val temp = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_TEMPERATURE)
+        val batt = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val temp = batt?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
         return "$tag PSS=${pssMb}MB 電池温度=${temp / 10.0}℃"
     }
 
