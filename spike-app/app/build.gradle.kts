@@ -1,0 +1,23 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+android {
+    namespace = "dayo.pokke.spike"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "dayo.pokke.spike"
+        minSdk = 29
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1-spike"
+    }
+    buildTypes { release { isMinifyEnabled = false } }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = "17" }
+    packaging { jniLibs { useLegacyPackaging = true } }
+}
+dependencies {
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+}
