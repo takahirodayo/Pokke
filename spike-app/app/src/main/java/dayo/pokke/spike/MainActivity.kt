@@ -28,6 +28,11 @@ class MainActivity : Activity() {
     private var engine: Engine? = null
     private var lastRunId: String? = null
     private var runJob: Job? = null
+    private var recoveryDone = false
+    private var modelUsable = false
+    private var recoveryError: String? = null
+    private lateinit var runButton: Button
+    private lateinit var importButton: Button
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     companion object {
@@ -52,24 +57,31 @@ class MainActivity : Activity() {
 
         tv("Pokke Spike：下書きも批判チェックも同じモデル（Gemma 4 E2B）の役割切替です。独立した複数AIではありません。")
         status = tv("")
-        btn("1. モデルファイルを選んで取込（SHA-256照合）") {
+        importButton = btn("1. モデルファイルを選んで取込（SHA-256照合）") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
             }, REQ_PICK)
         }
         input = EditText(this).apply { hint = "お題を入力（例: 週末のゴルフ練習計画を考えて）"; minLines = 2 }
         col.addView(input)
-        btn("2. 実行（下書き→批判チェック）") { run() }
+        runButton = btn("2. 実行（下書き→批判チェック）") { run() }
         btn("キャンセル") { runJob?.cancel(); log("キャンセル要求（推論中は即時停止しない場合があります）") }
         output = tv("")
         btn("3. 承認する") { approve() }
         tv("履歴:")
         history = tv("")
         setContentView(root)
+        runButton.isEnabled = false; importButton.isEnabled = false
         refresh()
         scope.launch {
             val msg = withContext(Dispatchers.IO) { recoverModel() }
-            if (msg != null) { status.text = msg; appendEvent("log", msg); refresh() }
+            recoveryDone = true
+            modelUsable = withContext(Dispatchers.IO) { isValidModel(modelFile) }
+            if (!modelUsable && modelFile.exists()) recoveryError = msg ?: "モデルが正常ではありません"
+            importButton.isEnabled = true
+            runButton.isEnabled = modelUsable
+            if (msg != null) appendEvent("log", msg)
+            refresh()
         }
     }
 
@@ -123,7 +135,7 @@ class MainActivity : Activity() {
             lastRunId=runId
         }
         history.text=if(sb.isEmpty())"(なし)" else sb.toString()
-        status.text=if(modelFile.exists())"モデル取込済み ${modelFile.length()} byte" else "モデル未取込"
+        status.text = recoveryError ?: if (!recoveryDone) "Recovery確認中…" else if (modelUsable) "モデル利用可能 ${modelFile.length()} byte" else if (modelFile.exists()) "モデルはありますが正常ではありません" else "モデル未取込"
     }
 
     @Deprecated("spike")
@@ -170,12 +182,15 @@ class MainActivity : Activity() {
     }
 
     private fun run() {
-        if (!modelFile.exists()) { status.text = "先にモデルを取り込んでください"; return }
+        if (!recoveryDone) { status.text = "Recovery完了まで実行できません"; return }
+        if (!modelUsable) { status.text = "正常なモデルがありません。先に取り込んでください"; return }
+        if (runJob?.isActive == true) { status.text = "実行中です"; return }
+        runButton.isEnabled = false
         val topic = input.text.toString().ifBlank { "週末の過ごし方を考えて" }
         output.text = "実行中…"
-        val runId = "run-${System.currentTimeMillis()}"
+        val runId = "run-${System.currentTimeMillis()}-${(0..999999).random()}"
         runJob = scope.launch {
-            var started = false
+            var started = false; var terminalWriteStarted = false
             try {
                 val tInit0 = System.currentTimeMillis()
                 if (engine == null) {
@@ -192,7 +207,7 @@ class MainActivity : Activity() {
                 }
                 log("下書き ${(System.currentTimeMillis() - t1) / 1000.0}秒 / " + metrics("下書き後"))
                 // Blob保存後チェックポイント: 本文ファイル先行、Eventは後
-                val blob = File(filesDir, "blob-${System.currentTimeMillis()}.txt")
+                val blob = File(filesDir, "blob-$runId.txt")
                 blob.writeText(draft)
                 appendEvent("draft", "runId=$runId blob=${blob.name} sha256=${sha256(draft.toByteArray())}")
                 val t2 = System.currentTimeMillis()
@@ -202,16 +217,17 @@ class MainActivity : Activity() {
                     }
                 }
                 log("批判チェック ${(System.currentTimeMillis() - t2) / 1000.0}秒 / " + metrics("批判後"))
-                val cblob = File(filesDir, "blob-critique-${System.currentTimeMillis()}.txt")
+                val cblob = File(filesDir, "blob-critique-$runId.txt")
                 cblob.writeText(critique)
                 appendEvent("critique", "runId=$runId blob=${cblob.name} sha256=${sha256(critique.toByteArray())}")
-                appendEvent("run_completed", "runId=$runId")
+                terminalWriteStarted = true; appendEvent("run_completed", "runId=$runId")
                 output.text = "【下書き】\n$draft\n\n【批判チェック】\n$critique"
             } catch (e: CancellationException) {
-                if (started) appendEvent("cancelled", "runId=$runId ユーザーがキャンセル"); output.text = "キャンセルしました"
+                if (started && !terminalWriteStarted) { terminalWriteStarted = true; try { appendEvent("cancelled", "runId=$runId ユーザーがキャンセル") } catch (_: Exception) {} }; output.text = "キャンセルしました"
             } catch (e: Exception) {
-                if (started) appendEvent("failed", "runId=$runId error=${e.message}"); log("エラー: ${e.message}"); output.text = "エラー: ${e.message}"
+                if (started && !terminalWriteStarted) { terminalWriteStarted = true; try { appendEvent("failed", "runId=$runId error=${e.message}") } catch (_: Exception) {} }; log("エラー: ${e.message}"); output.text = "エラー: ${e.message}"
             }
+            runButton.isEnabled = modelUsable
             refresh()
         }
     }
