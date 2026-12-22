@@ -368,6 +368,15 @@ private fun preflightStack(
             resourceLimit("element count exceeds limit ${limits.maxElements}")
         }
     }
+    // 子を積む前に、計数済み＋stack残件（未計数）＋追加予定子件数が
+    // 上限を超えないか検査する。超過時は積まずに拒否し、stack確保を
+    // 上限件数の範囲に収める（F-12追補）。
+    fun ensureStackCapacity(additionalChildren: Int) {
+        val projected = elements + stack.size + additionalChildren
+        if (projected > limits.maxElements) {
+            resourceLimit("element count exceeds limit ${limits.maxElements}")
+        }
+    }
     while (stack.isNotEmpty()) {
         val (node, depth) = stack.removeLast()
         if (depth > maxDepth) formatError("nesting depth exceeds $maxDepth")
@@ -406,6 +415,7 @@ private fun preflightStack(
                     8L + maxOf(0, node.elements.size - 1),
                     limits,
                 )
+                ensureStackCapacity(node.elements.size)
                 for (child in node.elements.asReversed()) {
                     stack.addLast(child to depth + 1)
                 }
@@ -416,6 +426,7 @@ private fun preflightStack(
                     8L + maxOf(0, node.elements.size - 1),
                     limits,
                 )
+                ensureStackCapacity(node.elements.size)
                 for (child in node.elements.asReversed()) {
                     stack.addLast(child to depth + 1)
                 }
@@ -427,6 +438,7 @@ private fun preflightStack(
                     8L + maxOf(0, node.entries.size - 1),
                     limits,
                 )
+                ensureStackCapacity(node.entries.size * 2)
                 for ((key, entryValue) in node.entries.asReversed()) {
                     stack.addLast(entryValue to depth + 1)
                     stack.addLast(MapKeyNode(key) to depth + 1)
@@ -449,6 +461,9 @@ private fun preflightComposite(
     elements: List<CanonicalValue>,
     limits: ResourceLimits,
 ) {
+    if (1L + elements.size > limits.maxElements) {
+        resourceLimit("element count exceeds limit ${limits.maxElements}")
+    }
     val stack = ArrayDeque<Pair<Any, Int>>()
     for (child in elements.asReversed()) stack.addLast(child to 2)
     preflightStack(
@@ -465,6 +480,9 @@ private fun preflightMap(
     entries: List<Pair<String, CanonicalValue>>,
     limits: ResourceLimits,
 ) {
+    if (1L + entries.size * 2L > limits.maxElements) {
+        resourceLimit("element count exceeds limit ${limits.maxElements}")
+    }
     val stack = ArrayDeque<Pair<Any, Int>>()
     for ((key, entryValue) in entries.asReversed()) {
         stack.addLast(entryValue to 2)
@@ -514,6 +532,9 @@ class CanonicalEncoder(private val limits: ResourceLimits = ResourceLimits()) {
      */
     private fun preflight(domain: String, values: List<CanonicalValue>) {
         requireWellFormed(domain, "domain")
+        if (values.size > limits.maxElements) {
+            resourceLimit("element count exceeds limit ${limits.maxElements}")
+        }
         val stack = ArrayDeque<Pair<Any, Int>>()
         for (value in values.asReversed()) stack.addLast(value to 2)
         // "[" + escaped domain + 値ごとの "," + "]" を初期byte数とする。

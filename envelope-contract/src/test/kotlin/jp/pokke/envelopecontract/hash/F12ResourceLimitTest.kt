@@ -164,4 +164,38 @@ class F12ResourceLimitTest {
             escapedJsonUtf8Length("\uD83D")
         }
     }
+
+    @Test
+    fun canonical_stack_push_bounded_by_max_elements() {
+        // root + 子100件 = 101 elements。上限ちょうどは成功する。
+        val children = List(100) { CanonicalValue.IntVal(it.toLong()) }
+        CanonicalValue.ListVal(
+            children,
+            limits = ResourceLimits(maxElements = 101),
+        )
+        // 上限100では子を積む前に拒否する。
+        assertKind(RejectionKind.RESOURCE_LIMIT_EXCEEDED) {
+            CanonicalValue.ListVal(
+                children,
+                limits = ResourceLimits(maxElements = 100),
+            )
+        }
+        // Mapはkey/value双方を積む前に数える。root + 2*50 = 101。
+        val entries = List(50) { "k$it" to CanonicalValue.IntVal(it.toLong()) }
+        CanonicalValue.MapVal(
+            entries,
+            limits = ResourceLimits(maxElements = 101),
+        )
+        assertKind(RejectionKind.RESOURCE_LIMIT_EXCEEDED) {
+            CanonicalValue.MapVal(
+                entries,
+                limits = ResourceLimits(maxElements = 100),
+            )
+        }
+        // Encoder入口でも上限超過分を積まない。
+        assertKind(RejectionKind.RESOURCE_LIMIT_EXCEEDED) {
+            CanonicalEncoder(ResourceLimits(maxElements = 10))
+                .encodeTopLevel("d", children)
+        }
+    }
 }
