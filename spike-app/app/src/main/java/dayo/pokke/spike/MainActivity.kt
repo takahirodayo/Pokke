@@ -26,7 +26,7 @@ class MainActivity : Activity() {
     private lateinit var history: TextView
     private lateinit var db: SQLiteDatabase
     private var engine: Engine? = null
-    private var lastDraftBlob: String? = null
+    private var lastRunId: String? = null
     private var runJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
@@ -66,6 +66,9 @@ class MainActivity : Activity() {
         tv("履歴:")
         history = tv("")
         setContentView(root)
+        val bak = File(filesDir, "model.bak")
+        if (!modelFile.exists() && bak.exists()) bak.renameTo(modelFile)
+        File(filesDir, "model.tmp").delete()
         refresh()
     }
 
@@ -86,29 +89,40 @@ class MainActivity : Activity() {
         return "$tag PSS=${pssMb}MB 電池温度=${temp / 10.0}℃"
     }
 
-    private fun refresh() {
-        val sb = StringBuilder()
-        db.rawQuery("SELECT seq,type,payload FROM events ORDER BY seq", null).use { c ->
-            while (c.moveToNext()) {
-                val p = c.getString(2)
-                sb.append("#${c.getLong(0)} ${c.getString(1)}: ${p.take(120)}\n")
-            }
-        }
-        // 未完了run検出: 最後のrun_started以降にapprovedが無ければIncomplete表示。自動再実行はしない。
-        var incomplete = false
-        db.rawQuery("SELECT type,payload FROM events ORDER BY seq", null).use { c ->
-            while (c.moveToNext()) {
-                when (c.getString(0)) {
-                    "run_started" -> incomplete = true
-                    "approved" -> incomplete = false
-                    "draft" -> Regex("blob=(\\S+)").find(c.getString(1))?.let { lastDraftBlob = it.groupValues[1] }
+    private data class RunState(var started:Boolean=false,var completed:Boolean=false,var cancelled:Boolean=false,var failed:Boolean=false,
+        var approved:Boolean=false,var draftBlob:String?=null,var draftSha:String?=null,var critiqueBlob:String?=null,var critiqueSha:String?=null)
+    private fun runStates(): LinkedHashMap<String,RunState> {
+        val map=LinkedHashMap<String,RunState>()
+        db.rawQuery("SELECT type,payload FROM events ORDER BY seq",null).use{c->
+            while(c.moveToNext()){
+                val type=c.getString(0); val payload=c.getString(1)
+                val runId=Regex("runId=(\\S+)").find(payload)?.groupValues?.get(1) ?: continue
+                val st=map.getOrPut(runId){RunState()}
+                when(type){
+                    "run_started"->st.started=true
+                    "run_completed"->st.completed=true
+                    "cancelled"->st.cancelled=true
+                    "failed"->st.failed=true
+                    "approved"->st.approved=true
+                    "draft"->{st.draftBlob=Regex("blob=(\\S+)").find(payload)?.groupValues?.get(1);st.draftSha=Regex("sha256=(\\S+)").find(payload)?.groupValues?.get(1)}
+                    "critique"->{st.critiqueBlob=Regex("blob=(\\S+)").find(payload)?.groupValues?.get(1);st.critiqueSha=Regex("sha256=(\\S+)").find(payload)?.groupValues?.get(1)}
                 }
             }
         }
-        if (incomplete) sb.append("Incomplete: 未完了のrunがあります（自動再実行しません）\n")
-        history.text = if (sb.isEmpty()) "(なし)" else sb.toString()
-        val modelState = if (modelFile.exists()) "モデル取込済み ${modelFile.length()} byte" else "モデル未取込"
-        status.text = modelState
+        return map
+    }
+    private fun refresh() {
+        val sb=StringBuilder()
+        db.rawQuery("SELECT seq,type,payload FROM events ORDER BY seq",null).use{c->
+            while(c.moveToNext()) sb.append("#${c.getLong(0)} ${c.getString(1)}: ${c.getString(2).take(120)}\n")
+        }
+        for((runId,st) in runStates()){
+            val state=when{st.completed->"Completed";st.cancelled->"Cancelled";st.failed->"Failed";st.started->"Incomplete";else->"Unknown"}
+            sb.append("Run $runId: $state / ${if(st.approved)"承認済み" else "未承認"}\n")
+            lastRunId=runId
+        }
+        history.text=if(sb.isEmpty())"(なし)" else sb.toString()
+        status.text=if(modelFile.exists())"モデル取込済み ${modelFile.length()} byte" else "モデル未取込"
     }
 
     @Deprecated("spike")
@@ -130,8 +144,24 @@ class MainActivity : Activity() {
                 } ?: return@withContext "ファイルを開けませんでした"
                 val sha = digest.digest().joinToString("") { "%02x".format(it) }
                 if (sha != EXPECTED_SHA) { tmp.delete(); return@withContext "SHA-256不一致のため中止: $sha" }
-                if (modelFile.exists()) modelFile.delete()
-                if (!tmp.renameTo(modelFile)) { tmp.delete(); return@withContext "取込失敗: ファイル移動に失敗しました" }
+                val backup = File(filesDir, "model.bak")
+                if (backup.exists()) backup.delete()
+                if (modelFile.exists() && !modelFile.renameTo(backup)) { tmp.delete(); return@withContext "取込中止: 既存モデルのバックアップに失敗" }
+                if (!tmp.renameTo(modelFile)) {
+                    if (backup.exists() && !backup.renameTo(modelFile)) return@withContext "取込失敗: 配置失敗かつ旧モデル復元失敗。バックアップを保持しています"
+                    tmp.delete(); return@withContext "取込失敗: 配置に失敗し旧モデルを復元しました"
+                }
+                val verifySha = modelFile.inputStream().use { ins ->
+                    val d = MessageDigest.getInstance("SHA-256"); val buf = ByteArray(1 shl 20)
+                    while (true) { val n = ins.read(buf); if (n < 0) break; d.update(buf, 0, n) }
+                    d.digest().joinToString("") { "%02x".format(it) }
+                }
+                if (!modelFile.exists() || verifySha != EXPECTED_SHA) {
+                    modelFile.delete()
+                    if (backup.exists() && !backup.renameTo(modelFile)) return@withContext "取込失敗: 配置後検証失敗かつ旧モデル復元失敗。バックアップを保持しています"
+                    return@withContext "取込失敗: 配置後検証に失敗し旧モデルを復元しました"
+                }
+                if (backup.exists()) backup.delete()
                 "取込完了 SHA-256一致 (${(System.currentTimeMillis() - t0) / 1000}秒)"
             }
             log(result); refresh()
@@ -152,7 +182,7 @@ class MainActivity : Activity() {
                     }
                     log("初期化 ${(System.currentTimeMillis() - tInit0) / 1000.0}秒 / " + metrics("初期化後"))
                 }
-                appendEvent("run_started", topic)
+                val runId = "run-${System.currentTimeMillis()}"; lastRunId = runId; appendEvent("run_started", "runId=$runId topic=$topic")
                 val t1 = System.currentTimeMillis()
                 val draft = withContext(Dispatchers.Default) {
                     engine!!.createConversation().use { it.sendMessage("次のお題について、日本語で簡潔に案を出してください。\n$topic").toString() }
@@ -161,8 +191,7 @@ class MainActivity : Activity() {
                 // Blob保存後チェックポイント: 本文ファイル先行、Eventは後
                 val blob = File(filesDir, "blob-${System.currentTimeMillis()}.txt")
                 blob.writeText(draft)
-                lastDraftBlob = blob.name
-                appendEvent("draft", "blob=${blob.name} sha256=${sha256(draft.toByteArray())}")
+                appendEvent("draft", "runId=$runId blob=${blob.name} sha256=${sha256(draft.toByteArray())}")
                 val t2 = System.currentTimeMillis()
                 val critique = withContext(Dispatchers.Default) {
                     engine!!.createConversation().use {
@@ -172,26 +201,33 @@ class MainActivity : Activity() {
                 log("批判チェック ${(System.currentTimeMillis() - t2) / 1000.0}秒 / " + metrics("批判後"))
                 val cblob = File(filesDir, "blob-critique-${System.currentTimeMillis()}.txt")
                 cblob.writeText(critique)
-                appendEvent("critique", "blob=${cblob.name} sha256=${sha256(critique.toByteArray())}")
+                appendEvent("critique", "runId=$runId blob=${cblob.name} sha256=${sha256(critique.toByteArray())}")
+                appendEvent("run_completed", "runId=$runId")
                 output.text = "【下書き】\n$draft\n\n【批判チェック】\n$critique"
             } catch (e: CancellationException) {
-                appendEvent("cancelled", "ユーザーがキャンセル"); output.text = "キャンセルしました"
+                appendEvent("cancelled", "runId=${lastRunId ?: "unknown"} ユーザーがキャンセル"); output.text = "キャンセルしました"
             } catch (e: Exception) {
-                log("エラー: ${e.message}"); output.text = "エラー: ${e.message}"
+                appendEvent("failed", "runId=${lastRunId ?: "unknown"} error=${e.message}"); log("エラー: ${e.message}"); output.text = "エラー: ${e.message}"
             }
             refresh()
         }
     }
 
     private fun approve() {
-        val blob = lastDraftBlob
-        if (blob == null || !File(filesDir, blob).exists()) { status.text = "承認対象の下書きがありません"; return }
-        var already = false
-        db.rawQuery("SELECT payload FROM events WHERE type='approved'", null).use { c ->
-            while (c.moveToNext()) if (c.getString(0).contains(blob)) already = true
-        }
-        if (already) { status.text = "この下書きは承認済みです（重複承認しません）"; return }
-        appendEvent("approved", "人間が承認 blob=$blob")
+        val runId = lastRunId ?: run { status.text = "承認対象のRunがありません"; return }
+        val st = runStates()[runId] ?: run { status.text = "対象Runが存在しません"; return }
+        fun reject(reason: String) { status.text = "承認拒否: $reason" }
+        if (!st.completed) return reject("Runが完了していません")
+        if (st.draftBlob == null) return reject("draft Eventがありません")
+        if (st.critiqueBlob == null) return reject("critique Eventがありません")
+        val draftFile = File(filesDir, st.draftBlob!!)
+        val critiqueFile = File(filesDir, st.critiqueBlob!!)
+        if (!draftFile.exists()) return reject("draft Blobがありません")
+        if (!critiqueFile.exists()) return reject("critique Blobがありません")
+        if (sha256(draftFile.readBytes()) != st.draftSha) return reject("draft BlobのSHA-256不一致")
+        if (sha256(critiqueFile.readBytes()) != st.critiqueSha) return reject("critique BlobのSHA-256不一致")
+        if (st.approved) return reject("このRunは承認済みです")
+        appendEvent("approved", "runId=$runId blob=${st.draftBlob} at=${System.currentTimeMillis()}")
         log("承認を記録しました"); refresh()
     }
 
