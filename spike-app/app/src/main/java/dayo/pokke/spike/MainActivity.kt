@@ -102,7 +102,14 @@ class MainActivity : Activity() {
         input = EditText(this).apply { hint = "お題を入力（例: 週末のゴルフ練習計画を考えて）"; minLines = 2 }
         col.addView(input)
         runButton = btn("2. 実行（下書き→批判チェック）") { run() }
-        btn("キャンセル") { runJob?.cancel(); log("キャンセル要求（推論中は即時停止しない場合があります）") }
+        btn("キャンセル") {
+            if (downloadJob?.isActive == true) {
+                downloadJob?.cancel()
+            } else {
+                runJob?.cancel()
+            }
+            log("キャンセル要求を受け付けました")
+        }
         output = tv("")
         btn("3. 承認する") { approve() }
         tv("履歴:")
