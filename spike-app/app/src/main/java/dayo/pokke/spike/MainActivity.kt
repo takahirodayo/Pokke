@@ -122,7 +122,7 @@ class MainActivity : Activity() {
             recoveryDone = true
             modelUsable = withContext(Dispatchers.IO) { isValidModel(modelFile) }
             if (!modelUsable && (modelFile.exists() || File(modelDir, "model.bak").exists())) recoveryError = msg ?: "モデルが正常ではありません"
-            if (modelUsable && File(filesDir, "model.bak").exists()) recoveryError = msg ?: "バックアップが残っています（保全中）"
+            if (modelUsable && File(modelDir, "model.bak").exists()) recoveryError = msg ?: "バックアップが残っています（保全中）"
             importButton.isEnabled = true
             downloadButton.isEnabled = !modelUsable
             runButton.isEnabled = modelUsable
