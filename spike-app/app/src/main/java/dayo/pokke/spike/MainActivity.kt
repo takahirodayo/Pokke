@@ -27,6 +27,7 @@ class MainActivity : Activity() {
     private lateinit var db: SQLiteDatabase
     private var engine: Engine? = null
     private var lastDraftBlob: String? = null
+    private var runJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     companion object {
@@ -59,6 +60,7 @@ class MainActivity : Activity() {
         input = EditText(this).apply { hint = "お題を入力（例: 週末のゴルフ練習計画を考えて）"; minLines = 2 }
         col.addView(input)
         btn("2. 実行（下書き→批判チェック）") { run() }
+        btn("キャンセル") { runJob?.cancel(); log("キャンセル要求（推論中は即時停止しない場合があります）") }
         output = tv("")
         btn("3. 承認する") { approve() }
         tv("履歴:")
@@ -92,6 +94,18 @@ class MainActivity : Activity() {
                 sb.append("#${c.getLong(0)} ${c.getString(1)}: ${p.take(120)}\n")
             }
         }
+        // 未完了run検出: 最後のrun_started以降にapprovedが無ければIncomplete表示。自動再実行はしない。
+        var incomplete = false
+        db.rawQuery("SELECT type,payload FROM events ORDER BY seq", null).use { c ->
+            while (c.moveToNext()) {
+                when (c.getString(0)) {
+                    "run_started" -> incomplete = true
+                    "approved" -> incomplete = false
+                    "draft" -> Regex("blob=(\\S+)").find(c.getString(1))?.let { lastDraftBlob = it.groupValues[1] }
+                }
+            }
+        }
+        if (incomplete) sb.append("Incomplete: 未完了のrunがあります（自動再実行しません）\n")
         history.text = if (sb.isEmpty()) "(なし)" else sb.toString()
         val modelState = if (modelFile.exists()) "モデル取込済み ${modelFile.length()} byte" else "モデル未取込"
         status.text = modelState
@@ -116,7 +130,8 @@ class MainActivity : Activity() {
                 } ?: return@withContext "ファイルを開けませんでした"
                 val sha = digest.digest().joinToString("") { "%02x".format(it) }
                 if (sha != EXPECTED_SHA) { tmp.delete(); return@withContext "SHA-256不一致のため中止: $sha" }
-                tmp.renameTo(modelFile)
+                if (modelFile.exists()) modelFile.delete()
+                if (!tmp.renameTo(modelFile)) { tmp.delete(); return@withContext "取込失敗: ファイル移動に失敗しました" }
                 "取込完了 SHA-256一致 (${(System.currentTimeMillis() - t0) / 1000}秒)"
             }
             log(result); refresh()
@@ -127,7 +142,7 @@ class MainActivity : Activity() {
         if (!modelFile.exists()) { status.text = "先にモデルを取り込んでください"; return }
         val topic = input.text.toString().ifBlank { "週末の過ごし方を考えて" }
         output.text = "実行中…"
-        scope.launch {
+        runJob = scope.launch {
             try {
                 val tInit0 = System.currentTimeMillis()
                 if (engine == null) {
@@ -147,7 +162,7 @@ class MainActivity : Activity() {
                 val blob = File(filesDir, "blob-${System.currentTimeMillis()}.txt")
                 blob.writeText(draft)
                 lastDraftBlob = blob.name
-                appendEvent("draft", "blob=${blob.name} sha256=${sha256(draft.toByteArray())}\n$draft")
+                appendEvent("draft", "blob=${blob.name} sha256=${sha256(draft.toByteArray())}")
                 val t2 = System.currentTimeMillis()
                 val critique = withContext(Dispatchers.Default) {
                     engine!!.createConversation().use {
@@ -155,8 +170,12 @@ class MainActivity : Activity() {
                     }
                 }
                 log("批判チェック ${(System.currentTimeMillis() - t2) / 1000.0}秒 / " + metrics("批判後"))
-                appendEvent("critique", critique)
+                val cblob = File(filesDir, "blob-critique-${System.currentTimeMillis()}.txt")
+                cblob.writeText(critique)
+                appendEvent("critique", "blob=${cblob.name} sha256=${sha256(critique.toByteArray())}")
                 output.text = "【下書き】\n$draft\n\n【批判チェック】\n$critique"
+            } catch (e: CancellationException) {
+                appendEvent("cancelled", "ユーザーがキャンセル"); output.text = "キャンセルしました"
             } catch (e: Exception) {
                 log("エラー: ${e.message}"); output.text = "エラー: ${e.message}"
             }
@@ -165,7 +184,14 @@ class MainActivity : Activity() {
     }
 
     private fun approve() {
-        appendEvent("approved", "人間が承認 blob=${lastDraftBlob ?: "なし"}")
+        val blob = lastDraftBlob
+        if (blob == null || !File(filesDir, blob).exists()) { status.text = "承認対象の下書きがありません"; return }
+        var already = false
+        db.rawQuery("SELECT payload FROM events WHERE type='approved'", null).use { c ->
+            while (c.moveToNext()) if (c.getString(0).contains(blob)) already = true
+        }
+        if (already) { status.text = "この下書きは承認済みです（重複承認しません）"; return }
+        appendEvent("approved", "人間が承認 blob=$blob")
         log("承認を記録しました"); refresh()
     }
 
