@@ -66,10 +66,11 @@ class MainActivity : Activity() {
         tv("履歴:")
         history = tv("")
         setContentView(root)
-        val bak = File(filesDir, "model.bak")
-        if (!modelFile.exists() && bak.exists()) bak.renameTo(modelFile)
-        File(filesDir, "model.tmp").delete()
         refresh()
+        scope.launch {
+            val msg = withContext(Dispatchers.IO) { recoverModel() }
+            if (msg != null) { status.text = msg; appendEvent("log", msg); refresh() }
+        }
     }
 
     private fun log(msg: String) { status.text = msg; appendEvent("log", msg) }
@@ -90,7 +91,7 @@ class MainActivity : Activity() {
     }
 
     private data class RunState(var started:Boolean=false,var completed:Boolean=false,var cancelled:Boolean=false,var failed:Boolean=false,
-        var approved:Boolean=false,var draftBlob:String?=null,var draftSha:String?=null,var critiqueBlob:String?=null,var critiqueSha:String?=null)
+        var approved:Boolean=false,var terminalCount:Int=0,var draftBlob:String?=null,var draftSha:String?=null,var critiqueBlob:String?=null,var critiqueSha:String?=null)
     private fun runStates(): LinkedHashMap<String,RunState> {
         val map=LinkedHashMap<String,RunState>()
         db.rawQuery("SELECT type,payload FROM events ORDER BY seq",null).use{c->
@@ -100,9 +101,9 @@ class MainActivity : Activity() {
                 val st=map.getOrPut(runId){RunState()}
                 when(type){
                     "run_started"->st.started=true
-                    "run_completed"->st.completed=true
-                    "cancelled"->st.cancelled=true
-                    "failed"->st.failed=true
+                    "run_completed"->{st.completed=true;st.terminalCount++}
+                    "cancelled"->{st.cancelled=true;st.terminalCount++}
+                    "failed"->{st.failed=true;st.terminalCount++}
                     "approved"->st.approved=true
                     "draft"->{st.draftBlob=Regex("blob=(\\S+)").find(payload)?.groupValues?.get(1);st.draftSha=Regex("sha256=(\\S+)").find(payload)?.groupValues?.get(1)}
                     "critique"->{st.critiqueBlob=Regex("blob=(\\S+)").find(payload)?.groupValues?.get(1);st.critiqueSha=Regex("sha256=(\\S+)").find(payload)?.groupValues?.get(1)}
@@ -117,7 +118,7 @@ class MainActivity : Activity() {
             while(c.moveToNext()) sb.append("#${c.getLong(0)} ${c.getString(1)}: ${c.getString(2).take(120)}\n")
         }
         for((runId,st) in runStates()){
-            val state=when{st.completed->"Completed";st.cancelled->"Cancelled";st.failed->"Failed";st.started->"Incomplete";else->"Unknown"}
+            val state=when{st.terminalCount>1->"TerminalConflict";st.completed->"Completed";st.cancelled->"Cancelled";st.failed->"Failed";st.started->"Incomplete";else->"Unknown"}
             sb.append("Run $runId: $state / ${if(st.approved)"承認済み" else "未承認"}\n")
             lastRunId=runId
         }
@@ -145,7 +146,7 @@ class MainActivity : Activity() {
                 val sha = digest.digest().joinToString("") { "%02x".format(it) }
                 if (sha != EXPECTED_SHA) { tmp.delete(); return@withContext "SHA-256不一致のため中止: $sha" }
                 val backup = File(filesDir, "model.bak")
-                if (backup.exists()) backup.delete()
+                if (backup.exists()) return@withContext "取込中止: 前回のバックアップが残っています。状態確認が必要です"
                 if (modelFile.exists() && !modelFile.renameTo(backup)) { tmp.delete(); return@withContext "取込中止: 既存モデルのバックアップに失敗" }
                 if (!tmp.renameTo(modelFile)) {
                     if (backup.exists() && !backup.renameTo(modelFile)) return@withContext "取込失敗: 配置失敗かつ旧モデル復元失敗。バックアップを保持しています"
@@ -156,12 +157,12 @@ class MainActivity : Activity() {
                     while (true) { val n = ins.read(buf); if (n < 0) break; d.update(buf, 0, n) }
                     d.digest().joinToString("") { "%02x".format(it) }
                 }
-                if (!modelFile.exists() || verifySha != EXPECTED_SHA) {
+                if (!modelFile.exists() || modelFile.length() != 2481831936L || verifySha != EXPECTED_SHA) {
                     modelFile.delete()
                     if (backup.exists() && !backup.renameTo(modelFile)) return@withContext "取込失敗: 配置後検証失敗かつ旧モデル復元失敗。バックアップを保持しています"
                     return@withContext "取込失敗: 配置後検証に失敗し旧モデルを復元しました"
                 }
-                if (backup.exists()) backup.delete()
+                if (backup.exists() && !backup.delete()) return@withContext "取込完了だがバックアップ削除に失敗しました"
                 "取込完了 SHA-256一致 (${(System.currentTimeMillis() - t0) / 1000}秒)"
             }
             log(result); refresh()
@@ -172,7 +173,9 @@ class MainActivity : Activity() {
         if (!modelFile.exists()) { status.text = "先にモデルを取り込んでください"; return }
         val topic = input.text.toString().ifBlank { "週末の過ごし方を考えて" }
         output.text = "実行中…"
+        val runId = "run-${System.currentTimeMillis()}"
         runJob = scope.launch {
+            var started = false
             try {
                 val tInit0 = System.currentTimeMillis()
                 if (engine == null) {
@@ -182,7 +185,7 @@ class MainActivity : Activity() {
                     }
                     log("初期化 ${(System.currentTimeMillis() - tInit0) / 1000.0}秒 / " + metrics("初期化後"))
                 }
-                val runId = "run-${System.currentTimeMillis()}"; lastRunId = runId; appendEvent("run_started", "runId=$runId topic=$topic")
+                lastRunId = runId; appendEvent("run_started", "runId=$runId topic=$topic"); started = true
                 val t1 = System.currentTimeMillis()
                 val draft = withContext(Dispatchers.Default) {
                     engine!!.createConversation().use { it.sendMessage("次のお題について、日本語で簡潔に案を出してください。\n$topic").toString() }
@@ -205,19 +208,37 @@ class MainActivity : Activity() {
                 appendEvent("run_completed", "runId=$runId")
                 output.text = "【下書き】\n$draft\n\n【批判チェック】\n$critique"
             } catch (e: CancellationException) {
-                appendEvent("cancelled", "runId=${lastRunId ?: "unknown"} ユーザーがキャンセル"); output.text = "キャンセルしました"
+                if (started) appendEvent("cancelled", "runId=$runId ユーザーがキャンセル"); output.text = "キャンセルしました"
             } catch (e: Exception) {
-                appendEvent("failed", "runId=${lastRunId ?: "unknown"} error=${e.message}"); log("エラー: ${e.message}"); output.text = "エラー: ${e.message}"
+                if (started) appendEvent("failed", "runId=$runId error=${e.message}"); log("エラー: ${e.message}"); output.text = "エラー: ${e.message}"
             }
             refresh()
         }
     }
 
+    private fun fileSha(f: File): String? = try {
+        val d = MessageDigest.getInstance("SHA-256"); val buf = ByteArray(1 shl 20)
+        f.inputStream().use { ins -> while (true) { val n = ins.read(buf); if (n < 0) break; d.update(buf, 0, n) } }
+        d.digest().joinToString("") { "%02x".format(it) }
+    } catch (e: Exception) { null }
+    private fun isValidModel(f: File) = f.exists() && f.length() == 2481831936L && fileSha(f) == EXPECTED_SHA
+    private fun recoverModel(): String? {
+        val bak = File(filesDir, "model.bak"); val tmp = File(filesDir, "model.tmp")
+        val modelOk = isValidModel(modelFile)
+        if (modelOk) { tmp.delete(); return if (bak.exists()) "モデル正常。バックアップが残っています（保全中）" else null }
+        if (bak.exists() && isValidModel(bak)) {
+            if (modelFile.exists() && !modelFile.delete()) return "モデル復旧失敗: 破損モデルを削除できません。バックアップ保全中"
+            if (!bak.renameTo(modelFile)) return "モデル復旧失敗: バックアップを配置できません。バックアップ保全中"
+            tmp.delete()
+            return if (isValidModel(modelFile)) "バックアップからモデルを復元しました" else "モデル復旧失敗: 復元後検証に失敗"
+        }
+        return if (modelFile.exists() || bak.exists()) "モデルが正常ではありません（保全中、取込し直してください）" else null
+    }
     private fun approve() {
         val runId = lastRunId ?: run { status.text = "承認対象のRunがありません"; return }
         val st = runStates()[runId] ?: run { status.text = "対象Runが存在しません"; return }
         fun reject(reason: String) { status.text = "承認拒否: $reason" }
-        if (!st.completed) return reject("Runが完了していません")
+        if (!st.completed || st.cancelled || st.failed || st.terminalCount != 1) return reject("Runが正常完了で一意ではありません")
         if (st.draftBlob == null) return reject("draft Eventがありません")
         if (st.critiqueBlob == null) return reject("critique Eventがありません")
         val draftFile = File(filesDir, st.draftBlob!!)
