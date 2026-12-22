@@ -42,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var runButton: Button
     private lateinit var importButton: Button
     private lateinit var downloadButton: Button
+    private lateinit var deleteModelButton: Button
     private lateinit var downloadProgress: ProgressBar
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
@@ -92,6 +93,7 @@ class MainActivity : Activity() {
             }
         }
         downloadButton = btn("Gemmaモデルをダウンロード（約2.48 GB）") { startModelDownload() }
+        deleteModelButton = btn("モデル関連ファイルを削除") { confirmDeleteModelFiles() }
         downloadProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
             progress = 0
@@ -115,7 +117,7 @@ class MainActivity : Activity() {
         tv("履歴:")
         history = tv("")
         setContentView(root)
-        runButton.isEnabled = false; importButton.isEnabled = false; downloadButton.isEnabled = false
+        runButton.isEnabled = false; importButton.isEnabled = false; downloadButton.isEnabled = false; deleteModelButton.isEnabled = false
         refresh()
         scope.launch {
             val msg = withContext(Dispatchers.IO) { recoverModel() }
@@ -125,6 +127,7 @@ class MainActivity : Activity() {
             if (modelUsable && File(modelDir, "model.bak").exists()) recoveryError = msg ?: "バックアップが残っています（保全中）"
             importButton.isEnabled = true
             downloadButton.isEnabled = !modelUsable
+            deleteModelButton.isEnabled = hasModelArtifacts()
             runButton.isEnabled = modelUsable
             if (msg != null) appendEvent("log", msg)
             refresh()
@@ -292,10 +295,78 @@ class MainActivity : Activity() {
             } finally {
                 importing = false
                 downloadButton.isEnabled = !modelUsable
+                deleteModelButton.isEnabled = hasModelArtifacts()
                 importButton.isEnabled = true
                 runButton.isEnabled = modelUsable
                 refresh()
             }
+        }
+    }
+
+    // Delete only model payload/transaction files. Trace, DB, blobs and other app data are untouched.
+    private fun modelArtifactFiles(): List<File> = listOf(
+        modelFile,
+        File(modelDir, "gemma-4-E2B-it.litertlm.part"),
+        File(modelDir, "model.bak"),
+        File(modelDir, "model.tmp")
+    )
+
+    private fun hasModelArtifacts(): Boolean = modelArtifactFiles().any { it.exists() }
+
+    private fun confirmDeleteModelFiles() {
+        if (!recoveryDone || importing || runJob?.isActive == true) {
+            status.text = "ダウンロード・推論・Recovery中は削除できません"
+            return
+        }
+        if (!hasModelArtifacts()) {
+            status.text = "削除対象のモデルファイルはありません"
+            deleteModelButton.isEnabled = false
+            return
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("モデル関連ファイルを削除")
+            .setMessage("モデル本体・未完了ダウンロード・バックアップを削除します。Trace、DB、生成履歴は削除しません。削除後は再ダウンロードが必要です。")
+            .setNegativeButton("キャンセル", null)
+            .setPositiveButton("削除") { _, _ -> deleteModelFiles() }
+            .show()
+    }
+
+    private fun deleteModelFiles() {
+        if (!recoveryDone || importing || runJob?.isActive == true) {
+            status.text = "処理中のため削除を中止しました"
+            return
+        }
+        deleteModelButton.isEnabled = false
+        downloadButton.isEnabled = false
+        importButton.isEnabled = false
+        runButton.isEnabled = false
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    engine?.close()
+                    engine = null
+                    val failures = mutableListOf<String>()
+                    modelArtifactFiles().forEach { file ->
+                        if (file.exists() && !file.delete() && file.exists()) failures += file.name
+                    }
+                    val remaining = modelArtifactFiles().filter { it.exists() }.map { it.name }
+                    if (failures.isNotEmpty() || remaining.isNotEmpty()) {
+                        "削除未完了: " + (failures + remaining).distinct().joinToString()
+                    } else {
+                        modelUsable = false
+                        "モデル関連ファイルを削除しました。Trace・DB・生成履歴は保持しています"
+                    }
+                } catch (e: Exception) {
+                    "削除失敗: ${e.message}"
+                }
+            }
+            if (!hasModelArtifacts()) modelUsable = false
+            downloadButton.isEnabled = recoveryDone && !modelUsable && !importing
+            importButton.isEnabled = recoveryDone && !importing
+            deleteModelButton.isEnabled = recoveryDone && !importing && hasModelArtifacts()
+            runButton.isEnabled = recoveryDone && modelUsable && !importing
+            status.text = result
+            refresh()
         }
     }
 
@@ -426,6 +497,7 @@ class MainActivity : Activity() {
                 runButton.isEnabled = recoveryDone && modelUsable && !importing
                 importButton.isEnabled = recoveryDone && !importing
                 downloadButton.isEnabled = recoveryDone && !modelUsable && !importing
+                deleteModelButton.isEnabled = recoveryDone && !importing && runJob?.isActive != true && hasModelArtifacts()
                 refresh()
             }
         }
