@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private var recoveryDone = false
     private var modelUsable = false
     private var recoveryError: String? = null
+    private var importing = false
     private lateinit var runButton: Button
     private lateinit var importButton: Button
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -77,7 +78,8 @@ class MainActivity : Activity() {
             val msg = withContext(Dispatchers.IO) { recoverModel() }
             recoveryDone = true
             modelUsable = withContext(Dispatchers.IO) { isValidModel(modelFile) }
-            if (!modelUsable && modelFile.exists()) recoveryError = msg ?: "モデルが正常ではありません"
+            if (!modelUsable && (modelFile.exists() || File(filesDir, "model.bak").exists())) recoveryError = msg ?: "モデルが正常ではありません"
+            if (modelUsable && File(filesDir, "model.bak").exists()) recoveryError = msg ?: "バックアップが残っています（保全中）"
             importButton.isEnabled = true
             runButton.isEnabled = modelUsable
             if (msg != null) appendEvent("log", msg)
@@ -143,8 +145,11 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQ_PICK || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
+        if (!recoveryDone || importing || runJob?.isActive == true) { status.text = "Recovery中・取込中・実行中は取込できません"; return }
+        importing = true; importButton.isEnabled = false; runButton.isEnabled = false
         status.text = "取込中…（約2.48GB、数分かかる場合があります）"
         scope.launch {
+          try {
             val t0 = System.currentTimeMillis()
             val result = withContext(Dispatchers.IO) {
                 val tmp = File(filesDir, "model.tmp")
@@ -177,15 +182,23 @@ class MainActivity : Activity() {
                 if (backup.exists() && !backup.delete()) return@withContext "取込完了だがバックアップ削除に失敗しました"
                 "取込完了 SHA-256一致 (${(System.currentTimeMillis() - t0) / 1000}秒)"
             }
-            log(result); refresh()
+            log(result)
+            modelUsable = withContext(Dispatchers.IO) { isValidModel(modelFile) }
+            recoveryError = if (modelUsable && !File(filesDir, "model.bak").exists()) null else recoveryError
+          } catch (e: Exception) {
+            log("取込エラー: ${e.message}")
+            modelUsable = withContext(Dispatchers.IO) { isValidModel(modelFile) }
+          } finally {
+            importing = false; importButton.isEnabled = recoveryDone; runButton.isEnabled = recoveryDone && modelUsable && runJob?.isActive != true; refresh()
+          }
         }
     }
 
     private fun run() {
         if (!recoveryDone) { status.text = "Recovery完了まで実行できません"; return }
         if (!modelUsable) { status.text = "正常なモデルがありません。先に取り込んでください"; return }
-        if (runJob?.isActive == true) { status.text = "実行中です"; return }
-        runButton.isEnabled = false
+        if (runJob?.isActive == true || importing) { status.text = "実行中または取込中です"; return }
+        runButton.isEnabled = false; importButton.isEnabled = false
         val topic = input.text.toString().ifBlank { "週末の過ごし方を考えて" }
         output.text = "実行中…"
         val runId = "run-${System.currentTimeMillis()}-${(0..999999).random()}"
@@ -226,9 +239,11 @@ class MainActivity : Activity() {
                 if (started && !terminalWriteStarted) { terminalWriteStarted = true; try { appendEvent("cancelled", "runId=$runId ユーザーがキャンセル") } catch (_: Exception) {} }; output.text = "キャンセルしました"
             } catch (e: Exception) {
                 if (started && !terminalWriteStarted) { terminalWriteStarted = true; try { appendEvent("failed", "runId=$runId error=${e.message}") } catch (_: Exception) {} }; log("エラー: ${e.message}"); output.text = "エラー: ${e.message}"
+            } finally {
+                runButton.isEnabled = recoveryDone && modelUsable && !importing
+                importButton.isEnabled = recoveryDone && !importing
+                refresh()
             }
-            runButton.isEnabled = modelUsable
-            refresh()
         }
     }
 
