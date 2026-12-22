@@ -14,6 +14,8 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import kotlinx.coroutines.*
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.security.MessageDigest
 
 // Pokke Android縦切りSpike（2026-12-22）
@@ -42,10 +44,16 @@ class MainActivity : Activity() {
     }
 
     private val modelFile get() = File(filesDir, "model.litertlm")
+    private val crashReportFile get() = File(filesDir, "startup-crash.txt")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        installCrashHandler()
+        if (crashReportFile.exists()) {
+            showCrashReportScreen()
+            return
+        }
         db = SQLiteDatabase.openOrCreateDatabase(File(filesDir, "spike.db"), null)
         db.execSQL("PRAGMA journal_mode=WAL")
         db.execSQL("CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT, payload TEXT, sha256 TEXT, created_at INTEGER)")
@@ -85,6 +93,76 @@ class MainActivity : Activity() {
             if (msg != null) appendEvent("log", msg)
             refresh()
         }
+    }
+
+    // Persist uncaught startup/runtime exceptions so a crash can be diagnosed without ADB.
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                val writer = StringWriter()
+                PrintWriter(writer).use {
+                    it.println("Pokke Spike crash diagnostic")
+                    it.println("time=${System.currentTimeMillis()}")
+                    it.println("thread=${thread.name}")
+                    error.printStackTrace(it)
+                }
+                crashReportFile.writeText(writer.toString())
+            } catch (_: Throwable) {
+                // Preserve the original crash even if diagnostic persistence fails.
+            }
+            if (previous != null) {
+                previous.uncaughtException(thread, error)
+            } else {
+                android.os.Process.killProcess(android.os.Process.myPid())
+                kotlin.system.exitProcess(10)
+            }
+        }
+    }
+
+    // On the next launch, show the saved report before touching SQLite or model recovery.
+    private fun showCrashReportScreen() {
+        val report = try {
+            crashReportFile.readText()
+        } catch (e: Exception) {
+            "診断ログを読み取れません: ${e.message}"
+        }
+        val root = ScrollView(this)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 32, 32, 32)
+        }
+        root.addView(column)
+        column.addView(TextView(this).apply {
+            text = "前回のPokke Spike起動中に例外が発生しました。診断ログを共有してください。"
+            textSize = 18f
+        })
+        column.addView(TextView(this).apply {
+            text = report
+            textSize = 12f
+            setTextIsSelectable(true)
+        })
+        column.addView(Button(this).apply {
+            text = "診断ログを共有"
+            setOnClickListener {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "Pokke Spike 起動クラッシュ診断")
+                    putExtra(Intent.EXTRA_TEXT, report)
+                }
+                startActivity(Intent.createChooser(send, "診断ログを共有"))
+            }
+        })
+        column.addView(Button(this).apply {
+            text = "ログを削除して再起動"
+            setOnClickListener {
+                crashReportFile.delete()
+                val launch = packageManager.getLaunchIntentForPackage(packageName)
+                if (launch != null) startActivity(launch)
+                finish()
+            }
+        })
+        setContentView(root)
     }
 
     private fun log(msg: String) { status.text = msg; appendEvent("log", msg) }
