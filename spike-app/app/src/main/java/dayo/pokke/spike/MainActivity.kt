@@ -323,23 +323,21 @@ class MainActivity : Activity() {
                 val range = connection.getHeaderField("Content-Range") ?: ""
                 if (!range.startsWith("bytes $existing-")) error("再開位置が一致しません: $range")
             }
-            val mode = if (append) true else false
             connection.inputStream.use { input ->
-                part.outputStream().let { raw ->
-                    (if (mode) java.io.FileOutputStream(part, true) else raw).use { output ->
-                        val buffer = ByteArray(1024 * 1024)
-                        var total = if (append) existing else 0L
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            output.write(buffer, 0, count)
-                            total += count
-                            if (total > EXPECTED_SIZE) error("取得サイズが期待値を超えました")
-                            onProgress(total)
-                        }
-                        output.fd.sync()
+                val outputStream = if (append) java.io.FileOutputStream(part, true) else part.outputStream()
+                outputStream.use { output ->
+                    val buffer = ByteArray(1024 * 1024)
+                    var total = if (append) existing else 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        total += count
+                        if (total > EXPECTED_SIZE) error("取得サイズが期待値を超えました")
+                        onProgress(total)
                     }
+                    output.fd.sync()
                 }
             }
         } finally {
