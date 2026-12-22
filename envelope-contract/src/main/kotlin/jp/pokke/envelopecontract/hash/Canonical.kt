@@ -371,8 +371,15 @@ private fun preflightStack(
     // 子を積む前に、計数済み＋stack残件（未計数）＋追加予定子件数が
     // 上限を超えないか検査する。超過時は積まずに拒否し、stack確保を
     // 上限件数の範囲に収める（F-12追補）。
-    fun ensureStackCapacity(additionalChildren: Int) {
-        val projected = elements + stack.size + additionalChildren
+    fun ensureStackCapacity(additionalChildren: Long) {
+        val projected = try {
+            Math.addExact(
+                Math.addExact(elements, stack.size.toLong()),
+                additionalChildren,
+            )
+        } catch (e: ArithmeticException) {
+            resourceLimit("element count exceeds limit ${limits.maxElements}")
+        }
         if (projected > limits.maxElements) {
             resourceLimit("element count exceeds limit ${limits.maxElements}")
         }
@@ -415,7 +422,7 @@ private fun preflightStack(
                     8L + maxOf(0, node.elements.size - 1),
                     limits,
                 )
-                ensureStackCapacity(node.elements.size)
+                ensureStackCapacity(node.elements.size.toLong())
                 for (child in node.elements.asReversed()) {
                     stack.addLast(child to depth + 1)
                 }
@@ -426,7 +433,7 @@ private fun preflightStack(
                     8L + maxOf(0, node.elements.size - 1),
                     limits,
                 )
-                ensureStackCapacity(node.elements.size)
+                ensureStackCapacity(node.elements.size.toLong())
                 for (child in node.elements.asReversed()) {
                     stack.addLast(child to depth + 1)
                 }
@@ -438,7 +445,7 @@ private fun preflightStack(
                     8L + maxOf(0, node.entries.size - 1),
                     limits,
                 )
-                ensureStackCapacity(node.entries.size * 2)
+                ensureStackCapacity(node.entries.size.toLong() * 2L)
                 for ((key, entryValue) in node.entries.asReversed()) {
                     stack.addLast(entryValue to depth + 1)
                     stack.addLast(MapKeyNode(key) to depth + 1)

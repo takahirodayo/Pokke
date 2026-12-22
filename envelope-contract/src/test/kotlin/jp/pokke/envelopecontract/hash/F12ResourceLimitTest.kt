@@ -198,4 +198,18 @@ class F12ResourceLimitTest {
                 .encodeTopLevel("d", children)
         }
     }
+
+    @Test
+    fun canonical_prebuilt_map_into_stricter_encoder() {
+        // 構築済みMapVal（root + key/value 50組 = 101 elements）を
+        // より厳しいmaxElementsのEncoderへ渡す境界。
+        val entries = List(50) { "k$it" to CanonicalValue.IntVal(it.toLong()) }
+        val map = CanonicalValue.MapVal(entries)
+        CanonicalEncoder(ResourceLimits(maxElements = 101))
+            .encodeTopLevel("d", listOf(map))
+        assertKind(RejectionKind.RESOURCE_LIMIT_EXCEEDED) {
+            CanonicalEncoder(ResourceLimits(maxElements = 100))
+                .encodeTopLevel("d", listOf(map))
+        }
+    }
 }
