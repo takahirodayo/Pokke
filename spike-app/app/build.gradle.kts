@@ -6,7 +6,7 @@ android {
     namespace = "dayo.pokke.spike"
     compileSdk = 35
     defaultConfig {
-        applicationId = "dayo.pokke.spike"
+        applicationId = "com.example.myapplication"
         minSdk = 29
         targetSdk = 35
         versionCode = 1
