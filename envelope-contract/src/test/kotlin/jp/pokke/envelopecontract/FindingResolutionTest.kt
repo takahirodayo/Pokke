@@ -503,10 +503,11 @@ class FindingResolutionTest {
         )
         assertEquals(0, countingRecords.getCount)
 
-        // receipts件数超過もコピー・走査なしで拒否する。
+        // receipts件数超過も、records／receipts双方コピー・走査なしで拒否する。
+        val countingRecords2 = CountingList(result.records)
         val countingReceipts = CountingList(listOf(receipt, receipt, receipt))
         val receiptRejected = ReplayVerifier.verifyWithReceipts(
-            result.records, countingReceipts, stream,
+            countingRecords2, countingReceipts, stream,
             policy.copy(maxEvents = 2),
         )
         assertTrue(receiptRejected is ReplayResult.SafeStop)
@@ -514,7 +515,23 @@ class FindingResolutionTest {
             RejectionKind.RESOURCE_LIMIT_EXCEEDED,
             (receiptRejected as ReplayResult.SafeStop).diagnostic.kind,
         )
+        assertEquals(0, countingRecords2.getCount)
         assertEquals(0, countingReceipts.getCount)
+
+        // verifyWithReceipts()へのrecords件数超過でも双方アクセス0回。
+        val countingRecords3 = CountingList(result.records)
+        val countingReceipts2 = CountingList(listOf(receipt))
+        val recordsRejected = ReplayVerifier.verifyWithReceipts(
+            countingRecords3, countingReceipts2, stream,
+            policy.copy(maxEvents = 1),
+        )
+        assertTrue(recordsRejected is ReplayResult.SafeStop)
+        assertEquals(
+            RejectionKind.RESOURCE_LIMIT_EXCEEDED,
+            (recordsRejected as ReplayResult.SafeStop).diagnostic.kind,
+        )
+        assertEquals(0, countingRecords3.getCount)
+        assertEquals(0, countingReceipts2.getCount)
 
         // 成功時はrecords入力のコピーが1回だけ（要素アクセス=件数）である。
         val countingOk = CountingList(result.records)
